@@ -1,0 +1,42 @@
+refresh:
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: xtream_epg
+set_override:
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: xtream_epg
+    provider_key:
+      required: true
+      example: "DE: Das Erste HD"
+      selector:
+        text:
+    source_channel_id:
+      required: true
+      example: "DasErste.de"
+      selector:
+        text:
+clear_override:
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: xtream_epg
+    provider_key:
+      required: true
+      selector:
+        text:
+rotate_token:
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: xtream_epg

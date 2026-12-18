@@ -1,0 +1,122 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Xtream-Playlist hinzufügen",
+        "data": {
+          "server": "Server-URL (z. B. http://host:port)",
+          "username": "Benutzername",
+          "password": "Passwort"
+        },
+        "description": "Nutze wenn möglich https://. Bei http:// werden Benutzername und Passwort (Xtream-Protokoll) unverschlüsselt übertragen."
+      },
+      "reauth_confirm": {
+        "title": "Erneut anmelden",
+        "data": {
+          "password": "Passwort"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Server nicht erreichbar",
+      "invalid_auth": "Benutzername/Passwort falsch",
+      "unknown": "Unbekannter Fehler",
+      "invalid_url": "Ungültige Server-URL"
+    },
+    "abort": {
+      "already_configured": "Diese Playlist ist bereits eingerichtet",
+      "reauth_successful": "Anmeldung aktualisiert"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "EPG-Einstellungen",
+        "data": {
+          "interval_hours": "Aktualisierung alle X Stunden",
+          "days_past": "Tage in der Vergangenheit",
+          "days_ahead": "Tage in die Zukunft",
+          "use_provider_epg": "EPG des Providers (xmltv.php) verwenden",
+          "fuzzy": "Unscharfe Namenssuche aktivieren",
+          "fuzzy_threshold": "Schwellwert unscharfe Suche (0.80–1.00)",
+          "sources": "Weitere XMLTV-Quellen (eine pro Zeile, oben = höchste Priorität)"
+        }
+      }
+    },
+    "error": {
+      "invalid_source": "Nur http(s)-URLs oder Pfade (max. 30 Zeilen) erlaubt"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "epg_url": {
+        "name": "EPG-Stand (URL in den Attributen)"
+      },
+      "coverage": {
+        "name": "EPG-Abdeckung"
+      },
+      "programmes": {
+        "name": "Sendungen"
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "EPG jetzt aktualisieren"
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "EPG aktualisieren",
+      "description": "Baut das EPG sofort neu auf.",
+      "fields": {
+        "entry_id": {
+          "name": "Playlist",
+          "description": ""
+        }
+      }
+    },
+    "set_override": {
+      "name": "Manuelle Zuordnung setzen",
+      "description": "Ordnet einen Provider-Kanal fest einer Quell-Kanal-ID zu.",
+      "fields": {
+        "entry_id": {
+          "name": "Playlist",
+          "description": ""
+        },
+        "provider_key": {
+          "name": "Provider-Kanal (EPG-ID oder Name)",
+          "description": ""
+        },
+        "source_channel_id": {
+          "name": "Quell-Kanal-ID",
+          "description": ""
+        }
+      }
+    },
+    "clear_override": {
+      "name": "Manuelle Zuordnung löschen",
+      "description": "",
+      "fields": {
+        "entry_id": {
+          "name": "Playlist",
+          "description": ""
+        },
+        "provider_key": {
+          "name": "Provider-Kanal",
+          "description": ""
+        }
+      }
+    },
+    "rotate_token": {
+      "name": "URL-Token erneuern",
+      "description": "Erzeugt eine neue geheime EPG-URL; die alte wird ungültig.",
+      "fields": {
+        "entry_id": {
+          "name": "Playlist",
+          "description": ""
+        }
+      }
+    }
+  }
+}

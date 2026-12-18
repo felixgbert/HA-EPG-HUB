@@ -1,0 +1,122 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add Xtream playlist",
+        "data": {
+          "server": "Server URL (e.g. http://host:port)",
+          "username": "Username",
+          "password": "Password"
+        },
+        "description": "Use https:// if possible. With http:// username and password (Xtream protocol) are sent unencrypted."
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect",
+      "invalid_auth": "Invalid credentials",
+      "unknown": "Unknown error",
+      "invalid_url": "Invalid server URL"
+    },
+    "abort": {
+      "already_configured": "Playlist already configured",
+      "reauth_successful": "Re-authentication successful"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "EPG settings",
+        "data": {
+          "interval_hours": "Refresh interval (hours)",
+          "days_past": "Days in the past",
+          "days_ahead": "Days ahead",
+          "use_provider_epg": "Use provider EPG (xmltv.php)",
+          "fuzzy": "Enable fuzzy name matching",
+          "fuzzy_threshold": "Fuzzy threshold (0.80–1.00)",
+          "sources": "Additional XMLTV sources (one per line, top = highest priority)"
+        }
+      }
+    },
+    "error": {
+      "invalid_source": "Only http(s) URLs or paths (max 30 lines) allowed"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "epg_url": {
+        "name": "EPG built (URL in attributes)"
+      },
+      "coverage": {
+        "name": "EPG coverage"
+      },
+      "programmes": {
+        "name": "Programmes"
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "Refresh EPG now"
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Refresh EPG",
+      "description": "Rebuild the EPG now.",
+      "fields": {
+        "entry_id": {
+          "name": "Playlist",
+          "description": ""
+        }
+      }
+    },
+    "set_override": {
+      "name": "Set manual mapping",
+      "description": "Pin a provider channel to a source channel id.",
+      "fields": {
+        "entry_id": {
+          "name": "Playlist",
+          "description": ""
+        },
+        "provider_key": {
+          "name": "Provider channel (EPG id or name)",
+          "description": ""
+        },
+        "source_channel_id": {
+          "name": "Source channel id",
+          "description": ""
+        }
+      }
+    },
+    "clear_override": {
+      "name": "Clear manual mapping",
+      "description": "",
+      "fields": {
+        "entry_id": {
+          "name": "Playlist",
+          "description": ""
+        },
+        "provider_key": {
+          "name": "Provider channel",
+          "description": ""
+        }
+      }
+    },
+    "rotate_token": {
+      "name": "Rotate URL token",
+      "description": "Creates a new secret EPG URL; the old one stops working.",
+      "fields": {
+        "entry_id": {
+          "name": "Playlist",
+          "description": ""
+        }
+      }
+    }
+  }
+}

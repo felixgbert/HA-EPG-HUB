@@ -1,0 +1,13 @@
+{
+  "domain": "xtream_epg",
+  "name": "Xtream EPG Hub",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["http"],
+  "documentation": "https://github.com/DEIN_USER/ha-xtream-epg",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/DEIN_USER/ha-xtream-epg/issues",
+  "requirements": ["defusedxml==0.7.1"],
+  "version": "0.1.0"
+}

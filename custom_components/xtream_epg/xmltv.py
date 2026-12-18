@@ -1,0 +1,188 @@
+"""Streaming-XMLTV: Quellen indexieren und gefilterte/umgeschriebene Ausgabe bauen."""
+from __future__ import annotations
+
+import gzip
+import logging
+import os
+import re
+import shutil
+import xml.etree.ElementTree as ET  # nur fuer Serialisierung/ParseError; Parsen laeuft ueber defusedxml
+from datetime import datetime, timedelta, timezone
+from xml.sax.saxutils import escape, quoteattr
+
+from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import iterparse as safe_iterparse
+
+from .matcher import OutChannel, SourceIndex, normalize
+
+_LOGGER = logging.getLogger(__name__)
+MAX_XML_BYTES = 3 * 1024**3  # Schutz vor Dekompressionsbomben
+_READ_ERRORS = (ET.ParseError, DefusedXmlException, EOFError, OSError, gzip.BadGzipFile)
+_TS = re.compile(r"^\s*(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?\s*([+-]\d{4})?")
+
+
+def parse_time(value: str | None) -> datetime | None:
+    m = _TS.match(value or "")
+    if not m:
+        return None
+    y, mo, d, h, mi, s, tz = m.groups()
+    try:
+        dt = datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(s or 0), tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    if tz:
+        off = timedelta(hours=int(tz[1:3]), minutes=int(tz[3:5]))
+        dt = dt - off if tz[0] == "+" else dt + off
+    return dt
+
+
+class _Limited:
+    """Dateiobjekt mit Obergrenze fuer gelesene (ggf. dekomprimierte) Bytes."""
+
+    def __init__(self, fh, limit: int) -> None:
+        self._fh, self._left = fh, limit
+
+    def read(self, n: int = -1) -> bytes:
+        data = self._fh.read(n)
+        self._left -= len(data)
+        if self._left < 0:
+            raise OSError("XML-Quelle ueberschreitet das Groessenlimit")
+        return data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._fh.close()
+
+
+def open_xml(path: str):
+    with open(path, "rb") as fh:
+        magic = fh.read(2)
+    raw = gzip.open(path, "rb") if magic == b"\x1f\x8b" else open(path, "rb")
+    return _Limited(raw, MAX_XML_BYTES)
+
+
+def _read_channels(path: str, index: SourceIndex, stop_at_programme: bool) -> None:
+    root = None
+    with open_xml(path) as fh:
+        for event, elem in safe_iterparse(fh, events=("start", "end")):
+            if root is None:
+                root = elem
+            tag = elem.tag
+            if event == "start":
+                if stop_at_programme and tag == "programme":
+                    break
+                continue
+            if tag == "channel":
+                cid = (elem.get("id") or "").strip()
+                if cid:
+                    index.ids[cid.lower()] = cid
+                    names = [(d.text or "").strip() for d in elem.findall("display-name")]
+                    names = [n for n in names if n]
+                    if names:
+                        index.display[cid] = names[0]
+                    extra = [cid.rsplit(".", 1)[0]] if "." in cid else [cid]
+                    for n in names + extra:
+                        k = normalize(n)
+                        if k:
+                            lst = index.names.setdefault(k, [])
+                            if cid not in lst:
+                                lst.append(cid)
+                    icon = elem.find("icon")
+                    if icon is not None and icon.get("src"):
+                        index.icons[cid] = icon.get("src")
+                elem.clear()
+            elif tag == "programme":
+                elem.clear()
+                if root is not None:
+                    root.clear()
+
+
+def index_source(path: str, idx: int, label: str) -> SourceIndex:
+    """Kanalliste einer Quelle lesen. Kanaele stehen meist vor den Programmen -> frueh abbrechen."""
+    index = SourceIndex(idx=idx, label=label)
+    for stop in (True, False):
+        index = SourceIndex(idx=idx, label=label)
+        try:
+            _read_channels(path, index, stop)
+        except _READ_ERRORS as err:
+            _LOGGER.warning("Quelle %s: Lesefehler (%s) - nutze %d Kanaele", label, err, len(index.ids))
+        if index.ids:
+            break
+    return index
+
+
+def _write_channel(out, oc: OutChannel) -> None:
+    out.write(f"<channel id={quoteattr(oc.id)}>")
+    for n in oc.names or [oc.id]:
+        out.write(f"<display-name>{escape(n)}</display-name>")
+    if oc.icon and oc.icon.lower().startswith(("http://", "https://")):
+        out.write(f"<icon src={quoteattr(oc.icon)}/>")
+    out.write("</channel>\n")
+
+
+def build_xmltv(
+    out_path: str,
+    gz_path: str,
+    out_channels: list[OutChannel],
+    source_files: dict[int, str],
+    wanted: dict[int, dict[str, list[str]]],
+    now: datetime,
+    days_past: int,
+    days_ahead: int,
+) -> dict:
+    """Zweiter Durchlauf: Programme streamen, Kanal-ID umschreiben, Luecken mit Folge-Quellen fuellen."""
+    lo = now - timedelta(days=days_past)
+    hi = now + timedelta(days=days_ahead)
+    covered: dict[str, datetime] = {}
+    per_source: dict[int, int] = {}
+    total = 0
+    tmp = out_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as out:
+        out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub">\n')
+        for oc in out_channels:
+            _write_channel(out, oc)
+        for si in sorted(source_files):
+            wmap = wanted.get(si)
+            if not wmap:
+                continue
+            snapshot = dict(covered)  # Abdeckung durch hoeher priorisierte Quellen
+            written = 0
+            root = None
+            try:
+                with open_xml(source_files[si]) as fh:
+                    for event, elem in safe_iterparse(fh, events=("start", "end")):
+                        if root is None:
+                            root = elem
+                        if event == "start" or elem.tag != "programme":
+                            continue
+                        targets = wmap.get((elem.get("channel") or "").lower())
+                        if targets:
+                            start = parse_time(elem.get("start"))
+                            stop = parse_time(elem.get("stop"))
+                            if start and start < hi and (stop or start) > lo:
+                                elem.tail = None
+                                for oid in targets:
+                                    prev = snapshot.get(oid)
+                                    if prev is not None and start < prev:
+                                        continue
+                                    elem.set("channel", oid)
+                                    out.write(ET.tostring(elem, encoding="unicode"))
+                                    out.write("\n")
+                                    written += 1
+                                    end = stop or start
+                                    if covered.get(oid, end) <= end:
+                                        covered[oid] = end
+                        elem.clear()
+                        root.clear()
+            except _READ_ERRORS as err:
+                _LOGGER.warning("Quelle #%s abgebrochen (%s) - bisherige Programme bleiben erhalten", si, err)
+            per_source[si] = written
+            total += written
+        out.write("</tv>\n")
+    os.replace(tmp, out_path)
+    with open(out_path, "rb") as src, gzip.open(gz_path + ".tmp", "wb", compresslevel=6) as dst:
+        shutil.copyfileobj(src, dst, 1 << 20)
+    os.replace(gz_path + ".tmp", gz_path)
+    return {"programmes": total, "per_source": per_source, "with_epg": set(covered)}
