@@ -476,3 +476,19 @@ def test_build_applies_sports_fixtures(tmp_path):
     )
     assert stats["sports_enriched"] == 1
     assert "Barcelona vs. Real Madrid – LaLiga" in (tmp_path / "o.xml").read_text(encoding="utf-8")
+
+
+def test_every_progress_stage_is_known():
+    """Jede gemeldete Phase braucht einen Eintrag in STAGES (sonst KeyError -> Lauf bricht ab)."""
+    import ast
+    import pathlib
+    import re
+    pkg = pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "xtream_epg"
+    src = (pkg / "coordinator.py").read_text(encoding="utf-8")
+    stages = ast.literal_eval(re.search(r"STAGES = (\{.*?\})", src, re.S).group(1))
+    used = set()
+    for f in ("coordinator.py", "engine.py", "xmltv.py", "consensus.py"):
+        used |= set(re.findall(r"(?:_set_progress|prog(?:ress)?)\(\s*\"(\w+)\"", (pkg / f).read_text(encoding="utf-8")))
+    assert used and used <= set(stages), used - set(stages)
+    js = (pkg / "frontend" / "xtream-epg-panel.js").read_text(encoding="utf-8")
+    assert all(f"{s}:" in js for s in stages)  # Panel kennt die Beschriftung

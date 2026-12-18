@@ -42,7 +42,7 @@ _LOGGER = logging.getLogger(__name__)
 MAX_DOWNLOAD_BYTES = 1024**3  # 1 GiB pro Quelle
 # Anteil der Phasen am Gesamtfortschritt (Prozent von/bis)
 STAGES = {
-    "playlist": (0, 4), "download": (4, 35), "index": (35, 42), "match": (42, 47),
+    "playlist": (0, 4), "download": (4, 34), "sports": (34, 35), "index": (35, 42), "match": (42, 47),
     "probe": (47, 70), "decide": (70, 72), "build": (72, 97), "compress": (97, 100),
 }
 MAX_SOURCES = 30
@@ -233,7 +233,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ---------- Status / Fortschritt (Panel) ----------
     @callback
     def _set_progress(self, stage: str, frac: float, detail: str = "") -> None:
-        lo, hi = STAGES[stage]
+        lo, hi = STAGES.get(stage, (self.progress.get("percent", 0),) * 2)  # unbekannte Phase: nie abbrechen
         changed = self.progress.get("stage") != stage
         self.progress = {
             "running": True, "stage": stage, "detail": detail, "started": self._started,
@@ -391,6 +391,12 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if not self._cancel.is_set():  # Abbruch durch Reload: letzten echten Report behalten
                     await self.hass.async_add_executor_job(self._write_failure_debug, str(err) or type(err).__name__)
                 raise
+            except Exception as err:  # noqa: BLE001 - unerwarteter Fehler: trotzdem Debug-Report schreiben
+                _LOGGER.exception("EPG-Lauf mit unerwartetem Fehler abgebrochen")
+                msg = f"Interner Fehler: {type(err).__name__}: {describe_error(err)}"
+                if not self._cancel.is_set():
+                    await self.hass.async_add_executor_job(self._write_failure_debug, msg)
+                raise UpdateFailed(msg) from err
             finally:
                 self.progress = {"running": False}
                 # erst nach dem Coordinator-Bookkeeping (last_update_success/last_exception) melden
