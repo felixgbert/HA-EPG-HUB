@@ -360,6 +360,9 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     elif win_votes > runner_up:
         # z. B. 2 Quellen sagen X, 1 sagt Y; 1 gegen 0 (nur fremdes Land widerspricht) ist keine Bestaetigung
         confidence = "consensus" if win_votes > 1 else "single"
+    elif not any(informative(m) for m in ranked):
+        # Ueberall nur "Sendepause" mit verschobenen Zeiten (Sky-Sportkanaele ohne Live-Spiel) - kein echter Konflikt
+        confidence = "single"
     else:
         confidence = "conflict"  # Gleichstand -> entschieden nach Methode/Prioritaet
     return Decision(chosen, rejected, confidence, (win_votes, votes(live)))

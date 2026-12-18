@@ -1,4 +1,4 @@
 aiohttp>=3.9
-defusedxml==0.7.1
+defusedxml>=0.7.1
 pyflakes>=3.2
 pytest>=8.0

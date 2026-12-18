@@ -741,6 +741,27 @@ def test_callsigns_interleaved_sources_and_duplicates(tmp_path):
     assert [c.src_id for c in groups[assign[0]].cands.values()] == ["WNBC-DT.us_locals1"]
 
 
+def test_only_broadcast_breaks_is_no_conflict():
+    """Alle Quellen zeigen nur 'Sendepause' (verschobene Zeiten) -> eigene ID gewinnt, aber kein Konflikt."""
+    from xtream_epg.consensus import Probe, decide
+    from xtream_epg.matcher import Cand, Group
+    g = Group(epg_id="skysport6.de")
+    ts = int(NOW.timestamp())
+    probes = {}
+    for si, cid, method, start in ((0, "skysport6.de", "id", 0), (1, "Sky.Sport.6.de", "name", 12 * 3600),
+                                   (2, "SkySportBundesliga6.de", "name", 6 * 3600)):
+        c = Cand(si, cid, method)
+        g.add(c)
+        p = probes[c.key] = Probe(count=3, real=3)
+        p.heap = [(-(ts + start + i * 4 * 3600), "Sendepause") for i in range(3)]
+    d = decide(g, probes)
+    assert [c.src_id for c in d.chosen] == ["skysport6.de"]
+    assert d.confidence == "single"
+    # mit echtem Programm bleibt ein Gleichstand ein Konflikt
+    probes[(1, "sky.sport.6.de")].heap = [(-(ts + i * 3600), f"Live {i}") for i in range(3)]
+    assert decide(g, probes).confidence == "conflict"
+
+
 def test_foreign_member_of_winning_cluster_not_written_and_duplicates_skipped():
     from xtream_epg.consensus import Probe, decide
     from xtream_epg.matcher import Cand, Group
