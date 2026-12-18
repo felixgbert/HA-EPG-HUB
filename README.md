@@ -81,6 +81,7 @@ Alle Namensvarianten landen als `<display-name>` im EPG (für Player, die per Na
 
 Allgemeine Sporttitel wie „LaLiga Spieltag“ werden mit echten Spielplänen ergänzt: **„FC Barcelona vs. Real Madrid – LaLiga“** (der alte Titel wandert in den Untertitel).
 Spielpläne kommen aus der öffentlichen ESPN-API (u. a. Bundesliga, 2. Bundesliga, DFB-Pokal, LaLiga, Premier League, Serie A, Ligue 1, Champions/Europa/Conference League, NFL, NBA, NHL).
+Nicht abgedeckt (ESPN liefert dafür nichts): Darts, Tennis, Handball, 3. Liga, Frauen-Fußball. Ergänzt wird nur zur Anstoßzeit – Wiederholungen bleiben unverändert. Im Kanal-Detail des Panels zeigt **„⚽ Im EPG um Paarungen ergänzt“** die tatsächlich ausgelieferten Titel; der Debug-Report listet je Grund, warum ein Liga-Titel *nicht* ergänzt wurde.
 Umbenannt wird nur, wenn genau ein Spiel dieser Liga kurz nach Sendungsbeginn anpfeift, die Sendung lang genug ist und noch keine Mannschaft im Titel steht. Highlights, Magazine und Wiederholungen bleiben unverändert. Bei Konferenzen werden die Spiele im Untertitel aufgelistet.
 
 ## ⚙️ Einstellungen

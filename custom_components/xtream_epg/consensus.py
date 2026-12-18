@@ -30,6 +30,7 @@ UPCOMING = 6  # gemerkt; verglichen/angezeigt werden die ersten SHOWN (Rest faen
 SHOWN = 3
 TIME_TOLERANCE = 300  # Sekunden
 TZ_OFFSETS = (3600, -3600, 7200, -7200)
+LOOP_GAP = 3 * 3600
 _NON_WORD = re.compile(r"[\W_]+")
 PLACEHOLDER_RE = re.compile(
     r"^\W*(?:[^\W\d_][\w+ ]{1,14}:\s*)?"  # optionales Kuerzel: "myTeamTV: Momentan kein Programm"
@@ -66,6 +67,14 @@ class Probe:
 
     def fingerprint(self) -> tuple:
         return tuple(self.upcoming())
+
+    def is_loop(self) -> bool:
+        """Endlosschleife: immer derselbe Titel in grossen Abstaenden ("Disfruta de DAZN en Movistar Plus"
+        alle 4 h) - Fuellprogramm. Serienmarathons (gleicher Titel alle 25 min) bleiben unberuehrt."""
+        ups = self.upcoming(UPCOMING)
+        if len(ups) < 4 or len({_norm_title(t) for _, t in ups}) != 1 or is_weak(ups[0][1]):  # Sendepause: eigene Regel
+            return False
+        return all(b[0] - a[0] >= LOOP_GAP for a, b in zip(ups, ups[1:]))
 
 
 def probe_sources(
@@ -215,6 +224,8 @@ def vote_count(members: list[Cand], probes: dict[tuple[int, str], Probe]) -> int
 
     first: dict[tuple, int] = {}
     for c in members:
+        if c.foreign:  # "DAZN2.es" bestaetigt keinen deutschen DAZN 2
+            continue
         find(c.source_idx)
         p = probes.get(c.key)
         ident = (c.src_id.lower(), p.count if p else 0, p.fingerprint() if p else ())
@@ -249,6 +260,13 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
         if p.real == 0 or p.copy:
             live.remove(c)
             rejected.append((c, "copy" if p.copy and p.real else "placeholder"))
+    # Endlosschleifen nur verwerfen, wenn es etwas Besseres gibt - ein Sender, dessen einzige Quelle
+    # "Radio XY" im 6-h-Takt liefert, behaelt dieses Mindest-EPG
+    loops = [c for c in live if probes[c.key].is_loop()]
+    if loops and len(loops) < len(live):
+        for c in loops:
+            live.remove(c)
+            rejected.append((c, "placeholder"))
     overrides = [c for c in cands if c.method == "override"]
 
     if overrides and not any(c.method == "override" for c in live):
@@ -320,7 +338,8 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     elif len(ranked) == 1:
         confidence = "consensus" if win_votes > 1 else "single"
     elif win_votes > runner_up:
-        confidence = "consensus"  # z. B. 2 Quellen sagen X, 1 sagt Y
+        # z. B. 2 Quellen sagen X, 1 sagt Y; 1 gegen 0 (nur fremdes Land widerspricht) ist keine Bestaetigung
+        confidence = "consensus" if win_votes > 1 else "single"
     else:
         confidence = "conflict"  # Gleichstand -> entschieden nach Methode/Prioritaet
     return Decision(chosen, rejected, confidence, (win_votes, vote_count(live, probes)))

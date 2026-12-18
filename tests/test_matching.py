@@ -107,7 +107,7 @@ def test_same_source_alternatives_resolved_by_other_source(tmp_path):
 
 
 def test_conflict_tie_uses_method_rank(tmp_path):
-    s0 = xmltv({"x.de": "Kanal X"}, {"x.de": COOKING})
+    s0 = xmltv({"x.tv": "Kanal X"}, {"x.tv": COOKING})
     s1 = xmltv({"kanalx.uk": "Kanal X"}, {"kanalx.uk": SPORT})
     _, rep = build(tmp_path, [s0, s1], [chan(1, "Kanal X", "kanalx.uk")])
     e = rep["epg"]["kanalx.uk"]
@@ -327,7 +327,7 @@ def test_copied_programme_in_source_is_rejected(tmp_path):
 
 def test_mirrored_sources_count_once(tmp_path):
     """Zwei Spiegel derselben Datei (gleiche ID, gleiche Daten) duerfen eine unabhaengige Quelle nicht ueberstimmen."""
-    mirror = xmltv({"classica.de": "Classica"}, {"classica.de": COOKING})
+    mirror = xmltv({"classica.tv": "Classica"}, {"classica.tv": COOKING})
     other = xmltv({"classica.es": "Classica"}, {"classica.es": SPORT})
     _, rep = build(tmp_path, [mirror, mirror, other], [chan(1, "Classica", "classica.es")])
     e = rep["epg"]["classica.es"]
@@ -446,6 +446,8 @@ def test_sports_enricher():
     assert en(e, start, stop)
     assert e.findtext("title") == "Barcelona vs. Real Madrid – LaLiga"
     assert e.findtext("sub-title") == "LaLiga - Spieltag 17"
+    e, start, stop = _prog("Live: BL", 7.25)  # Sky-Kurzform, 19:15 -> Anstoss 19:30
+    assert en(e, start, stop) and e.findtext("title").endswith("Werder Bremen – Bundesliga")
     e, start, stop = _prog("Live: Bundesliga", 7.5)  # 19:30
     assert en(e, start, stop) and e.findtext("title") == "Live: FC Bayern München vs. Werder Bremen – Bundesliga"
     # unveraendert: Team steht schon drin, Highlights, zu kurz, kein Spiel zur Zeit, 2. Bundesliga
@@ -479,9 +481,15 @@ def test_build_applies_sports_fixtures(tmp_path):
         channels=[chan(1, "DE: DAZN 1", epg="dazn1.de")], sources=[{"name": "s0", "path": str(p), "order": 0}],
         overrides={}, opts={}, out_path=str(tmp_path / "o.xml"), gz_path=str(tmp_path / "o.gz"),
         report_path=str(tmp_path / "r.json"), now=NOW, fixtures={"soccer/esp.1": parse_scoreboard(SCOREBOARD)[:1]},
+        debug_path=str(tmp_path / "d.md"),
     )
     assert stats["sports_enriched"] == 1
     assert "Barcelona vs. Real Madrid – LaLiga" in (tmp_path / "o.xml").read_text(encoding="utf-8")
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert rep["epg"]["dazn1.de"]["sp"][0][1] == "Barcelona vs. Real Madrid – LaLiga"  # fuers Panel
+    dbg = (tmp_path / "d.md").read_text(encoding="utf-8")
+    assert "## Kontrollkanaele" in dbg and "sport: " in dbg and "Laenderfremde" in dbg
+    assert "Spiele je Liga: esp.1=1" in dbg
 
 
 def test_every_progress_stage_is_known():
@@ -498,3 +506,36 @@ def test_every_progress_stage_is_known():
     assert used and used <= set(stages), used - set(stages)
     js = (pkg / "frontend" / "xtream-epg-panel.js").read_text(encoding="utf-8")
     assert all(f"{s}:" in js for s in stages)  # Panel kennt die Beschriftung
+
+
+def test_foreign_country_does_not_outvote_and_loops_are_filler(tmp_path):
+    """DE: DAZN 2 - zwei spanische Quellen mit Endlos-Fuellprogramm duerfen den deutschen Kanal nicht schlagen."""
+    from xtream_epg.matcher import is_foreign
+    assert is_foreign("de", "DAZN2.es") and not is_foreign("de", "ORF1.at") and not is_foreign("de", "DAZN 2 HD")
+    filler = ["Disfruta de DAZN"] * 6
+    de = xmltv({"dazn2.de": "DAZN 2"}, {"dazn2.de": ["Darts", "Frauen-Bundesliga", "Darts", "Bundesliga"]})
+    es1 = xmltv({"DAZN 2 HD": "DAZN 2"}, {})
+    es1 = es1.replace(b"</tv>", b"".join(
+        f'<programme channel="DAZN 2 HD" start="{ts(4 * i)}" stop="{ts(4 * i + 4)}"><title>{t}</title></programme>'
+        .encode() for i, t in enumerate(filler)) + b"</tv>")
+    es2 = xmltv({"DAZN2.es": "DAZN 2"}, {"DAZN2.es": SPORT})
+    _, rep = build(tmp_path, [de, es1, es2], [chan(1, "DE: DAZN 2 HD")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[1] for m in e["m"]] == ["dazn2.de"]
+    assert ("placeholder" in [r[5] for r in e["r"]])  # Endlosschleife = Fuellprogramm
+    assert e["c"] == "single"  # 1 deutsche Stimme gegen 0 fremde ist keine "Bestaetigung"
+
+    # einzige Quelle ist eine Schleife ("Radio XY" alle 4 h) -> Mindest-EPG bleibt erhalten
+    (tmp_path / "solo").mkdir()
+    _, rep = build(tmp_path / "solo", [es1], [chan(1, "ES: DAZN 2 HD")])
+    assert [m[1] for m in rep["epg"][rep["channels"][0]["out"]]["m"]] == ["DAZN 2 HD"]
+
+
+def test_sports_skip_reasons():
+    from xtream_epg.sports import Enricher, parse_scoreboard
+    en = Enricher({"soccer/ger.1": parse_scoreboard(SCOREBOARD)[1:]})
+    for title, h, dur in (("Bundesliga 26/27", 1.5, 2), ("Bundesliga Highlights", 7.5, 2), ("Bundesliga", 7.5, 0.5)):
+        e, start, stop = _prog(title, h, dur)
+        en(e, start, stop)
+    assert set(en.skipped) == {"kein Bundesliga-Spiel zur Sendezeit (Wiederholung?)",
+                               "Highlights/Magazin/andere Sportart", "kuerzer als 75 min"}

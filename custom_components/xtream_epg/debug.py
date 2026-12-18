@@ -108,8 +108,27 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
       + ("; ".join(mirrors) if mirrors else "keine"))
     w(f"Sport: {summary.get('sports_matches', 0)} Spiele geladen, {summary.get('sports_enriched', 0)} Sendungen "
       "um Paarungen ergaenzt")
+    leagues = ctx.get("sports_leagues") or {}
+    if leagues:
+        w("   Spiele je Liga: " + ", ".join(f"{k.split('/')[-1]}={v}" for k, v in sorted(leagues.items())))
     for before, after in (ctx.get("sports_samples") or [])[:10]:
         w(f"   {_clip(before, 50)} -> {_clip(after, 90)}")
+    skipped = ctx.get("sports_skipped") or {}
+    if skipped:
+        w("   Liga erkannt, aber NICHT ergaenzt (Grund: Anzahl – Beispiele):")
+        for reason, n in sorted(skipped.items(), key=lambda kv: -kv[1]):
+            ex = "; ".join(f"{t} '{_clip(x, 40)}'" for t, x in (ctx.get("sports_skip_samples") or {}).get(reason, []))
+            w(f"   - {reason}: {n} – {ex}")
+    w("")
+
+    # ---------- Kontrollkanaele ----------
+    _control_channels(w, ctx)
+
+    # ---------- Laenderfremde Zuordnungen ----------
+    foreign = [(g, c) for g, d in zip(groups, decisions) for c in d.chosen if getattr(c, "foreign", False)]
+    w(f"## Laenderfremde Kandidaten gewaehlt (ID-Endung passt nicht zum Land des Kanals): {len(foreign)}")
+    for g, c in foreign[:12]:
+        w(f"- {_clip(g.names[0] if g.names else g.epg_id, 50)} -> {names[c.source_idx]}:{c.src_id} ({c.method})")
     w("")
 
     # ---------- Fehlende Quellen ----------
@@ -245,3 +264,40 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + "\n… (gekuerzt)\n"
     return text
+
+
+CONTROL_RE = re.compile(r"\b(?:dazn|sky sport|magenta|eurosport|sportdigital|sport1|bein|wow)\b", re.I)
+
+
+def _control_channels(w, ctx) -> None:
+    """Typische deutsche Sport-Kanaele im Detail: Quelle, Sicherheit, naechste Sendungen (wie im EPG)."""
+    groups, decisions, group_out = ctx["groups"], ctx["decisions"], ctx["group_out"]
+    probes, names = ctx["probes"], ctx["source_names"]
+    enriched = ctx.get("enriched") or {}
+    now = ctx.get("now")
+    now_ts = int(now.timestamp()) if now else 0
+    rows, seen = [], set()
+    for g, d, oid in zip(groups, decisions, group_out):
+        if not oid or oid in seen or g.kind == "header" or not g.names:
+            continue
+        name = g.names[0]
+        if not CONTROL_RE.search(name) or not re.search(r"\b(?:de|at|ch|sky ?go|wow|magenta)\b", name, re.I):
+            continue
+        seen.add(oid)
+        rows.append((g, d, oid))
+    w(f"## Kontrollkanaele (DAZN/Sky/Magenta/Eurosport …, Zeiten UTC): {len(rows)}, gezeigt {min(len(rows), 40)}")
+    for g, d, oid in rows[:40]:
+        src = ", ".join(f"{names[c.source_idx]}:{c.src_id}" for c in d.chosen[:3]) or "-"
+        w(f"- {_clip(g.names[0], 45)} [{g.kind}] | {d.confidence} {tuple(d.votes)} | {src}")
+        if d.chosen:
+            p = probes.get(d.chosen[0].key)
+            if p:
+                w("   roh:   " + ", ".join(f"{_hm(ts)} {_clip(t, 30)}" for ts, t in p.upcoming()))
+        sp = [x for x in sorted(enriched.get(oid, [])) if x[0] >= now_ts - 4 * 3600][:3]
+        if sp:
+            w("   sport: " + ", ".join(f"{_hm(ts)} {_clip(t, 50)}" for ts, t in sp))
+    w("")
+
+
+def _hm(ts: int) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%a %H:%M")

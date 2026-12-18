@@ -269,6 +269,23 @@ def country_hint(name: str, epg_id: str, fallback: str = "") -> str | None:
     return None
 
 
+# Laender, die sich EPG-IDs sinnvoll teilen (deutschsprachig, britisch/irisch, arabisch, Balkan)
+_REGIONS = [{"de", "at", "ch"}, {"uk", "gb", "ie"}, {"us", "ca"},
+            {"ar", "sa", "ae", "eg", "kw", "qa", "iq", "jo", "lb", "ma", "dz", "tn", "sy"},
+            {"ex", "rs", "hr", "ba", "si", "mk", "me"}, {"afr", "za", "ng", "ke"}]
+
+
+def is_foreign(hint: str | None, cid: str) -> bool:
+    """Kanal-ID endet auf ein ANDERES Land als der Provider-Kanal ("DE: DAZN 2" vs "DAZN2.es")."""
+    if not hint or "." not in cid:
+        return False
+    sfx = cid.rsplit(".", 1)[1].lower()
+    code = _CC.get(sfx)
+    if code is None or code == hint:
+        return False
+    return not any(hint in r and (code in r or sfx in r) for r in _REGIONS)
+
+
 @dataclass
 class ProviderChannel:
     stream_id: int | str
@@ -295,6 +312,7 @@ class Cand:
     method: str
     score: float = 1.0  # Aehnlichkeit (nur fuzzy < 1)
     hint: bool = False  # ID-Endung passt zum Land des Provider-Kanals
+    foreign: bool = False  # ID-Endung nennt ein anderes Land -> zaehlt nicht als Stimme
 
     @property
     def key(self) -> tuple[int, str]:
@@ -468,7 +486,8 @@ def find_candidates(
             found: list[Cand] = []
 
             def add(cid: str, method: str, score: float = 1.0) -> None:
-                found.append(Cand(s.idx, cid, method, score, bool(hint) and cid.lower().endswith("." + hint)))
+                found.append(Cand(s.idx, cid, method, score, bool(hint) and cid.lower().endswith("." + hint),
+                                  method not in ("override", "id") and is_foreign(hint, cid)))
 
             if ov and ov.lower() in s.ids:
                 add(s.ids[ov.lower()], "override")

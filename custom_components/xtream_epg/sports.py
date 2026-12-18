@@ -15,6 +15,7 @@ import logging
 import re
 import unicodedata
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -27,7 +28,7 @@ LEAGUES: list[tuple[str, str, re.Pattern]] = [(p, n, re.compile(r, re.I)) for p,
     ("soccer/ger.2", "2. Bundesliga", r"\b2\.\s*(?:fu(?:ss|ß)ball-?)?bundesliga\b|\b2\.\s*bl\b"),
     ("soccer/aut.1", "Admiral Bundesliga", r"admiral[- ]bundesliga|österreichische bundesliga"),
     ("soccer/ger.dfb_pokal", "DFB-Pokal", r"dfb[- ]?pokal"),
-    ("soccer/ger.1", "Bundesliga", r"\bbundesliga\b"),
+    ("soccer/ger.1", "Bundesliga", r"\bbundesliga\b|\bbl\b"),  # Sky: "Live: BL" (2. BL steht oben)
     ("soccer/esp.2", "LaLiga 2", r"la\s?liga\s?(?:2|hypermotion|smartbank)\b|segunda divisi"),
     ("soccer/esp.copa_del_rey", "Copa del Rey", r"copa del rey"),
     ("soccer/esp.1", "LaLiga", r"\bla\s?liga\b|primera divisi"),
@@ -179,19 +180,28 @@ class Enricher:
         self.fixtures = fixtures
         self.count = 0
         self.samples: list[tuple[str, str]] = []
+        # Diagnose: Sendungen mit Liga im Titel, die NICHT ergaenzt wurden (Grund -> Anzahl / Beispiele)
+        self.skipped: Counter = Counter()
+        self.skip_samples: dict[str, list[tuple[str, str]]] = {}
 
-    def __call__(self, elem: ET.Element, start: datetime, stop: datetime | None) -> bool:
+    def __call__(self, elem: ET.Element, start: datetime, stop: datetime | None) -> str | None:
+        """Gibt den angezeigten Text der Ergaenzung zurueck (oder None)."""
         titles = elem.findall("title")
         if not titles or not self.fixtures:
-            return False
+            return None
         title = (titles[0].text or "").strip()
         sub_el = elem.find("sub-title")
         sub = (sub_el.text or "").strip() if sub_el is not None else ""
         if not _ANY_LEAGUE.search(f"{title} {sub}"):  # fast alle Programme: sofort weiter
-            return False
-        hit = self._lookup(title, sub, start, stop)
+            return None
+        hit, reason = self._lookup(title, sub, start, stop)
         if hit is None:
-            return False
+            if reason:
+                self.skipped[reason] += 1
+                lst = self.skip_samples.setdefault(reason, [])
+                if len(lst) < 4:
+                    lst.append((start.astimezone(timezone.utc).strftime("%a %d.%m. %H:%M UTC"), title))
+            return None
         new_title, new_sub = hit
         if new_title:
             for t in titles:
@@ -211,30 +221,39 @@ class Enricher:
                     elem.insert(list(elem).index(sub_el) + 1, desc)
                 desc.text = f"{new_sub}\n{desc.text or ''}".strip()
         self.count += 1
+        shown = new_title or f"{title} | {new_sub}"
         if len(self.samples) < 15:
-            self.samples.append((title, new_title or f"{title} | {new_sub}"))
-        return True
+            self.samples.append((title, shown))
+        return shown
 
     def _lookup(self, title: str, sub: str, start: datetime, stop: datetime | None):
+        """-> ((neuer Titel, Untertitel), None) oder (None, Grund)."""
         hay = f"{title} {sub}"
-        if not title or _SKIP_RE.search(hay) or _PAIRING_RE.search(title):
-            return None
+        if not title:
+            return None, ""
+        if _SKIP_RE.search(hay):
+            return None, "Highlights/Magazin/andere Sportart"
+        if _PAIRING_RE.search(title):
+            return None, "Paarung steht schon im Titel"
         if stop is not None and stop - start < MIN_LENGTH:
-            return None
+            return None, "kuerzer als 75 min"
         for path, label, rx in LEAGUES:
             if not rx.search(hay):
                 continue
             matches = self.fixtures.get(path) or []
+            if not matches:
+                return None, f"kein Spielplan fuer {label}"
             norm = _norm(hay)
             if any(k in norm for m in matches if abs(m.kickoff - start) < timedelta(hours=12) for k in m.keys):
-                return None  # Mannschaft steht schon im Titel
+                return None, "Mannschaft steht schon im Titel"
             hits = [m for m in matches
                     if start - KICKOFF_BEFORE <= m.kickoff <= start + KICKOFF_AFTER
                     and (stop is None or m.kickoff < stop - timedelta(minutes=30))]
             if not hits:
-                return None
+                return None, f"kein {label}-Spiel zur Sendezeit (Wiederholung?)"
             if len(hits) == 1:
                 live = "Live: " if _LIVE_RE.search(title) else ""
-                return f"{live}{hits[0].label} – {label}", (title if not sub else "")
-            return "", " · ".join(m.label for m in hits[:MAX_LISTED]) + (" …" if len(hits) > MAX_LISTED else "")
-        return None
+                return (f"{live}{hits[0].label} – {label}", (title if not sub else "")), None
+            listed = " · ".join(m.label for m in hits[:MAX_LISTED]) + (" …" if len(hits) > MAX_LISTED else "")
+            return ("", listed), None
+        return None, ""

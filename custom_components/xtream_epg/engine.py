@@ -226,7 +226,8 @@ def run_build(
             continue
         e = epg_detail.setdefault(out_id, {"m": [], "r": [], "c": d.confidence, "v": list(d.votes),
                                            "ov": g.override or "", "p": build["per_channel"].get(out_id, {}),
-                                           "q": _search_terms(g), "s": suggestions.get(gi, [])})
+                                           "q": _search_terms(g), "s": suggestions.get(gi, []),
+                                           "sp": sorted(build["enriched"].get(out_id, []))[:40]})
         seen = {(r[0], r[1].lower()) for r in e["m"] + e["r"]}
         e["m"] += [cand_row(c) for c in d.chosen if c.key not in seen]
         e["r"] += [cand_row(c, why) for c, why in d.rejected if c.key not in seen]
@@ -259,6 +260,10 @@ def run_build(
                 "opts": opts, "timings": timings, "meta": meta, "override_count": len(overrides or {}),
                 "junk_ids": junk_ids, "copies": copies,
                 "sports_samples": enricher.samples if enricher else [],
+                "sports_skipped": dict(enricher.skipped) if enricher else {},
+                "sports_skip_samples": enricher.skip_samples if enricher else {},
+                "sports_leagues": {k: len(v) for k, v in (fixtures or {}).items()},
+                "enriched": build["enriched"], "now": now,
             })
         except Exception:  # noqa: BLE001 - Debug darf den Build nie scheitern lassen
             _LOGGER.exception("Debug-Report konnte nicht geschrieben werden")

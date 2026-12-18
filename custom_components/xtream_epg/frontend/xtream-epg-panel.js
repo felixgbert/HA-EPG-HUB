@@ -937,6 +937,11 @@ class XtreamEpgPanel extends HTMLElement {
       : `<div style="margin-top:6px"><b>In keiner Quelle gefunden.</b></div>`;
     const terms = (r.e.q || []).length
       ? `<div class="small muted" style="margin-top:6px">Gesucht nach: ${r.e.q.map((q) => `<code>${esc(q)}</code>`).join(", ")}</div>` : "";
+    const nowSec = Date.now() / 1000 - 4 * 3600;
+    const sp = (r.e.sp || []).filter(([t]) => t >= nowSec).sort((a, b) => a[0] - b[0]).slice(0, 5);
+    const sport = sp.length
+      ? `<div class="small" style="margin-top:8px"><b>⚽ Im EPG um Paarungen ergänzt</b> <span class="muted">(die Tabelle oben zeigt die Originaltitel der Quellen)</span></div>
+        <ul class="next" style="margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere">${sp.map(([t, title]) => `<li>${esc(hhmm(t))} – ${esc(title)}</li>`).join("")}</ul>` : "";
     const sugg = (r.e.s || []).length
       ? `<div class="small" style="margin-top:8px"><b>Ähnliche Kanäle in deinen Quellen</b> – passt einer? Dann „Verwenden“:</div>
         <div class="table-wrap"><table style="margin-top:4px"><thead><tr><th>Quelle</th><th>Kanal-ID</th><th>Name in der Quelle</th><th class="num">Ähnlichkeit</th><th></th></tr></thead><tbody>
@@ -947,7 +952,7 @@ class XtreamEpgPanel extends HTMLElement {
         ? `<div class="small muted" style="margin-top:6px">Events/PPV haben oft kein eigenes EPG. Kennst du die passende Kanal-ID aus einer deiner Quellen (z. B. aus deiner IPTV-App), trag sie unten bei „Manuell zuordnen“ ein.</div>`
       : !rows && r.state !== "excluded"
         ? `<div class="small muted" style="margin-top:6px">Auch nichts Ähnliches gefunden – vermutlich führt keine deiner Quellen diesen Sender. Eine Quelle für dieses Land hinzufügen oder die Kategorie ausschließen.</div>` : "";
-    return `${info}${terms}${table}${sugg}
+    return `${info}${terms}${table}${sport}${sugg}
       <div class="override-row" data-key="${esc(key)}">
         <span class="small muted">Manuell zuordnen:</span>
         <input data-role="ovid" placeholder="Kanal-ID aus einer Quelle" aria-label="Kanal-ID für manuelle Zuordnung" />

@@ -162,6 +162,7 @@ def build_xmltv(
     covered: dict[str, datetime] = {}
     per_source: dict[int, int] = {}
     per_channel: dict[str, dict[int, int]] = {}  # Kanal -> {Quelle: Anzahl Programme}
+    enriched: dict[str, list[list]] = {}  # Kanal -> [[Start-ts, neuer Titel], ...] (Anzeige im Panel)
     prog = progress or (lambda *a: None)
     todo = [si for si in sorted(source_files) if wanted.get(si)]
     # eindeutige Temp-Namen: ein noch laufender alter Build (z. B. nach Reload) kann nicht dazwischenfunken
@@ -169,7 +170,7 @@ def build_xmltv(
     tmp, gz_tmp = out_path + suffix, gz_path + suffix
     try:
         total = _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, prog, labels,
-                                  covered, per_source, per_channel, transform)
+                                  covered, per_source, per_channel, transform, enriched)
         os.replace(tmp, out_path)
         prog("compress", 0, "epg.xml.gz")
         with open(out_path, "rb") as src, gzip.open(gz_tmp, "wb", compresslevel=6) as dst:
@@ -181,11 +182,12 @@ def build_xmltv(
                 os.remove(leftover)
             except OSError:
                 pass
-    return {"programmes": total, "per_source": per_source, "per_channel": per_channel, "with_epg": set(covered)}
+    return {"programmes": total, "per_source": per_source, "per_channel": per_channel, "with_epg": set(covered),
+            "enriched": enriched}
 
 
 def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, prog, labels,
-                      covered, per_source, per_channel, transform=None) -> int:
+                      covered, per_source, per_channel, transform=None, enriched=None) -> int:
     total = 0
     with open(tmp, "w", encoding="utf-8") as out:
         out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub">\n')
@@ -217,6 +219,7 @@ def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, pro
                             if start and start < hi and (stop or start) > lo:
                                 elem.tail = None
                                 transformed = False
+                                shown = None
                                 for oid in targets:
                                     prev = snapshot.get(oid)
                                     if prev is not None and start < prev:
@@ -224,10 +227,14 @@ def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, pro
                                     if transform is not None and not transformed:
                                         transformed = True
                                         try:
-                                            transform(elem, start, stop)
+                                            shown = transform(elem, start, stop)
                                         except Exception:  # noqa: BLE001 - Anreicherung darf nie stoeren
                                             _LOGGER.exception("Programm-Anreicherung fehlgeschlagen - deaktiviert")
                                             transform = None
+                                    if shown and enriched is not None:
+                                        lst = enriched.setdefault(oid, [])
+                                        if len(lst) < 60:
+                                            lst.append([int(start.timestamp()), str(shown)[:120]])
                                     elem.set("channel", oid)
                                     out.write(ET.tostring(elem, encoding="unicode"))
                                     out.write("\n")
