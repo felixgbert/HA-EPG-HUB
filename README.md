@@ -6,7 +6,7 @@
   <b>Ein einziges, sauberes EPG für deine Xtream-Playlist – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <img src="https://img.shields.io/badge/version-0.5.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.6.0-blue" alt="Version">
 </p>
 
 ---
@@ -50,8 +50,9 @@ Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
 
 * ✋ **Manuell** (Panel oder Dienst `xtream_epg.set_override`) – hat immer Vorrang.
 * 🆔 **EPG-ID**: `epg_channel_id` des Providers == Kanal-ID in der Quelle.
-* 🔤 **Name**: normalisiert – Länder-Präfixe in allen gängigen Schreibweisen (`DE:`, `|DE|`, `[DE]`, `DE ▎`, `┃DE┃`, `4K | DE |`, `VIP DE:` …), HD/FHD/4K/1080p/ᴴᴰ, Umlaute, Sonderzeichen; „RTL Germany“ = „RTL (DE)“ = „RTL“. Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
-* 🚫 Platzhalter-EPG-IDs des Anbieters (`null`, `none`, `0` …) werden ignoriert.
+* 🔤 **Name**: normalisiert – Länder-Präfixe in allen gängigen Schreibweisen (`DE:`, `|DE|`, `[DE]`, `DE ▎`, `┃DE┃`, `4K | DE |`, `VIP DE:` …) **und beliebige Anbieter-Kürzel** (`PRIME:`, `JOYN:`, `AT&T:`, `PL VIP:` …), hochgestellte Tags (`ᴿᴬᵂ ⁶⁰ᶠᵖˢ ⱽᴵᴾ`), HD/FHD/4K/1080p, Umlaute, Sonderzeichen; „RTL Germany“ = „RTL (DE)“ = „RTL“. Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
+* 🚫 Platzhalter-EPG-IDs des Anbieters (`null`, `none`, `0`, `TS` …) werden ignoriert – ebenso IDs, die der Anbieter für viele völlig verschiedene Sender vergibt.
+* 🌍 Steht kein Land im Namen, liefert die Kategorie den Hinweis (`DE| PRIME` → `.de` bevorzugt).
 * 🧾 **Trennzeilen** (`##### SPORT #####`) werden ausgeblendet; **Events/PPV/24-7/Radio** zählen nicht zur Abdeckung, da sie meist kein EPG haben.
 * 〰️ **Ähnlicher Name** (pro Quelle, wenn dort nichts Exaktes gefunden wurde): Ähnlichkeit ≥ Schwellwert (Standard 0.90) **und** gleiche Ziffern – „Sky Sport 1“ wird nie zu „Sky Sport 2“.
 
@@ -60,11 +61,13 @@ Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
 Für jeden Kandidaten werden die Sendungen im Zeitfenster gezählt und die **nächsten 3 Sendungen** gelesen.
 
 * 🕳️ Findet eine Quelle den Kanal, hat aber **kein Programm** → Kandidat wird verworfen („leer“).
+* 🪧 Nur **Platzhalter** („No Data“, „SIGN OFF“, „TimeShift 12“) → verworfen.
+* 📑 Liefert eine Quelle **dasselbe Programm für mehrere verschiedene Sender** (Füllmaterial) → verworfen, lieber kein als ein falsches EPG.
 
 ### 3️⃣ Mehrheitsentscheid 🗳️
 
 Kandidaten, deren nächste Sendungen übereinstimmen (Startzeit ± 5 min und ähnlicher Titel – Quellen mit falscher Zeitzone, also ±1–2 h versetzt, werden erkannt), zeigen auf denselben Sender.
-Die Gruppe mit den **meisten Quellen** gewinnt – sagen 2 Quellen „X“ und 1 Quelle „Y“, wird **X** genommen, auch wenn „Y“ aus der Quelle mit höchster Priorität stammt.
+Die Gruppe mit den **meisten unabhängigen Quellen** gewinnt (gespiegelte Quellen mit gleicher ID und gleichen Daten zählen nur einmal) – sagen 2 Quellen „X“ und 1 Quelle „Y“, wird **X** genommen, auch wenn „Y“ aus der Quelle mit höchster Priorität stammt.
 Bei Gleichstand entscheiden Methode (ID > Name > ähnlich) und Quellen-Priorität; das Panel markiert solche Kanäle als **Konflikt**.
 
 ### 4️⃣ EPG bauen 🧩
@@ -96,7 +99,7 @@ Dazu gibt es Sensoren für **EPG-Stand**, **Abdeckung** und **Sendungen** sowie 
 * 🙈 Zugangsdaten stehen nie in Logs, Fehlermeldungen, Sensoren, Reports, Diagnose-Downloads oder im Panel (zentrale Schwärzung).
 * 🎯 Das Passwort geht nur an *deinen* Provider: Weiterleitungen auf andere Hosts, andere Schemata oder von https auf http werden blockiert.
 * 🔑 EPG-URL: 192-Bit-Zufallstoken, zeitkonstanter Vergleich, feste Dateinamen, `no-store`/`nosniff`. Das Token landet nicht in der Recorder-Datenbank.
-* 🛡️ Panel und alle Panel-Befehle nur für **Administratoren**; alle Texte aus fremden Quellen werden escaped angezeigt.
+* 🛡️ Panel, alle Panel-Befehle und alle Dienste (`refresh`, `rotate_token`, `set_override`, `clear_override`) nur für **Administratoren**; alle Texte aus fremden Quellen werden escaped angezeigt.
 * 🧱 XML wird mit `defusedxml` gelesen (XXE/Entity-Angriffe blockiert); Limits: 1 GiB Download, 3 GiB entpackt, 256 MB Playlist-JSON; ungültige Zeichen werden aus dem Ausgabe-XML entfernt.
 * 📁 Lokale Dateien nur aus `/config/xtream_epg/local/` (Symlinks aufgelöst).
 * 🧹 Beim Entfernen der Integration werden EPG, Cache, Report und Kanalliste gelöscht.

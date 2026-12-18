@@ -57,7 +57,8 @@ class XtreamSensor(CoordinatorEntity[XtreamEpgCoordinator], SensorEntity):
     _attr_has_entity_name = True
     entity_description: XtreamSensorDescription
     # Die geheime URL (enthaelt den Token) soll nicht in der Recorder-Datenbank/History landen
-    _unrecorded_attributes = frozenset({"internal_xml", "internal_gz", "external_xml", "external_gz"})
+    _unrecorded_attributes = frozenset({"internal_xml", "internal_gz", "external_xml", "external_gz",
+                                        "sources", "unmatched_sample", "by_method", "report_file"})
 
     def __init__(self, coordinator: XtreamEpgCoordinator, description: XtreamSensorDescription) -> None:
         super().__init__(coordinator)

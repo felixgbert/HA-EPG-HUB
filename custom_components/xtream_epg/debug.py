@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Any
@@ -34,10 +35,14 @@ def _clip(text: str, n: int = 60) -> str:
 
 def write_debug(path: str, ctx: dict[str, Any]) -> None:
     text = render_debug(ctx)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
+    tmp = f"{path}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ein Abschnitt nach dem anderen
@@ -74,6 +79,7 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
         w(f"{i + 1}. {st.get('name')} [{st.get('kind')}] status={st.get('status')} "
           f"{'fehler=' + str(st.get('error')) + ' ' if st.get('error') else ''}"
           f"kanaele={st.get('channels')} zugeordnet={st.get('matched')} leer={st.get('empty_hits')} "
+          f"platzhalter={st.get('placeholder_hits', 0)} kopie={st.get('copy_hits', 0)} "
           f"programme={st.get('programmes_used')} mb={st.get('size_mb', '?')} download_s={st.get('seconds', '?')}")
         if st.get("kind") != "provider":
             w(f"   url: {st.get('source')}")
@@ -81,6 +87,25 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
         sample = list(idx.ids.values())[:8]
         w(f"   Beispiel-IDs {names[idx.idx]}: " + "; ".join(
             f"{cid}=\"{_clip(idx.display.get(cid, ''), 30)}\"" for cid in sample))
+    w("")
+
+    # ---------- Erkennungen ----------
+    w("## Erkennungen")
+    junk = sorted(ctx.get("junk_ids") or ())
+    w(f"Ignorierte Anbieter-EPG-IDs (fuer viele verschiedene Sender vergeben): {len(junk)}"
+      + (" – " + ", ".join(junk[:30]) if junk else ""))
+    w(f"Kandidaten mit kopiertem Fuellprogramm: {ctx.get('copies', 0)}")
+    id_sets = {idx.idx: set(idx.ids) for idx in indexes}
+    mirrors = []
+    for a in id_sets:
+        for b in id_sets:
+            if a < b and id_sets[a] and id_sets[b]:
+                common = len(id_sets[a] & id_sets[b])
+                small = min(len(id_sets[a]), len(id_sets[b]))
+                if small >= 20 and common / small >= 0.9:
+                    mirrors.append(f"{names[a]} ~ {names[b]} ({common}/{small} IDs gleich)")
+    w("Quellen mit (fast) gleichen Kanal-IDs (Spiegel/Teilmenge, zaehlen bei gleichen Daten nur 1 Stimme): "
+      + ("; ".join(mirrors) if mirrors else "keine"))
     w("")
 
     # ---------- Kategorien ----------
@@ -109,18 +134,26 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
     shapes = Counter()
     shape_ex: dict[str, str] = {}
     prefix = Counter()
+    rest_shapes = Counter()
+    rest_ex: dict[str, str] = {}
     toks = Counter()
     for gi in unmatched:
         n = first_name[gi]
         sh = _shape(n)
         shapes[sh] += 1
         shape_ex.setdefault(sh, n)
-        code, _ = split_prefix(n)
-        prefix[code or "(kein Praefix erkannt)"] += 1
+        code, rest = split_prefix(n)
+        prefix[code or "(kein Laender-Praefix)"] += 1
+        rsh = _shape(rest.strip())
+        rest_shapes[rsh] += 1
+        rest_ex.setdefault(rsh, f"{n} -> {rest.strip()}")
         toks.update(set(_tokens(n)))
     w("Namensanfang-Form (A=Buchstabe, 9=Ziffer) | Anzahl | Beispiel")
     for sh, cnt in shapes.most_common(25):
         w(f"`{sh}` | {cnt} | {_clip(shape_ex[sh], 50)}")
+    w("Form NACH Praefix-Entfernung (zeigt nicht erkannte Kuerzel) | Anzahl | Beispiel")
+    for sh, cnt in rest_shapes.most_common(15):
+        w(f"`{sh}` | {cnt} | {_clip(rest_ex[sh], 70)}")
     w("Erkannte Laender-Praefixe: " + ", ".join(f"{k}={v}" for k, v in prefix.most_common(25)))
     w("Haeufigste Woerter: " + ", ".join(f"{k}={v}" for k, v in toks.most_common(50)))
     w("")
@@ -163,11 +196,13 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
     for gi in conflicts:
         g, d = groups[gi], decisions[gi]
         w(f"- {_clip(g.names[0] if g.names else '', 50)} | epg={g.epg_id or '-'} | stimmen={d.votes}")
-        for c in d.chosen:
+        for c in d.chosen[:6]:
             w(cand_line(c, "gewaehlt"))
-        for c, why in d.rejected:
-            if why == "disagree":
-                w(cand_line(c, "abweichend"))
+        other = [c for c, why in d.rejected if why == "disagree"]
+        for c in other[:8]:
+            w(cand_line(c, "abweichend"))
+        if len(d.chosen) > 6 or len(other) > 8:
+            w(f"   … +{max(len(d.chosen) - 6, 0) + max(len(other) - 8, 0)} weitere")
     w("")
 
     # ---------- Leere Treffer ----------
@@ -177,9 +212,22 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
     for gi in empties:
         g, d = groups[gi], decisions[gi]
         empty_c = [c for c, why in d.rejected if why == "empty"] + (d.chosen if d.confidence == "empty" else [])
-        ids = ", ".join(f"{names[c.source_idx]}:{c.src_id}" for c in empty_c)
-        chosen = "" if d.confidence == "empty" else ", ".join(names[c.source_idx] + ":" + c.src_id for c in d.chosen)
+        ids = ", ".join(f"{names[c.source_idx]}:{c.src_id}" for c in empty_c[:8])
+        if len(empty_c) > 8:
+            ids += f" (+{len(empty_c) - 8})"
+        chosen = "" if d.confidence == "empty" else ", ".join(
+            names[c.source_idx] + ":" + c.src_id for c in d.chosen[:6])
         w(f"- {_clip(g.names[0] if g.names else '', 50)} -> leer: {ids} | gewaehlt: {chosen or '-'}")
+    w("")
+
+    # ---------- Platzhalter / Kopien ----------
+    pc = [gi for gi, d in enumerate(decisions) if any(why in ("placeholder", "copy") for _, why in d.rejected)]
+    w(f"## Verworfen als Platzhalter/Kopie – Stichprobe 15 von {len(pc)}")
+    for gi in pc[:15]:
+        g, d = groups[gi], decisions[gi]
+        w(f"- {_clip(g.names[0] if g.names else '', 50)}")
+        for c, why in [r for r in d.rejected if r[1] in ("placeholder", "copy")][:4]:
+            w(cand_line(c, "kopie" if why == "copy" else "platzhalter"))
 
     text = "\n".join(out) + "\n"
     if len(text) > MAX_CHARS:

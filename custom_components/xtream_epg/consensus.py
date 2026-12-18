@@ -2,9 +2,12 @@
 
 1. probe_sources: Jede Quelle einmal streamen; fuer jeden Kandidaten zaehlen, wie viele Sendungen im Zeitfenster
    liegen, und die naechsten 3 Sendungen (ab jetzt) merken.
-2. decide: Leere Kandidaten verwerfen. Uebrige Kandidaten vergleichen: Stimmen die naechsten Sendungen
-   (Startzeit +-5 min und Titel) ueberein, zeigen sie auf denselben Sender. Die Gruppe, hinter der die meisten
-   Quellen stehen, gewinnt ("2 Quellen sagen X, 1 sagt Y -> X").
+2. mark_copies: Programmdaten, die eine Quelle identisch fuer mehrere verschiedene Sender liefert, sind
+   Fuellmaterial ("Mañaneros 360" auf RT France, Eurosport 3, Classica ...) und zaehlen nicht.
+3. decide: Leere Kandidaten und reine Platzhalter ("No Data", "SIGN OFF", "TimeShift 12") verwerfen. Uebrige
+   Kandidaten vergleichen: Stimmen die naechsten Sendungen (Startzeit +-5 min und Titel) ueberein, zeigen sie auf
+   denselben Sender. Die Gruppe, hinter der die meisten unabhaengigen Quellen stehen, gewinnt ("2 Quellen sagen X,
+   1 sagt Y -> X"). Gespiegelte Quellen (gleiche ID, gleiche Daten) zaehlen dabei nur einmal.
 """
 from __future__ import annotations
 
@@ -23,19 +26,35 @@ from .matcher import RANK, Cand, Group
 from .xmltv import READ_ERRORS, open_xml, parse_time
 
 _LOGGER = logging.getLogger(__name__)
-UPCOMING = 3
+UPCOMING = 6  # gemerkt; verglichen/angezeigt werden die ersten SHOWN (Rest faengt Doppel-Eintraege ab)
+SHOWN = 3
 TIME_TOLERANCE = 300  # Sekunden
 TZ_OFFSETS = (3600, -3600, 7200, -7200)
 _NON_WORD = re.compile(r"[\W_]+")
+PLACEHOLDER_RE = re.compile(
+    r"^\W*(?:no ?data|no ?(?:epg|information|info|programme?|program)(?: available)?|sign ?off|off ?air|"
+    r"time ?shift(?: ?\d+)?|tba|tbc|tbd|to be (?:announced|confirmed)|n/?a|dummy|epg|closedown|"
+    r"keine (?:daten|informationen|sendung|programminformationen?)|programm|programme?|"
+    r"sin (?:datos|informaci[oó]n|programaci[oó]n)|informaci[oó]n no disponible|pas de programme|"
+    r"aucun programme|nessun programma|geen (?:informatie|programma))\W*$", re.I)
+
+
+def is_placeholder(title: str) -> bool:
+    return not _NON_WORD.sub("", title or "") or bool(PLACEHOLDER_RE.match((title or "").strip()))
 
 
 @dataclass
 class Probe:
     count: int = 0  # Sendungen im Zeitfenster
-    heap: list = field(default_factory=list)  # (-start_ts, title) -> die 3 fruehesten kommenden
+    real: int = 0  # davon echte Sendungen (keine Platzhalter wie "No Data")
+    heap: list = field(default_factory=list)  # (-start_ts, title) -> die fruehesten kommenden
+    copy: bool = False  # gleiche Daten wie bei mehreren anderen Sendern derselben Quelle
 
-    def upcoming(self) -> list[tuple[int, str]]:
-        return sorted((-ts, t) for ts, t in self.heap)
+    def upcoming(self, n: int = SHOWN) -> list[tuple[int, str]]:
+        return sorted((-ts, t) for ts, t in self.heap)[:n]
+
+    def fingerprint(self) -> tuple:
+        return tuple(self.upcoming())
 
 
 def probe_sources(
@@ -78,8 +97,10 @@ def probe_sources(
                             if p is None:
                                 p = probes[(si, cid)] = Probe()
                             p.count += 1
+                            title = (elem.findtext("title") or "").strip()[:80]
+                            if not is_placeholder(title):
+                                p.real += 1
                             if end.timestamp() > now_ts:
-                                title = (elem.findtext("title") or "").strip()[:80]
                                 item = (-int(start.timestamp()), title)
                                 if any(h[0] == item[0] for h in p.heap):
                                     pass  # doppelter Eintrag mit gleicher Startzeit (kommt in Quellen vor)
@@ -92,6 +113,26 @@ def probe_sources(
         except READ_ERRORS as err:
             _LOGGER.warning("Quelle %s: Probe abgebrochen (%s)", label, err)
     return probes
+
+
+def mark_copies(probes: dict[tuple[int, str], Probe], display_key: Callable[[int, str], str]) -> int:
+    """Markiert Kandidaten, deren naechste Sendungen in derselben Quelle bei >= 3 verschiedenen Sendern
+    identisch sind (Fuellmaterial/kaputte Quelle). Sendepausen o. ae. (nur ein Titel) bleiben unberuehrt."""
+    by_fp: dict[tuple, list[tuple[int, str]]] = {}
+    for key, p in probes.items():
+        fp = p.fingerprint()
+        if len(fp) >= 2 and len({_norm_title(t) for _, t in fp}) >= 2:
+            by_fp.setdefault((key[0], fp), []).append(key)
+    marked = 0
+    for keys in by_fp.values():
+        if len(keys) < 3:
+            continue
+        names = {display_key(si, cid) for si, cid in keys}
+        if len(names) >= 3:  # Aliasse desselben Senders ("Das Erste", "ARD") sind keine Kopie
+            for k in keys:
+                probes[k].copy = True
+                marked += 1
+    return marked
 
 
 def _norm_title(t: str) -> str:
@@ -128,16 +169,43 @@ def agreement(a: list[tuple[int, str]], b: list[tuple[int, str]], titles_only: b
 
 
 def agree(a: list[tuple[int, str]], b: list[tuple[int, str]]) -> bool:
+    """a/b: die naechsten Sendungen (bis UPCOMING). Verglichen werden die ersten SHOWN der einen Seite mit allen
+    der anderen - so stoeren doppelte/zusaetzliche Eintraege (12:49 + 12:53 'Bob Esponja') nicht."""
     if not a or not b:
         return False
     need = min(2, len(a), len(b))  # bei 3 Sendungen: mind. 2 Titel-Treffer (oder 1 Titel + 2 Zeiten)
-    if agreement(a, b) >= need:
-        return True
-    # Haeufiger Quellenfehler: falsche Zeitzone -> gleiche Titel, um volle Stunden verschoben
-    for off in TZ_OFFSETS:
-        if agreement(a, [(t + off, title) for t, title in b], titles_only=True) >= need:
+    for x, y in ((a[:SHOWN], b), (b[:SHOWN], a)):
+        if agreement(x, y) >= need:
             return True
+        # Haeufiger Quellenfehler: falsche Zeitzone -> gleiche Titel, um volle Stunden verschoben
+        for off in TZ_OFFSETS:
+            if agreement(x, [(t + off, title) for t, title in y], titles_only=True) >= need:
+                return True
     return False
+
+
+def vote_count(members: list[Cand], probes: dict[tuple[int, str], Probe]) -> int:
+    """Unabhaengige Stimmen: Quellen, die denselben Kanal (gleiche ID) mit identischen Daten liefern, sind
+    Spiegel (z. B. free-epg.de und www.free-epg.de) und zaehlen zusammen nur einmal."""
+    parent: dict[int, int] = {}
+
+    def find(x: int) -> int:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    first: dict[tuple, int] = {}
+    for c in members:
+        find(c.source_idx)
+        p = probes.get(c.key)
+        ident = (c.src_id.lower(), p.count if p else 0, p.fingerprint() if p else ())
+        if ident in first:
+            parent[find(c.source_idx)] = find(first[ident])
+        else:
+            first[ident] = c.source_idx
+    return len({find(x) for x in parent})
 
 
 @dataclass
@@ -158,6 +226,12 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
 
     live = [c for c in cands if (p := probes.get(c.key)) and p.count > 0]
     rejected: list[tuple[Cand, str]] = [(c, "empty") for c in cands if c not in live]
+    # Nur Platzhalter ("No Data") oder kopiertes Fuellmaterial -> wie leer behandeln
+    for c in list(live):
+        p = probes[c.key]
+        if p.real == 0 or p.copy:
+            live.remove(c)
+            rejected.append((c, "copy" if p.copy and p.real else "placeholder"))
     overrides = [c for c in cands if c.method == "override"]
 
     if overrides and not any(c.method == "override" for c in live):
@@ -167,8 +241,12 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
                         "override", (0, len({c.source_idx for c in live})))
 
     if not live:
-        # Treffer vorhanden, aber ueberall leer: bester Kandidat bleibt fuer ID/Anzeigename
-        keep = best_of(overrides or cands)
+        # Treffer vorhanden, aber ueberall leer: bester Kandidat bleibt fuer ID/Anzeigename.
+        # Kopiertes Fuellmaterial (Programm eines anderen Senders) wird dagegen nie verwendet.
+        pool = overrides or [c for c in cands if not ((p := probes.get(c.key)) and p.copy)]
+        if not pool:
+            return Decision([], rejected, "none", (0, 0))
+        keep = best_of(pool)
         return Decision([keep], [r for r in rejected if r[0] is not keep],
                         "override" if overrides else "empty", (0, 0))
 
@@ -181,7 +259,7 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
             i = parent[i]
         return i
 
-    ups = [probes[c.key].upcoming() for c in live]
+    ups = [probes[c.key].upcoming(UPCOMING) for c in live]
     for i in range(len(live)):
         for j in range(i + 1, len(live)):
             if find(i) != find(j) and agree(ups[i], ups[j]):
@@ -194,7 +272,7 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
         b = best_of(members)
         return (
             any(c.method == "override" for c in members),
-            len({c.source_idx for c in members}),  # Anzahl Quellen = Stimmen
+            vote_count(members, probes),  # unabhaengige Quellen = Stimmen
             -RANK[b.method], b.hint, b.score,
             -min(c.source_idx for c in members),  # Gleichstand: hoechste Quellen-Prioritaet
         )
@@ -202,8 +280,8 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     ranked = sorted(clusters.values(), key=score, reverse=True)
     winner = ranked[0]
     win_sources = {c.source_idx for c in winner}
-    live_sources = {c.source_idx for c in live}
-    runner_up = len({c.source_idx for c in ranked[1]}) if len(ranked) > 1 else 0
+    win_votes = vote_count(winner, probes)
+    runner_up = vote_count(ranked[1], probes) if len(ranked) > 1 else 0
 
     chosen: list[Cand] = []
     for si in sorted(win_sources):
@@ -216,9 +294,9 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     if any(c.method == "override" for c in winner):
         confidence = "override"
     elif len(ranked) == 1:
-        confidence = "consensus" if len(win_sources) > 1 else "single"
-    elif len(win_sources) > runner_up:
+        confidence = "consensus" if win_votes > 1 else "single"
+    elif win_votes > runner_up:
         confidence = "consensus"  # z. B. 2 Quellen sagen X, 1 sagt Y
     else:
         confidence = "conflict"  # Gleichstand -> entschieden nach Methode/Prioritaet
-    return Decision(chosen, rejected, confidence, (len(win_sources), len(live_sources)))
+    return Decision(chosen, rejected, confidence, (win_votes, vote_count(live, probes)))

@@ -218,9 +218,11 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._save()
 
     def trigger_refresh(self) -> None:
-        if self._queued or self._lock.locked():
+        """Neuen Lauf starten - laeuft gerade einer, genau einen weiteren danach einreihen (z. B. nach
+        Quellen-Aenderung waehrend des Laufs); weitere Klicks bis dahin werden zusammengefasst."""
+        if self._queued:
             return
-        self._queued = True  # verhindert Doppelstart, bevor der Task das Lock haelt
+        self._queued = True  # wird zurueckgesetzt, sobald der Lauf das Lock haelt
         self.config_entry.async_create_background_task(self.hass, self.async_refresh(), "xtream_epg_refresh")
 
     def cancel(self) -> None:
@@ -250,7 +252,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         stats = {k: v for k, v in (self.data or {}).items() if k not in ("unmatched_sample", "report_file")}
         error = None
         if not self.last_update_success and self.last_exception is not None:
-            error = str(self.last_exception) or type(self.last_exception).__name__
+            error = self._scrub(str(self.last_exception) or type(self.last_exception).__name__)
         return {
             "entry_id": self.config_entry.entry_id,
             "title": self.config_entry.title,
@@ -385,7 +387,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             try:
                 return await self._build()
             except (UpdateFailed, ConfigEntryAuthFailed) as err:
-                await self.hass.async_add_executor_job(self._write_failure_debug, str(err) or type(err).__name__)
+                if not self._cancel.is_set():  # Abbruch durch Reload: letzten echten Report behalten
+                    await self.hass.async_add_executor_job(self._write_failure_debug, str(err) or type(err).__name__)
                 raise
             finally:
                 self.progress = {"running": False}
@@ -400,11 +403,13 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for st in self._statuses:
             lines.append(f"{st['order'] + 1}. {st['name']} [{st['kind']}] status={st['status']} "
                          f"fehler={st.get('error') or '-'} download_s={st.get('seconds')}")
+        tmp = f"{self.debug_path}.{secrets.token_hex(4)}.tmp"
         try:
-            with open(self.debug_path, "w", encoding="utf-8") as fh:
+            with open(tmp, "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
+            os.replace(tmp, self.debug_path)
         except OSError:
-            pass
+            _silent_remove(tmp)
 
     async def _build(self) -> dict[str, Any]:
         t0 = time.monotonic()

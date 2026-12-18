@@ -54,7 +54,20 @@ _COUNTRY_WORDS = frozenset(set(_CC) | {
 _UMLAUT = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "ae", "Ö": "oe", "Ü": "ue", "ß": "ss"})
 _QUALITY_DISPLAY_RE = re.compile(r"\b(?:HD|FHD|UHD|SD|4K|8K|HEVC|RAW)\b", re.I)
 # Token am Anfang, gefolgt von mind. einem Trennzeichen (":", "|", "-", "▎", "┃", "★", "➤", "]", ...)
-_LEAD_SYM_RE = re.compile(r"^[^\w]*?(?P<tok>[^\W_]{2,6})\s*[^\w\s]+\s*")
+_LEAD_SYM_RE = re.compile(r"^[^\w]*?(?P<tok>[^\W_]{2,6})\s*[^\w\s&+]+\s*")  # "AT&T" ist kein "AT:"
+# Beliebiges kurzes Anbieter-Kuerzel vor ":" ("PRIME: ", "JOYN: ", "AT&T: ", "PL VIP: ", "PLAY+: ")
+_COLON_TAG_RE = re.compile(r"^\s*(?P<tag>[^\s:][^:]{0,9}?)\s*:\s+(?=\S)")
+# Quellen-Schreibweise "PLUTO - 48 Hours", "AHL - Team" -> zusaetzlicher Schluessel ohne Kuerzel
+_DASH_TAG_RE = re.compile(r"^\s*[A-Z][A-Z0-9]{1,5}\s+[-–]\s+(?=\S)")
+_BRACKETS_RE = re.compile(r"\([^)]*\)|\[[^\]]*\]")
+# Hochgestellte/kleine Zusatz-Tags der Anbieter (ᴿᴬᵂ, ᴴᴰ, ⁶⁰ᶠᵖˢ, ⱽᴵᴾ, ᶜᶦᵗʸ) - nie Teil des Sendernamens
+_SUP_RANGES = ((0x02B0, 0x02FF), (0x1D2C, 0x1D6A), (0x1D78, 0x1D78), (0x1D9B, 0x1DBF), (0x2070, 0x209F),
+               (0x2C7C, 0x2C7D), (0xA770, 0xA770), (0xA7F8, 0xA7F9), (0x00B2, 0x00B3), (0x00B9, 0x00B9))
+_SMALL_CAPS = str.maketrans({
+    "ᴀ": "A", "ʙ": "B", "ᴄ": "C", "ᴅ": "D", "ᴇ": "E", "ꜰ": "F", "ɢ": "G", "ʜ": "H", "ɪ": "I", "ᴊ": "J",
+    "ᴋ": "K", "ʟ": "L", "ᴍ": "M", "ɴ": "N", "ᴏ": "O", "ᴘ": "P", "ʀ": "R", "ꜱ": "S", "ᴛ": "T", "ᴜ": "U",
+    "ᴠ": "V", "ᴡ": "W", "ʏ": "Y", "ᴢ": "Z", "⚽": "O",  # "beIN SP⚽RTS"
+})
 _LEAD_SPACE_RE = re.compile(r"^[^\w]*?(?P<tok>[^\W_]{2,6})\s+(?=[^\W_])")
 _SYMS = "#=*~\\-–—_•●★☆▬━─═■◆♦►◄|+<>"
 _HEADER_RE = re.compile(
@@ -64,15 +77,44 @@ _EVENT_RE = re.compile(
 # Platzhalter, die manche Anbieter statt einer echten EPG-ID liefern
 JUNK_EPG_IDS = frozenset({
     "null", "none", "0", "-", "--", "n/a", "na", "no", "noepg", "no-epg", "no_epg", "nan", "undefined",
-    "false", "tbd", "epg", "unknown", ".", "x",
+    "false", "tbd", "epg", "unknown", ".", "x", "ts", "timeshift", "dummy", "test", "tv", "live",
 })
 RANK = {"override": 0, "id": 1, "name": 2, "fuzzy": 3}
 MAX_PER_SOURCE = 4
 
 
+def _strip_tags(s: str) -> str:
+    out = []
+    for ch in s:
+        o = ord(ch)
+        out.append(" " if any(a <= o <= b for a, b in _SUP_RANGES) else ch)
+    return "".join(out).translate(_SMALL_CAPS)
+
+
+def _colon_tag(s: str) -> re.Match | None:
+    """Kurzes Kuerzel vor ':' ohne Kleinbuchstaben (sonst waere es Teil des Namens, z. B. 'Akte: X')."""
+    m = _COLON_TAG_RE.match(s)
+    if not m:
+        return None
+    tag = m.group("tag")
+    if any(c.islower() for c in tag) or len(tag.split()) > 2 or not re.search(r"[^\W_]", tag):
+        return None
+    rest = s[m.end():]
+    if len(re.findall(r"[^\W_]", rest)) < 2:
+        return None
+    # Bliebe nur ein Allerweltswort uebrig ("RTL: Live", "ZDF: HD"), gehoert das Kuerzel zum Namen
+    words = [t for t in re.findall(r"[^\W_]+", rest.lower()) if not t.isdigit()]
+    if not any(t not in _PREFIX_MARKERS and t not in QUALITY for t in words):
+        return None
+    return m
+
+
 def split_prefix(name: str) -> tuple[str | None, str]:
-    """'DE: Das Erste HD' / '┃DE┃ Das Erste' / '4K | DE | Das Erste' -> ('de', 'Das Erste HD')."""
-    s = unicodedata.normalize("NFKC", name or "")  # 𝐃𝐄 -> DE, ᴴᴰ -> HD
+    """'DE: Das Erste HD' / '┃DE┃ Das Erste' / '4K | DE | Das Erste' -> ('de', 'Das Erste HD').
+
+    Unbekannte Anbieter-Kuerzel mit Doppelpunkt ('PRIME: ZDF', 'AT&T: CNN') werden ebenfalls entfernt.
+    """
+    s = unicodedata.normalize("NFKC", _strip_tags(name or ""))  # 𝐃𝐄 -> DE
     code = None
     for _ in range(4):
         m = _LEAD_SYM_RE.match(s)
@@ -87,6 +129,12 @@ def split_prefix(name: str) -> tuple[str | None, str]:
                 s = s[m2.end():]
                 continue
             break
+        s = s[m.end():]
+    m = _colon_tag(s)
+    if m:
+        tag = m.group("tag").strip().lower()
+        if code is None and tag in _CC:
+            code = _CC[tag]
         s = s[m.end():]
     return code, s
 
@@ -109,6 +157,10 @@ def classify(name: str, category: str = "") -> str:
 
 def _tokens(name: str) -> list[str]:
     _, rest = split_prefix((name or "")[:500])
+    return _rest_tokens(rest)
+
+
+def _rest_tokens(rest: str) -> list[str]:
     rest = rest.translate(_UMLAUT)
     rest = unicodedata.normalize("NFKD", rest)
     rest = "".join(c for c in rest if not unicodedata.combining(c)).lower()
@@ -125,15 +177,28 @@ def normalize(name: str) -> str:
 
 
 def name_keys(name: str) -> list[str]:
-    """Hauptschluessel + Varianten ohne Laenderwort am Ende und ohne angehaengtes 'plus' (HD+)."""
-    toks = _tokens(name)
-    keys = ["".join(toks)[:150]]
-    t = list(toks)
-    while len(t) > 1 and t[-1] in _COUNTRY_WORDS:
-        t = t[:-1]
-        keys.append("".join(t)[:150])
-    if len(toks) > 1 and toks[-1] == "plus" and len("".join(toks[:-1])) >= 3:
-        keys.append("".join(toks[:-1])[:150])
+    """Hauptschluessel + Varianten: ohne Laenderwort am Ende, ohne angehaengtes 'plus' (HD+), ohne Klammern
+    ('GEO TV (NA)'), ohne Quellen-Kuerzel ('PLUTO - 48 Hours')."""
+    _, rest = split_prefix((name or "")[:500])
+    rests = [rest]
+    no_br = _BRACKETS_RE.sub(" ", rest)
+    if no_br != rest:
+        rests.append(no_br)
+    m = _DASH_TAG_RE.match(rest)
+    if m:
+        rests.append(rest[m.end():])
+    keys: list[str] = []
+    for r in rests:
+        toks = _rest_tokens(r)
+        if not toks:
+            continue
+        keys.append("".join(toks)[:150])
+        t = list(toks)
+        while len(t) > 1 and t[-1] in _COUNTRY_WORDS:
+            t = t[:-1]
+            keys.append("".join(t)[:150])
+        if len(toks) > 1 and toks[-1] == "plus" and len("".join(toks[:-1])) >= 3:
+            keys.append("".join(toks[:-1])[:150])
     out: list[str] = []
     for k in keys:
         if k and k not in out:
@@ -151,10 +216,12 @@ def _digits(key: str) -> tuple[str, ...]:
     return tuple(re.findall(r"\d+", key))
 
 
-def country_hint(name: str, epg_id: str) -> str | None:
+def country_hint(name: str, epg_id: str, fallback: str = "") -> str | None:
     code, _ = split_prefix(name)
     if code:
         return code
+    if fallback:
+        return fallback
     if "." in epg_id:
         suffix = epg_id.rsplit(".", 1)[1].lower()
         if suffix in COUNTRY_CODES:
@@ -168,6 +235,7 @@ class ProviderChannel:
     name: str
     epg_id: str = ""
     icon: str = ""
+    hint: str = ""  # Land aus der Kategorie ("DE| PRIME" -> de), falls der Name keins verraet
 
 
 @dataclass
@@ -259,6 +327,40 @@ class _Fuzzy:
         return res
 
 
+def shared_junk_ids(channels: list[ProviderChannel], kinds: list[str] | None = None) -> set[str]:
+    """EPG-IDs, die der Anbieter fuer viele voellig verschiedene Sender vergibt ('TS', '01TV.fr').
+
+    Solche IDs wuerden fremde Sender zu einem EPG-Kanal verschmelzen -> sie werden ignoriert (Suche per Name).
+    Erkannt, wenn mind. 3 verschiedene Namen dahinterstehen, die dem haeufigsten Namen nicht aehneln, und
+    diese mindestens die Haelfte der Kanaele ausmachen.
+    """
+    by_id: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for ci, ch in enumerate(channels):
+        if kinds and kinds[ci] == "header":
+            continue
+        e = clean_epg_id(ch.epg_id).lower()
+        if e:
+            by_id[e][normalize(ch.name)] += 1
+    junk: set[str] = set()
+    for e, cnt in by_id.items():
+        if len(cnt) < 3:
+            continue
+        top = max(cnt, key=cnt.get)
+        sm = SequenceMatcher(None, autojunk=False)
+        sm.set_seq2(top)
+        odd_keys = odd_n = 0
+        for k, n in cnt.items():
+            if k == top or (top and (top in k or k in top)):
+                continue
+            sm.set_seq1(k)
+            if sm.ratio() < 0.6:
+                odd_keys += 1
+                odd_n += n
+        if odd_keys >= 3 and odd_n * 2 >= sum(cnt.values()):
+            junk.add(e)
+    return junk
+
+
 def find_candidates(
     channels: list[ProviderChannel],
     sources: list[SourceIndex],
@@ -266,6 +368,7 @@ def find_candidates(
     fuzzy: bool = True,
     threshold: float = 0.90,
     kinds: list[str] | None = None,
+    junk: set[str] | None = None,
 ) -> tuple[list[Group], list[int]]:
     """-> (Gruppen, Gruppenindex je Provider-Kanal in Eingabereihenfolge).
 
@@ -273,6 +376,8 @@ def find_candidates(
     """
     overrides = {k.lower(): v for k, v in (overrides or {}).items()}
     fz = _Fuzzy(sources, threshold) if fuzzy else None
+    if junk is None:
+        junk = shared_junk_ids(channels, kinds)
     groups: dict[str, int] = {}
     order: list[Group] = []
     assign: list[int] = []
@@ -280,12 +385,14 @@ def find_candidates(
     for ci, ch in enumerate(channels):
         kind = kinds[ci] if kinds else "channel"
         epg_raw = clean_epg_id(ch.epg_id)
+        if epg_raw.lower() in junk:
+            epg_raw = ""
         epg_l = epg_raw.lower()
         keys = name_keys(ch.name)
         key = keys[0] if keys else ""
         if "." in epg_l:
             keys += [k for k in name_keys(epg_l.rsplit(".", 1)[0]) if k not in keys]
-        hint = country_hint(ch.name, epg_l)
+        hint = country_hint(ch.name, epg_l, ch.hint)
 
         if kind == "header":
             gkey = f"h:{ci}"

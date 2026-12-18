@@ -253,3 +253,90 @@ def test_debug_report(tmp_path):
     assert "Version 9.9" in text and "Phasen (s): index=" in text
     assert "secret-host" not in text  # Anbieter-URL wird nicht ausgegeben
     assert "https://epg.example/de.xml" in text  # oeffentliche Quellen schon
+
+
+# ---------- v0.6: Kuerzel, Tags, Muell-IDs, Platzhalter, Kopien, Spiegel ----------
+@pytest.mark.parametrize("name,expected", [
+    ("JOYN: ZDF ᴿᴬᵂ", "zdf"),
+    ("AT&T: 123 GO! ᴿᴬᵂ", "123go"),            # AT&T ist kein Oesterreich-Praefix
+    ("PL VIP: TVP 1 ᴿᴬᵂ", "tvp1"),
+    ("PLAY+: CANAL+ ACTION ᴿᴬᵂ", "canalplusaction"),
+    ("TV: WCBS NEW YORK ᶜᶦᵗʸ ᴿᴬᵂ", "wcbsnewyork"),  # hochgestellte Tags komplett weg
+    ("GOLD: TRT 3 SPOR ʜᴅ", "trt3spor"),        # Kapitaelchen-HD
+    ("NM: beIN SP⚽RTS NEWS ᴴᴰ", "beinsportsnews"),
+    ("RTL: Live", "rtllive"),                   # nur Allerweltswort uebrig -> Kuerzel bleibt
+    ("Akte: X", "aktex"),                       # Kleinbuchstaben -> kein Kuerzel
+])
+def test_provider_tags_stripped(name, expected):
+    assert name_keys(name)[0] == expected
+
+
+def test_extra_key_variants():
+    assert "48hours" in name_keys("PLUTO - 48 Hours")
+    assert name_keys("PK: GEO TV (NA)") == ["geotvna", "geotv"]
+
+
+def test_category_country_hint_and_tag(tmp_path):
+    """'PRIME: 3SAT' ohne Land im Namen: Kategorie 'DE| PRIME' liefert den Hinweis -> .de vor .at."""
+    s0 = xmltv({"3sat.at": "3sat", "3sat.de": "3sat"}, {"3sat.at": SPORT, "3sat.de": SPORT})
+    p = tmp_path / "s0.xml"
+    p.write_bytes(s0)
+    run_build(channels=[{"id": 1, "name": "PRIME: 3SAT ᴿᴬᵂ", "epg": "", "cat": "7"}],
+              sources=[{"name": "s0", "path": str(p)}], overrides={}, opts={},
+              out_path=str(tmp_path / "o.xml"), gz_path=str(tmp_path / "o.gz"),
+              report_path=str(tmp_path / "r.json"), categories=[["7", "DE| PRIME ᴿᴬᵂ ⁶⁰ᶠᵖˢ"]], now=NOW)
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert e["m"][0][1] == "3sat.de"
+
+
+def test_shared_provider_id_is_ignored(tmp_path):
+    """Anbieter vergibt 'TS' fuer voellig verschiedene Sender -> nicht zu einem Kanal verschmelzen."""
+    names = ["CNN International", "Al Jazeera", "ONE", "France 24", "History"]
+    s0 = xmltv({"TS": "TimeShift", "cnn.x": "CNN International", "one.x": "ONE"},
+               {"TS": ["TimeShift 12", "TimeShift 13"], "cnn.x": SPORT, "one.x": COOKING})
+    _, rep = build(tmp_path, [s0], [chan(i, f"WOW: {n}", "TS") for i, n in enumerate(names)])
+    outs = {r["out"] for r in rep["channels"]}
+    assert len(outs) == 5 and "TS" not in outs
+    assert rep["epg"]["cnn.x"]["m"][0][1] == "cnn.x"
+
+
+def test_placeholder_programme_counts_as_empty(tmp_path):
+    s0 = xmltv({"classica.a": "Classica"}, {"classica.a": ["No Data", "No Data", "No Data"]})
+    s1 = xmltv({"classica.b": "Classica"}, {"classica.b": ["Verdi", "Mahler", "Bach"]})
+    _, rep = build(tmp_path, [s0, s1], [chan(1, "DE: Classica")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[1] for m in e["m"]] == ["classica.b"]
+    assert [(r[1], r[5]) for r in e["r"]] == [("classica.a", "placeholder")]
+
+
+def test_copied_programme_in_source_is_rejected(tmp_path):
+    """Eine Quelle liefert fuer 3 verschiedene Sender dasselbe Programm -> Fuellmaterial, zaehlt nicht."""
+    filler = ["Mañaneros 360", "Telediario 1", "Deportes 1"]
+    s0 = xmltv({"rt.es": "RT France", "euro3.es": "Eurosport 3", "classica.es": "Classica"},
+               {"rt.es": filler, "euro3.es": filler, "classica.es": filler})
+    s1 = xmltv({"classica.x": "Classica"}, {"classica.x": ["Verdi", "Mahler", "Bach"]})
+    _, rep = build(tmp_path, [s0, s1], [chan(1, "ES: RT France"), chan(2, "ES: Eurosport 3"),
+                                        chan(3, "ES: Classica")])
+    by_name = {r["name"]: rep["epg"][r["out"]] for r in rep["channels"]}
+    assert [m[1] for m in by_name["ES: Classica"]["m"]] == ["classica.x"]
+    assert by_name["ES: RT France"]["m"] == []  # nur Kopie vorhanden -> lieber kein als falsches EPG
+    out = (tmp_path / "out.xml").read_text(encoding="utf-8")
+    assert "Telediario" not in out
+
+
+def test_mirrored_sources_count_once(tmp_path):
+    """Zwei Spiegel derselben Datei (gleiche ID, gleiche Daten) duerfen eine unabhaengige Quelle nicht ueberstimmen."""
+    mirror = xmltv({"classica.de": "Classica"}, {"classica.de": COOKING})
+    other = xmltv({"classica.es": "Classica"}, {"classica.es": SPORT})
+    _, rep = build(tmp_path, [mirror, mirror, other], [chan(1, "Classica", "classica.es")])
+    e = rep["epg"]["classica.es"]
+    assert e["v"] == [1, 2] and e["c"] == "conflict"
+    assert e["m"][0][1] == "classica.es"  # Gleichstand -> EPG-ID des Anbieters (Methode 'id') gewinnt
+
+
+def test_extra_entries_do_not_break_agreement():
+    a = [(0, "Bob Esponja"), (1500, "Bob Esponja"), (1740, "Bob Esponja"), (3300, "Una casa de locos"),
+         (5100, "Una casa de locos"), (6900, "Peppa")]
+    b = [(1500, "Bob Esponja T13 E15"), (3300, "Una casa de locos T5"), (5100, "Una casa de locos T4")]
+    assert agree(a, b) and agree(b, a)

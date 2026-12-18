@@ -12,6 +12,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
 from homeassistant.helpers.storage import Store
@@ -78,11 +79,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     short = vol.All(cv.string, vol.Length(min=1, max=200))
     base = {vol.Required("entry_id"): cv.string}
-    hass.services.async_register(DOMAIN, "rotate_token", rotate_token, vol.Schema(base))
-    hass.services.async_register(DOMAIN, "refresh", refresh, vol.Schema(base))
-    hass.services.async_register(DOMAIN, "set_override", set_override, vol.Schema(
+    # Nur Administratoren: sonst koennte jeder HA-Benutzer die EPG-URL ungueltig machen oder Zuordnungen aendern
+    async_register_admin_service(hass, DOMAIN, "rotate_token", rotate_token, vol.Schema(base))
+    async_register_admin_service(hass, DOMAIN, "refresh", refresh, vol.Schema(base))
+    async_register_admin_service(hass, DOMAIN, "set_override", set_override, vol.Schema(
         {**base, vol.Required("provider_key"): short, vol.Required("source_channel_id"): short}))
-    hass.services.async_register(DOMAIN, "clear_override", clear_override, vol.Schema(
+    async_register_admin_service(hass, DOMAIN, "clear_override", clear_override, vol.Schema(
         {**base, vol.Required("provider_key"): short}))
     return True
 

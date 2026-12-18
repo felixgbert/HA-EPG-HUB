@@ -32,12 +32,18 @@ const CONF = {
   empty: ["warn", "Leer"],
   none: ["bad", "Kein Treffer"],
 };
-const REASON = { empty: "Leer", disagree: "Abweichend", duplicate: "Doppelt", override: "Überstimmt (manuell)" };
+const REASON = {
+  empty: "Leer", disagree: "Abweichend", duplicate: "Doppelt", override: "Überstimmt (manuell)",
+  placeholder: "Nur Platzhalter", copy: "Kopiertes Programm",
+};
 const hhmm = (sec) => new Date(sec * 1000).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const MAX_ROWS = 1500;
 
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+// Schluessel fuer manuelle Zuordnungen: die Anbieter-EPG-ID nur, wenn sie tatsaechlich verwendet wird
+// (ignorierte IDs wie "TS" oder "null" landen nicht als Ausgabe-ID im EPG) - sonst der Kanalname.
+const overrideKey = (r) => (r.epg && String(r.out).toLowerCase() === String(r.epg).toLowerCase() ? r.epg : r.name);
 const fmt = (n) => (n == null ? "–" : Number(n).toLocaleString("de-DE"));
 
 function ago(iso) {
@@ -139,9 +145,52 @@ tr.rej td { color:var(--secondary-text-color,#727272); }
 .controls select { font:inherit; padding:6px 8px; border-radius:6px; border:1px solid var(--divider-color,#e0e0e0); background:var(--card-background-color,#fff); color:var(--primary-text-color,#212121); }
 .override-row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center; }
 .override-row input { font:inherit; padding:4px 8px; border-radius:6px; border:1px solid var(--divider-color,#e0e0e0); background:var(--card-background-color,#fff); color:var(--primary-text-color,#212121); min-width:200px; }
+/* Flex-Kinder duerfen schmaler als ihr Inhalt werden - sonst sprengt eine breite Tabelle die ganze Seite */
+.content > *, .toolbar > * { min-width:0; }
+.status, .notice, .err, .hint { overflow-wrap:anywhere; }
+.src-table td:nth-child(3) { min-width:150px; } .src-table td:nth-child(3) .small { word-break:break-all; }
+.toolbar button, .toolbar select { flex:none; }
+.table-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; max-width:100%; }
+.toolbar .short { display:none; }
+.row:focus-visible, .cat-h:focus-visible { outline:2px solid var(--primary-color,#03a9f4); outline-offset:-2px; }
+.row.open { background:var(--secondary-background-color,#f5f5f5); }
 @media (max-width:700px) {
-  .row { grid-template-columns:14px 1fr 70px; } .row .c-epg, .row .c-src { display:none; }
-  .cat-h .bar { display:none; } .content { padding:8px; }
+  .toolbar { gap:6px; padding:0 4px 0 0; }
+  .toolbar .title { font-size:18px; }
+  .toolbar .long { display:none; } .toolbar .short { display:inline; }
+  .toolbar button { padding:8px 10px; min-width:40px; }
+  .toolbar select { max-width:34vw; }
+  .content { padding:8px; gap:12px; }
+  .card { padding:12px; }
+  .tiles { grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:8px; }
+  .tile { padding:8px 10px; } .tile .v { font-size:20px; } .tile .l { font-size:12px; }
+  .src-table .opt, .src-table th:first-child, .src-table td:first-child { display:none; }
+  .src-table th, .src-table td { padding:8px 3px; }
+  .src-table td:nth-child(3) { min-width:96px; }
+  .src-actions .icon-btn { min-width:34px; padding:6px 0; margin-left:1px; }
+  .icon-btn { padding:6px 10px; min-width:36px; min-height:36px; }
+  button { min-height:36px; }
+  .chip { min-height:32px; }
+  .controls input, .add input { min-width:0; width:100%; flex-basis:100%; }
+  .cat-h { gap:6px; padding:10px 2px; }
+  .cat-h .bar { display:none; }
+  .cat-h .counts { font-size:11px; gap:5px; } .cat-h .counts .c-mut { display:none; }
+  .cat-h input[type=checkbox] { width:20px; height:20px; }
+  .rows { padding:0 0 8px 4px; }
+  .row { grid-template-columns:14px 1fr auto; row-gap:2px; }
+  .row .c-epg { display:none; }
+  .row .c-src { grid-column:2 / -1; grid-row:2; white-space:normal; font-size:12px; color:var(--secondary-text-color,#727272); }
+  .row .c-src br { display:none; } .row .c-src .next { margin-left:6px; }
+  .detail { padding:4px 0 6px 0; }
+  /* Kandidaten-/Vorschlagstabellen als Bloecke statt 7 enger Spalten */
+  .detail thead { display:none; }
+  .detail table, .detail tbody { display:block; }
+  .detail tr { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 10px; padding:8px 0; border-bottom:1px solid var(--divider-color,#e0e0e0); }
+  .detail td { border:0; padding:0; }
+  .detail td.next { flex-basis:100%; }
+  .detail td:last-child { margin-left:auto; }
+  .override-row input { min-width:0; flex:1 1 100%; }
+  .url .small { display:none; }
 }
 `;
 
@@ -249,6 +298,7 @@ class XtreamEpgPanel extends HTMLElement {
       const r = await this._hass.callWS({ type: "xtream_epg/report", entry_id: id });
       if (id !== this._entryId) return;
       this._report = r;
+      this._detail.clear();
       this._buildRows();
     } catch (e) {
       this._report = null;
@@ -276,7 +326,7 @@ class XtreamEpgPanel extends HTMLElement {
       const matched = e.m.length > 0;
       const state = c.k === "excluded" ? "excluded" : !matched ? (c.k === "event" ? "event" : "none") : prog > 0 ? "ok" : "noprog";
       const multi = e.m.length + e.r.length > 1;
-      const hasEmpty = e.r.some((x) => x[5] === "empty");
+      const hasEmpty = e.r.some((x) => x[5] === "empty" || x[5] === "placeholder" || x[5] === "copy");
       const srcText = e.m.map((m) => `${names[m[0]] ?? "#" + m[0]} · ${METHOD[m[2]] || m[2]}`).join(", ");
       const next = (e.m.find((m) => m[4] && m[4].length) || [])[4]?.[0] || null;
       return {
@@ -327,8 +377,9 @@ class XtreamEpgPanel extends HTMLElement {
         <span id="menu"></span>
         <div class="title">EPG Hub</div>
         <select id="entry" hidden></select>
-        <button id="debug-btn" title="Debug-Report des letzten Laufs anzeigen und kopieren (ohne Zugangsdaten)">Debug-Info</button>
-        <button id="refresh" disabled>Jetzt aktualisieren</button>
+        <button id="debug-btn" title="Debug-Report des letzten Laufs anzeigen und kopieren (ohne Zugangsdaten)"
+          aria-label="Debug-Info"><span class="long">Debug-Info</span><span class="short">Debug</span></button>
+        <button id="refresh" disabled title="EPG jetzt neu erstellen" aria-label="Jetzt aktualisieren"><span class="long">Jetzt aktualisieren</span><span class="short">↻</span></button>
       </div>
       <div class="content">
         <div id="fatal"></div>
@@ -427,7 +478,7 @@ class XtreamEpgPanel extends HTMLElement {
       const act = ev.target.closest(".detail [data-act]");
       if (act) {
         const row = this._rows[Number(act.closest(".row").dataset.i)];
-        const key = row.epg || row.name;
+        const key = overrideKey(row);
         if (act.dataset.act === "use") this._override(key, act.dataset.id);
         else if (act.dataset.act === "set") {
           const v = act.parentElement.querySelector("[data-role=ovid]").value.trim();
@@ -445,6 +496,7 @@ class XtreamEpgPanel extends HTMLElement {
       if (h) {
         const id = h.parentElement.dataset.cat;
         this._open.has(id) ? this._open.delete(id) : this._open.add(id);
+        this._refocus = `.cat[data-cat="${CSS.escape(id)}"] > .cat-h`;
         this._renderList();
         return;
       }
@@ -452,7 +504,14 @@ class XtreamEpgPanel extends HTMLElement {
       if (row) {
         const i = Number(row.dataset.i);
         this._detail.has(i) ? this._detail.delete(i) : this._detail.add(i);
+        this._refocus = `.row[data-i="${i}"]`;
         this._renderList();
+      }
+    });
+    root.getElementById("list").addEventListener("keydown", (ev) => {
+      if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches(".cat-h, .row")) {
+        ev.preventDefault();
+        ev.target.click();
       }
     });
     root.getElementById("status").addEventListener("click", (ev) => {
@@ -579,18 +638,18 @@ class XtreamEpgPanel extends HTMLElement {
         const label = !c.enabled ? "Aus" : r ? SRC_STATUS[r.status] || r.status : "Noch nicht geladen";
         return `<tr class="src-row ${c.enabled ? "" : "off"}" data-id="${esc(c.id)}">
           <td class="num muted">${i + 1}</td>
-          <td><input type="checkbox" data-act="toggle" ${c.enabled ? "checked" : ""} title="Quelle verwenden" /></td>
+          <td><input type="checkbox" data-act="toggle" ${c.enabled ? "checked" : ""} title="Quelle verwenden" aria-label="${esc(c.name)} verwenden" /></td>
           <td><b>${esc(c.name)}</b><div class="small muted">${esc(c.display)}</div>
             ${r && r.error ? `<div class="small ${r.status === "failed" ? "err" : "c-warn"}">${esc(r.error)}</div>` : ""}</td>
           <td><span class="pill ${cls}">${esc(label)}</span></td>
-          <td class="num">${r ? fmt(r.channels) : "–"}</td>
-          <td class="num">${r ? fmt(r.matched) : "–"}</td>
-          <td class="num" title="Kanal gefunden, aber kein Programm im Zeitraum">${r ? fmt(r.empty_hits ?? 0) : "–"}</td>
-          <td class="num">${r ? fmt(r.programmes_used) : "–"}</td>
+          <td class="num opt">${r ? fmt(r.channels) : "–"}</td>
+          <td class="num opt">${r ? fmt(r.matched) : "–"}</td>
+          <td class="num opt" title="Kanal gefunden, aber kein Programm (oder nur Platzhalter/kopiertes Programm)">${r ? fmt((r.empty_hits ?? 0) + (r.placeholder_hits ?? 0) + (r.copy_hits ?? 0)) : "–"}</td>
+          <td class="num opt">${r ? fmt(r.programmes_used) : "–"}</td>
           <td class="src-actions">
-            <button class="icon-btn" data-act="up" ${i === 0 ? "disabled" : ""} title="Nach oben (höhere Priorität)">▲</button>
-            <button class="icon-btn" data-act="down" ${i === cfg.length - 1 ? "disabled" : ""} title="Nach unten">▼</button>
-            ${c.kind === "provider" ? "" : `<button class="icon-btn del" data-act="del" title="Entfernen">✕</button>`}
+            <button class="icon-btn" data-act="up" ${i === 0 ? "disabled" : ""} title="Nach oben (höhere Priorität)" aria-label="${esc(c.name)} nach oben">▲</button>
+            <button class="icon-btn" data-act="down" ${i === cfg.length - 1 ? "disabled" : ""} title="Nach unten" aria-label="${esc(c.name)} nach unten">▼</button>
+            ${c.kind === "provider" ? "" : `<button class="icon-btn del" data-act="del" title="Entfernen" aria-label="${esc(c.name)} entfernen">✕</button>`}
           </td>
         </tr>`;
       })
@@ -603,11 +662,11 @@ class XtreamEpgPanel extends HTMLElement {
       .join("");
     el.innerHTML = `
       <h2>Quellen <span class="small muted">(oben = höchste Priorität, untere füllen Lücken)</span></h2>
-      <table>
-        <thead><tr><th class="num">#</th><th></th><th>Quelle</th><th>Status</th><th class="num">Kanäle</th>
-          <th class="num">Zugeordnet</th><th class="num">Leer</th><th class="num">Programme</th><th></th></tr></thead>
+      <div class="table-wrap"><table class="src-table">
+        <thead><tr><th class="num">#</th><th></th><th>Quelle</th><th>Status</th><th class="num opt">Kanäle</th>
+          <th class="num opt">Zugeordnet</th><th class="num opt">Leer</th><th class="num opt">Programme</th><th></th></tr></thead>
         <tbody>${rows || `<tr><td colspan="9" class="muted">Keine Quellen</td></tr>`}</tbody>
-      </table>
+      </table></div>
       <div class="add">
         <input id="src-url" placeholder="https://…/epg.xml.gz  oder  /config/xtream_epg/local/datei.xml" />
         <button id="src-add">Quelle hinzufügen</button>
@@ -670,7 +729,7 @@ class XtreamEpgPanel extends HTMLElement {
     if (!el) return;
     const c = this._counts();
     el.innerHTML = FILTERS.map(
-      ([k, l]) => `<button class="chip ${this._filter === k ? "active" : ""}" data-filter="${k}">${l}<span class="n">${fmt(c[k])}</span></button>`,
+      ([k, l]) => `<button class="chip ${this._filter === k ? "active" : ""}" data-filter="${k}" aria-pressed="${this._filter === k}">${l}<span class="n">${fmt(c[k])}</span></button>`,
     ).join("");
   }
 
@@ -705,8 +764,8 @@ class XtreamEpgPanel extends HTMLElement {
       const off = excluded.has(g.id);
       const open = this._open.has(g.id) || (this._search && shown < MAX_ROWS);
       html += `<div class="cat ${open ? "open" : ""} ${off ? "off" : ""}" data-cat="${esc(g.id)}">
-        <div class="cat-h"><span class="arrow">▶</span>
-          <input type="checkbox" data-catcb="${esc(g.id)}" ${off ? "" : "checked"} title="Kategorie ins EPG aufnehmen" />
+        <div class="cat-h" tabindex="0" role="button" aria-expanded="${open}"><span class="arrow" aria-hidden="true">▶</span>
+          <input type="checkbox" data-catcb="${esc(g.id)}" ${off ? "" : "checked"} title="Kategorie ins EPG aufnehmen" aria-label="${esc(g.name)} ins EPG aufnehmen" />
           <span class="name">${esc(g.name)}</span>
           <span class="counts">${filtering ? `<span>${rows.length} von ${g.rows.length}</span>` : `<span>${g.rows.length}</span>`}
             <span class="c-ok">✓ ${st.ok}</span>${st.noprog ? `<span class="c-warn">○ ${st.noprog}</span>` : ""}<span class="c-bad">✗ ${st.none}</span>
@@ -727,6 +786,10 @@ class XtreamEpgPanel extends HTMLElement {
     if (this._headers) html += `<div class="hint">${fmt(this._headers)} Trennzeilen (z. B. „##### SPORT #####“) werden ausgeblendet.</div>`;
     if (shown >= MAX_ROWS) html += `<div class="empty">Nur die ersten ${MAX_ROWS} Kanäle angezeigt – Suche oder Filter verfeinern.</div>`;
     el.innerHTML = html || `<div class="empty">Keine Kanäle für diesen Filter.</div>`;
+    if (this._refocus) {
+      el.querySelector(this._refocus)?.focus({ preventScroll: true }); // Tastaturbedienung: Fokus bleibt auf der Zeile
+      this._refocus = null;
+    }
   }
 
   _sortedGroups() {
@@ -787,19 +850,20 @@ class XtreamEpgPanel extends HTMLElement {
       : r.state === "event" ? `<span class="c-mut">Event – meist kein EPG</span>`
       : r.state === "excluded" ? `<span class="c-mut">Kategorie ausgeschlossen</span>` : `<span class="c-bad">kein Treffer</span>`;
     const next = r.next ? `<span class="next" title="Nächste Sendung">▶ ${hhmm(r.next[0])} ${esc(r.next[1])}</span>` : "";
-    let html = `<div class="row" data-i="${r.i}">
+    const isOpen = this._detail.has(r.i);
+    let html = `<div class="row${isOpen ? " open" : ""}" data-i="${r.i}" tabindex="0" role="button" aria-expanded="${isOpen}">
       <span class="dot ${r.state === "none" ? "" : r.state}"></span>
       <span title="${esc(r.name)}">${esc(r.name)}${tags}</span>
       <span class="c-epg muted small" title="EPG-ID vom Anbieter">${esc(r.epg || "–")}</span>
       <span class="c-src small" title="${esc(r.srcText)}">${r.matched ? `${esc(r.srcText)}<br>${next}` : state}</span>
       <span class="num small" style="text-align:right">${r.matched ? (r.prog ? `${fmt(r.prog)} Progr.` : state) : ""}</span>`;
-    if (this._detail.has(r.i)) html += `<div class="detail">${this._detailHtml(r)}</div>`;
+    if (isOpen) html += `<div class="detail">${this._detailHtml(r)}</div>`;
     return html + `</div>`;
   }
 
   _detailHtml(r) {
     const names = this._report.source_names || [];
-    const key = r.epg || r.name;
+    const key = overrideKey(r);
     const info = `<div class="small muted">Stream-ID ${esc(r.sid)} · EPG-ID Anbieter: <code>${esc(r.epg || "–")}</code> · Ausgabe-ID im EPG: <code>${esc(r.out)}</code>
       ${r.e.ov ? ` · <b>Manuelle Zuordnung:</b> <code>${esc(r.e.ov)}</code>` : ""}</div>`;
     const cand = (m, role, rejected) => {
@@ -816,23 +880,23 @@ class XtreamEpgPanel extends HTMLElement {
       ...r.e.r.map((m) => cand(m, `✗ ${REASON[m[5]] || esc(m[5])}`, true)),
     ].join("");
     const table = rows
-      ? `<table style="margin-top:6px"><thead><tr><th>Ergebnis</th><th>Quelle</th><th>Kanal-ID</th><th>Methode</th>
-          <th class="num">Programme</th><th>Nächste Sendungen</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+      ? `<div class="table-wrap"><table style="margin-top:6px"><thead><tr><th>Ergebnis</th><th>Quelle</th><th>Kanal-ID</th><th>Methode</th>
+          <th class="num">Programme</th><th>Nächste Sendungen</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
       : `<div style="margin-top:6px"><b>In keiner Quelle gefunden.</b></div>`;
     const terms = (r.e.q || []).length
       ? `<div class="small muted" style="margin-top:6px">Gesucht nach: ${r.e.q.map((q) => `<code>${esc(q)}</code>`).join(", ")}</div>` : "";
     const sugg = (r.e.s || []).length
       ? `<div class="small" style="margin-top:8px"><b>Ähnliche Kanäle in deinen Quellen</b> – passt einer? Dann „Verwenden“:</div>
-        <table style="margin-top:4px"><thead><tr><th>Quelle</th><th>Kanal-ID</th><th>Name in der Quelle</th><th class="num">Ähnlichkeit</th><th></th></tr></thead><tbody>
+        <div class="table-wrap"><table style="margin-top:4px"><thead><tr><th>Quelle</th><th>Kanal-ID</th><th>Name in der Quelle</th><th class="num">Ähnlichkeit</th><th></th></tr></thead><tbody>
         ${r.e.s.map(([si, id, disp, score]) => `<tr><td>${esc(names[si] ?? "#" + si)}</td><td><code>${esc(id)}</code></td><td>${esc(disp || "–")}</td>
           <td class="num">${Math.round(score * 100)} %</td><td><button class="flat" data-act="use" data-id="${esc(id)}">Verwenden</button></td></tr>`).join("")}
-        </tbody></table>`
+        </tbody></table></div>`
       : !rows && r.state !== "excluded" && r.state !== "event"
         ? `<div class="small muted" style="margin-top:6px">Auch nichts Ähnliches gefunden – vermutlich führt keine deiner Quellen diesen Sender. Eine Quelle für dieses Land hinzufügen oder die Kategorie ausschließen.</div>` : "";
     return `${info}${terms}${table}${sugg}
       <div class="override-row" data-key="${esc(key)}">
         <span class="small muted">Manuell zuordnen:</span>
-        <input data-role="ovid" placeholder="Kanal-ID aus einer Quelle" />
+        <input data-role="ovid" placeholder="Kanal-ID aus einer Quelle" aria-label="Kanal-ID für manuelle Zuordnung" />
         <button class="flat" data-act="set">Speichern</button>
         ${r.e.ov ? `<button class="flat" data-act="clear">Manuelle Zuordnung entfernen</button>` : ""}
       </div>`;

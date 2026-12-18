@@ -13,9 +13,10 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .consensus import Decision, decide, probe_sources
+from .consensus import Decision, decide, mark_copies, probe_sources
 from .debug import write_debug
-from .matcher import OutChannel, ProviderChannel, Suggester, classify, find_candidates, name_keys
+from .matcher import (OutChannel, ProviderChannel, Suggester, classify, find_candidates, name_keys, normalize,
+                      split_prefix, shared_junk_ids)
 from .xmltv import build_xmltv, index_source
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,15 +71,18 @@ def run_build(
     cat_names = {str(cid): name for cid, name in (categories or [])}
     included = [i for i, c in enumerate(channels) if str(c.get("cat") or "") not in excluded]
     prog("match", 0, f"{len(included)} Kanäle")
+    cat_hint = {cid: split_prefix(name)[0] or "" for cid, name in cat_names.items()}  # "DE| PRIME" -> de
     provider = [
-        ProviderChannel(c.get("id"), c.get("name") or "", c.get("epg") or "", c.get("icon") or "")
+        ProviderChannel(c.get("id"), c.get("name") or "", c.get("epg") or "", c.get("icon") or "",
+                        cat_hint.get(str(c.get("cat") or ""), ""))
         for c in (channels[i] for i in included)
     ]
     kinds = [classify(channels[i].get("name") or "", cat_names.get(str(channels[i].get("cat") or ""), ""))
              for i in included]
+    junk_ids = shared_junk_ids(provider, kinds)
     groups, assign = find_candidates(
         provider, indexes, overrides, bool(opts.get("fuzzy", True)), float(opts.get("fuzzy_threshold", 0.9)),
-        kinds=kinds,
+        kinds=kinds, junk=junk_ids,
     )
     lap("match")
 
@@ -88,6 +92,13 @@ def run_build(
         for si, lid in g.cands:
             probe_ids.setdefault(si, set()).add(lid)
     probes = probe_sources(files, probe_ids, now, lo, hi, prog, labels)
+
+    def display_key(si: int, lid: str) -> str:
+        idx = indexes[si]
+        cid = idx.ids.get(lid, lid)
+        return normalize(idx.display.get(cid) or cid.rsplit(".", 1)[0])
+
+    copies = mark_copies(probes, display_key)
     lap("probe")
 
     # 4. Entscheidung je Gruppe; Gruppen mit gleicher Ziel-ID werden zusammengefuehrt
@@ -151,7 +162,10 @@ def run_build(
     for i, st in enumerate(src_stats):
         st["programmes_used"] = build["per_source"].get(i, 0)
         st["matched"] = matched_per_source.get(i, 0)
-        st["empty_hits"] = sum(1 for d in decisions for c, why in d.rejected if c.source_idx == i and why == "empty")
+        why_count = Counter(why for d in decisions for c, why in d.rejected if c.source_idx == i)
+        st["empty_hits"] = why_count.get("empty", 0)
+        st["placeholder_hits"] = why_count.get("placeholder", 0)
+        st["copy_hits"] = why_count.get("copy", 0)
 
     with_epg = build["with_epg"]
     unmatched = [{"id": oc.id, "name": oc.names[0] if oc.names else ""} for oc in out_channels if not oc.cands]
@@ -228,7 +242,8 @@ def run_build(
                 "channels": channels, "included": included, "kinds": kinds, "assign": assign,
                 "indexes": indexes, "probes": probes, "suggestions": suggestions, "with_epg": with_epg,
                 "cat_names": cat_names, "source_names": [s["name"] for s in sources], "excluded": excluded,
-                "opts": opts, "timings": timings, "meta": meta, "override_count": len(overrides),
+                "opts": opts, "timings": timings, "meta": meta, "override_count": len(overrides or {}),
+                "junk_ids": junk_ids, "copies": copies,
             })
         except Exception:  # noqa: BLE001 - Debug darf den Build nie scheitern lassen
             _LOGGER.exception("Debug-Report konnte nicht geschrieben werden")
