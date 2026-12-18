@@ -18,6 +18,7 @@ from .consensus import Decision, decide, mark_copies, probe_sources
 from .debug import write_debug
 from .matcher import (OutChannel, ProviderChannel, Suggester, classify, clean_epg_id, country_hint, family,
                       find_candidates, name_keys, plain_text, split_prefix, shared_junk_ids)
+from .events import parse_event, programmes, when_label
 from .sports import Enricher
 from .xmltv import build_xmltv, index_source
 
@@ -155,6 +156,9 @@ def run_build(
             if not oc.icon:
                 oc.icon = next((ic for c in oc.cands if (ic := indexes[c.source_idx].icons.get(c.src_id))), "")
 
+    # 4b. Events/PPV ohne Treffer: EPG aus dem Kanalnamen ("LIVE | A - B | Fri 18 Dec 14:50 CET | DE: DYN PPV 1")
+    extra, event_info, event_log = _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi)
+
     # 5. XMLTV bauen (nur gewaehlte Kandidaten; Folgequellen fuellen Luecken)
     wanted: dict[int, dict[str, list[str]]] = {}
     for oc in out_channels:
@@ -163,7 +167,7 @@ def run_build(
     enricher = Enricher(fixtures) if fixtures else None
     build = build_xmltv(out_path, gz_path, out_channels, files, wanted, now,
                         int(opts.get("days_past", 1)), int(opts.get("days_ahead", 7)),
-                        progress=prog, labels=labels, transform=enricher)
+                        progress=prog, labels=labels, transform=enricher, extra=extra)
     lap("build")
 
     # 6. Statistik + Report
@@ -208,6 +212,8 @@ def run_build(
         "unmatched_count": len(unmatched),
         "sports_enriched": enricher.count if enricher else 0,
         "sports_matches": sum(len(v) for v in (fixtures or {}).values()),
+        "events_generated": len(extra),
+        "events_without": dict(Counter(why for _n, why, _t in event_log if why)),
         "missing_sources": _missing_sources(provider, kinds, assign, group_out, with_epg,
                                             [cat_names.get(str(channels[i].get("cat") or ""), "") for i in included],
                                             indexes, sources, configured_urls),
@@ -231,6 +237,10 @@ def run_build(
         seen = {(r[0], r[1].lower()) for r in e["m"] + e["r"]}
         e["m"] += [cand_row(c) for c in d.chosen if c.key not in seen]
         e["r"] += [cand_row(c, why) for c, why in d.rejected if c.key not in seen]
+
+    for out_id, info in event_info.items():
+        if out_id in epg_detail:
+            epg_detail[out_id].update(info)
 
     detail = {
         "source_names": [s["name"] for s in sources],
@@ -263,11 +273,43 @@ def run_build(
                 "sports_skipped": dict(enricher.skipped) if enricher else {},
                 "sports_skip_samples": enricher.skip_samples if enricher else {},
                 "sports_leagues": {k: len(v) for k, v in (fixtures or {}).items()},
-                "enriched": build["enriched"], "now": now,
+                "enriched": build["enriched"], "now": now, "event_log": event_log,
             })
         except Exception:  # noqa: BLE001 - Debug darf den Build nie scheitern lassen
             _LOGGER.exception("Debug-Report konnte nicht geschrieben werden")
     return summary
+
+
+def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi):
+    """-> (Programme je Ausgabe-ID, Panel-Info je Ausgabe-ID, [(Name, Grund oder "", Titel)] fuer den Debug-Report)."""
+    extra: dict[str, list[tuple]] = {}
+    info: dict[str, dict] = {}
+    log: list[tuple[str, str, str]] = []
+    if not opts.get("event_epg", True):
+        return extra, info, log
+    local = str(opts.get("tz") or "Europe/Berlin")
+    for g, d, out_id in zip(groups, decisions, group_out):
+        if g.kind != "event" or d.chosen or not out_id or out_id in info or not g.names:
+            continue
+        oc = out_by_id.get(out_id.lower())
+        if oc is None or oc.cands:  # Ausgabe-ID hat schon echtes EPG
+            continue
+        name = g.names[0]
+        ev, why = parse_event(name, now, local)
+        if ev is not None:
+            items = programmes(ev, lo, hi, local)
+            if items:
+                extra[out_id] = items
+                info[out_id] = {"g": [[int(a.timestamp()), int(b.timestamp()), t, s] for a, b, t, s, _d in items]}
+                log.append((name, "", f"{when_label(ev.start, local)} {ev.title}"))
+                continue
+            why = "Termin vorbei" if ev.start < now else "Termin nach dem EPG-Zeitraum"
+            info[out_id] = {"x": f"{why} ({when_label(ev.start, local)}) – der Anbieter hat den Namen noch nicht aktualisiert"
+                            if ev.start < now else f"{why} ({when_label(ev.start, local)})"}
+        else:
+            info[out_id] = {"x": why}
+        log.append((name, why, ""))
+    return extra, info, log
 
 
 MIN_GAP = 15  # erst ab so vielen Kanaelen ohne EPG lohnt eine Empfehlung

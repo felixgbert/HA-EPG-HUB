@@ -24,6 +24,10 @@ _TS = re.compile(r"^\s*(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?\s*([+-]\d{4
 
 
 @lru_cache(maxsize=1 << 16)  # Zeitstempel wiederholen sich im Programmraster sehr oft
+def _xmltv_time(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S +0000")
+
+
 def parse_time(value: str | None) -> datetime | None:
     m = _TS.match(value or "")
     if not m:
@@ -152,11 +156,13 @@ def build_xmltv(
     progress=None,
     labels: dict[int, str] | None = None,
     transform=None,
+    extra: dict[str, list[tuple]] | None = None,
 ) -> dict:
     """Zweiter Durchlauf: Programme streamen, Kanal-ID umschreiben, Luecken mit Folge-Quellen fuellen.
 
     `transform(elem, start, stop)`: optionaler Hook, der ein Programm vor dem Schreiben veraendert
-    (z. B. Sport-Paarungen ergaenzen)."""
+    (z. B. Sport-Paarungen ergaenzen).
+    `extra`: selbst erzeugte Programme je Ausgabe-ID [(start, stop, titel, untertitel, beschreibung)]."""
     lo = now - timedelta(days=days_past)
     hi = now + timedelta(days=days_ahead)
     covered: dict[str, datetime] = {}
@@ -170,7 +176,7 @@ def build_xmltv(
     tmp, gz_tmp = out_path + suffix, gz_path + suffix
     try:
         total = _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, prog, labels,
-                                  covered, per_source, per_channel, transform, enriched)
+                                  covered, per_source, per_channel, transform, enriched, extra)
         os.replace(tmp, out_path)
         prog("compress", 0, "epg.xml.gz")
         with open(out_path, "rb") as src, gzip.open(gz_tmp, "wb", compresslevel=6) as dst:
@@ -187,7 +193,7 @@ def build_xmltv(
 
 
 def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, prog, labels,
-                      covered, per_source, per_channel, transform=None, enriched=None) -> int:
+                      covered, per_source, per_channel, transform=None, enriched=None, extra=None) -> int:
     total = 0
     with open(tmp, "w", encoding="utf-8") as out:
         out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub">\n')
@@ -250,5 +256,18 @@ def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, pro
                 _LOGGER.warning("Quelle #%s abgebrochen (%s) - bisherige Programme bleiben erhalten", si, err)
             per_source[si] = written
             total += written
+        for oid, items in (extra or {}).items():  # z. B. EPG aus Event-Namen
+            for start, stop, title, sub, desc in items:
+                elem = ET.Element("programme", start=_xmltv_time(start), stop=_xmltv_time(stop), channel=oid)
+                ET.SubElement(elem, "title", lang="de").text = title
+                if sub:
+                    ET.SubElement(elem, "sub-title", lang="de").text = sub
+                if desc:
+                    ET.SubElement(elem, "desc", lang="de").text = desc
+                out.write(ET.tostring(elem, encoding="unicode"))
+                out.write("\n")
+                total += 1
+                if covered.get(oid, stop) <= stop:
+                    covered[oid] = stop
         out.write("</tv>\n")
     return total

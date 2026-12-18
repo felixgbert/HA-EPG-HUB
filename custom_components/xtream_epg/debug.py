@@ -121,6 +121,21 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
             w(f"   - {reason}: {n} – {ex}")
     w("")
 
+    # ---------- Events/PPV: EPG aus dem Kanalnamen ----------
+    elog = ctx.get("event_log") or []
+    if elog:
+        made = [(n, t) for n, why, t in elog if not why]
+        w(f"## Events/PPV ohne Treffer: {len(made)} mit EPG aus dem Kanalnamen, {len(elog) - len(made)} ohne")
+        for n, t in made[:8]:
+            w(f"   ok: {_clip(n, 70)} -> {_clip(t, 60)}")
+        by_why: dict[str, list[str]] = defaultdict(list)
+        for n, why, _t in elog:
+            if why:
+                by_why[why].append(n)
+        for why, ns in sorted(by_why.items(), key=lambda kv: -len(kv[1])):
+            w(f"   - {why}: {len(ns)} – " + "; ".join(_clip(x, 60) for x in ns[:4]))
+        w("")
+
     # ---------- Kontrollkanaele ----------
     _control_channels(w, ctx)
 

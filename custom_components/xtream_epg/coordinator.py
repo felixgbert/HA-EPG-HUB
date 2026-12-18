@@ -28,8 +28,8 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_PASSWORD, CONF_SERVER, CONF_TOKEN, CONF_USERNAME, DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_PAST,
     DEFAULT_FUZZY, DEFAULT_FUZZY_THRESHOLD, DEFAULT_INTERVAL_HOURS, DEFAULT_SOURCES,
-    DEFAULT_SPORTS, DEFAULT_USE_PROVIDER_EPG, DOMAIN, HTTP_HEADERS, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY,
-    OPT_FUZZY_THRESHOLD, OPT_INTERVAL_HOURS, OPT_SOURCES, OPT_SPORTS, OPT_USE_PROVIDER_EPG, SIGNAL_STATUS,
+    DEFAULT_EVENT_EPG, DEFAULT_SPORTS, DEFAULT_USE_PROVIDER_EPG, DOMAIN, HTTP_HEADERS, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY,
+    OPT_FUZZY_THRESHOLD, OPT_INTERVAL_HOURS, OPT_EVENT_EPG, OPT_SOURCES, OPT_SPORTS, OPT_USE_PROVIDER_EPG, SIGNAL_STATUS,
 )
 from .engine import run_build
 from .matcher import normalize
@@ -477,6 +477,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "days_past": int(self._opt(OPT_DAYS_PAST, DEFAULT_DAYS_PAST)),
             "days_ahead": int(self._opt(OPT_DAYS_AHEAD, DEFAULT_DAYS_AHEAD)),
             "sports": bool(self._opt(OPT_SPORTS, DEFAULT_SPORTS)),
+            "event_epg": bool(self._opt(OPT_EVENT_EPG, DEFAULT_EVENT_EPG)),
+            "tz": self.hass.config.time_zone,
         }
         fixtures = None
         if opts["sports"]:

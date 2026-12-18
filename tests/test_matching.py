@@ -539,3 +539,117 @@ def test_sports_skip_reasons():
         en(e, start, stop)
     assert set(en.skipped) == {"kein Bundesliga-Spiel zur Sendezeit (Wiederholung?)",
                                "Highlights/Magazin/andere Sportart", "kuerzer als 75 min"}
+
+
+# ---------- Events/PPV: EPG aus dem Kanalnamen ----------
+DYN1 = "LIVE | DÄNEMARK - NIEDERLANDE | SPIEL UM PLATZ 5 | Fri 18 Dec 14:50 CET (DE) | 8K EXCLUSIVE | DE: DYN PPV 1"
+DISNEY = "NEXT | SAINT JOSEPH'S VS. VILLANOVA | Sun 06 Dec 20:15 CET (DE) | 8K EXCLUSIVE | DE: DISNEY+ PPV 50"
+
+
+def test_parse_event_names():
+    from xtream_epg.events import parse_event
+    ev, _ = parse_event(DYN1, NOW)
+    assert (ev.title, ev.sub, ev.status, ev.channel) == ("Dänemark - Niederlande", "Spiel um Platz 5", "live", "DE: DYN PPV 1")
+    assert ev.start == datetime(2026, 12, 18, 13, 50, tzinfo=timezone.utc)  # 14:50 MEZ
+    ev, _ = parse_event(DISNEY, NOW)
+    assert ev.title == "Saint Joseph's vs. Villanova" and ev.start.day == 6  # Wochentag "Sun" passt zu 2026
+    ev, _ = parse_event("US: NBA 05 | Lakers vs Celtics | Sat Dec 19 7:30PM ET", NOW)
+    assert ev.start == datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc) and ev.title == "Lakers vs Celtics"
+    ev, _ = parse_event("DE: DAZN PPV 3: FC Bayern - BVB 19.12. 18:30", NOW)
+    assert ev.title == "FC Bayern - BVB" and ev.channel == "DE: DAZN PPV 3"
+    ev, _ = parse_event("UFC 310: PANTOJA VS ASAKURA | 2026-12-20 04:00 UTC | UK: SKY PPV", NOW)
+    assert ev.title == "UFC 310: Pantoja vs Asakura" and ev.start.hour == 4
+    assert parse_event("DE: DYN PPV 4", NOW) == (None, "kein Termin im Namen")
+    # Jahreswechsel: im Dezember ist "Sat 02 Jan" im naechsten Jahr
+    ev, _ = parse_event("NEXT | A - B | Sat 02 Jan 18:00 CET | DE: PPV 1", NOW)
+    assert ev.start.year == 2027
+
+
+def test_build_generates_event_epg(tmp_path):
+    src = xmltv({"zdf.de": "ZDF"}, {"zdf.de": SPORT})
+    chans = [chan(1, DYN1, cat="9"), chan(2, DISNEY, cat="9"), chan(3, "DE: DYN PPV 4", cat="9"), chan(4, "DE: ZDF")]
+    stats = run_build(
+        channels=chans, sources=[{"name": "s0", "path": str(_write(tmp_path, src)), "order": 0}], overrides={}, opts={},
+        out_path=str(tmp_path / "o.xml"), gz_path=str(tmp_path / "o.gz"), report_path=str(tmp_path / "r.json"),
+        categories=[["1", "DE| VOLL"], ["9", "DE| DYN PPV"]], now=NOW, debug_path=str(tmp_path / "d.md"),
+    )
+    assert stats["events_generated"] == 1
+    assert stats["events_without"] == {"Termin vorbei": 1, "kein Termin im Namen": 1}
+    xml = (tmp_path / "o.xml").read_text(encoding="utf-8")
+    assert 'start="20261218135000 +0000" stop="20261218165000 +0000" channel="xtream.1"' in xml
+    assert "<title lang=\"de\">Demnächst: Dänemark - Niederlande</title>" in xml
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert rep["epg"]["xtream.1"]["g"][-1][2:] == ["Dänemark - Niederlande", "Spiel um Platz 5"]
+    assert rep["epg"]["xtream.2"]["x"].startswith("Termin vorbei")
+    assert stats["coverage"] == 100.0  # Events zaehlen weiter nicht in die Abdeckung
+    assert "## Events/PPV ohne Treffer: 1 mit EPG" in (tmp_path / "d.md").read_text(encoding="utf-8")
+    # abschaltbar
+    stats = run_build(
+        channels=chans, sources=[{"name": "s0", "path": str(_write(tmp_path, src)), "order": 0}], overrides={},
+        opts={"event_epg": False}, out_path=str(tmp_path / "o.xml"), gz_path=str(tmp_path / "o.gz"),
+        report_path=str(tmp_path / "r.json"), categories=[["1", "DE| VOLL"], ["9", "DE| DYN PPV"]], now=NOW,
+    )
+    assert stats["events_generated"] == 0 and "Dänemark" not in (tmp_path / "o.xml").read_text(encoding="utf-8")
+
+
+def _write(tmp_path, data: bytes):
+    p = tmp_path / "src.xml"
+    p.write_bytes(data)
+    return p
+
+
+# ---------- OpenLigaDB: DEL, Darts ----------
+def _ol(ko_h, home, away, league="DEL 2026/2027"):
+    return {"matchDateTimeUTC": (NOW + timedelta(hours=ko_h)).strftime("%Y-%m-%dT%H:%M:%SZ"), "leagueName": league,
+            "team1": {"teamName": home, "shortName": home[:3].upper()}, "team2": {"teamName": away, "shortName": away[:3]}}
+
+
+DEL_DAY = [_ol(7.5, "Straubing Tigers", "Pinguins Bremerhaven"), _ol(7.5, "Eisbären Berlin", "Nürnberg Ice Tigers"),
+           _ol(7.5, "Kölner Haie", "Adler Mannheim"), _ol(7.5, "Schwenninger Wild Wings", "Iserlohn Roosters")]
+
+
+def test_openligadb_del_single_game_channels():
+    from xtream_epg.sports import Enricher, parse_openligadb
+    en = Enricher({"ol/del": parse_openligadb(DEL_DAY)})
+    # Konferenz bleibt Liste
+    e, start, stop = _prog("LIVE: PENNY DEL - Konferenz", 7.25, 3.5)
+    assert en(e, start, stop) and "Straubing Tigers vs. Pinguins Bremerhaven · Eisbären Berlin" in e.findtext("sub-title")
+    # Einzelspiel-Kanal: Spielort in der Beschreibung -> genau dieses Spiel
+    for desc, want in (("Aus dem Eisstadion am Pulverturm in Straubing, Deutschland.", "Straubing Tigers vs. Pinguins"),
+                       ("Aus der Lanxess Arena in Köln, Deutschland.", "Kölner Haie vs. Adler Mannheim"),
+                       ("Aus der Helios Arena in Villingen-Schwenningen.", "Schwenninger Wild Wings vs. Iserlohn"),
+                       ("Aus der Uber Arena in Berlin, Deutschland.", "Eisbären Berlin vs. Nürnberg")):
+        e, start, stop = _prog("Live: DEL", 7.25, 3.5)
+        ET.SubElement(e, "desc").text = desc
+        assert en(e, start, stop).startswith(f"Live: {want}") and e.findtext("title").endswith("– DEL")
+    # "Eishockey: DEL" ist Eishockey, nicht "andere Sportart"; Spanisch "del" ist keine DEL
+    e, start, stop = _prog("Eishockey: PENNY DEL", 7.25, 3.5)
+    assert en(e, start, stop)
+    e, start, stop = _prog("Resumen del partido", 7.25, 3.5)
+    assert en(e, start, stop) is None and not en.skipped.get("kein Spielplan fuer DEL")
+
+
+def test_openligadb_darts_session_and_merge():
+    from xtream_epg.sports import Enricher, Match, merge_fixtures, parse_openligadb, parse_scoreboard
+    wm = "PDC Darts WM 2027"
+    darts = parse_openligadb([_ol(1, "Peter Wright", "Henry Coates", wm), _ol(2, "Ryan Joyce", "Leon Weber", wm),
+                              _ol(9, "Luke Littler", "Adam Sevada", wm)])
+    assert darts[0].comp == "PDC Darts WM"
+    en = Enricher({"ol/darts": darts})
+    e, start, stop = _prog("Darts: WM", 0.75, 3.5)  # Session 12:45-16:15 -> zwei Partien, Abendpartie nicht
+    assert en(e, start, stop) and e.findtext("sub-title") == "Peter Wright vs. Henry Coates · Ryan Joyce vs. Leon Weber"
+    e, start, stop = _prog("Darts Features", 0.75, 2)
+    assert en(e, start, stop) is None
+    # OpenLigaDB vor ESPN; doppelte Spiele (zwei Turnierlisten) nur einmal
+    espn = {"soccer/ger.1": parse_scoreboard(SCOREBOARD)[1:], "soccer/esp.1": parse_scoreboard(SCOREBOARD)[:1]}
+    olg = {"soccer/ger.1": [Match(NOW, "FC Bayern München", "SV Werder Bremen")] * 2}
+    merged = merge_fixtures(espn, olg)
+    assert len(merged["soccer/ger.1"]) == 1 and merged["soccer/esp.1"] == espn["soccer/esp.1"]
+    assert merge_fixtures(espn, {"soccer/ger.1": []})["soccer/ger.1"] == espn["soccer/ger.1"]  # Ausfall -> ESPN
+
+
+def test_other_sport_words():
+    from xtream_epg.sports import Enricher, parse_scoreboard
+    en = Enricher({"soccer/ger.1": parse_scoreboard(SCOREBOARD)[1:]})
+    e, start, stop = _prog("Handball-Bundesliga", 7.5, 2)
+    assert en(e, start, stop) is None and en.skipped["Highlights/Magazin/andere Sportart"] == 1

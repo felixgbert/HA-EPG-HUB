@@ -6,7 +6,7 @@
   <b>Ein einziges, sauberes EPG für deine Xtream-Playlist – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <img src="https://img.shields.io/badge/version-0.7.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.9.0-blue" alt="Version">
 </p>
 
 ---
@@ -42,7 +42,7 @@ Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
 | 📋 **Alle Kategorien & Kanäle** | Suche + Filter. Pro Kanal: Treffer ja/nein, Quelle, Methode, Sicherheit (Konsens 2/3, Einzelquelle, Konflikt, Manuell) und die **nächste Sendung** zur schnellen Kontrolle |
 | 🔍 **Detailansicht** | Klick auf einen Kanal zeigt **alle Kandidaten aller Quellen** mit ihren nächsten 3 Sendungen und warum sie gewählt oder verworfen wurden (abweichend / leer / doppelt) |
 | 💡 **Vorschläge** | Bei Kanälen ohne Treffer: wonach gesucht wurde und die ähnlichsten Kanäle aus allen Quellen – mit einem Klick übernehmen |
-| 🧭 **Fehlende Quellen** | Zeigt, für welche Länder/Dienste (z. B. Mexiko, US-Lokalsender, beIN) die meisten Kanäle ohne EPG sind, und schlägt passende freie XMLTV-Quellen vor – ein Klick fügt sie hinzu |
+| 🧭 **Fehlende Quellen** | Zeigt, für welche Länder/Dienste (z. B. Mexiko, US-Lokalsender, beIN) die meisten Kanäle ohne EPG sind, und schlägt passende freie XMLTV-Quellen vor – ein Klick fügt sie hinzu. **📋 Kanäle ohne EPG kopieren** liefert alle Kanäle ohne Treffer als Text, nach Kategorie, für die Suche nach weiteren Quellen |
 | ✋ **Manuell zuordnen** | „Verwenden“ neben einem Kandidaten oder eine eigene Kanal-ID eintragen – gilt ab dem nächsten Lauf |
 
 ## 🧠 So funktioniert die Zuordnung
@@ -77,17 +77,32 @@ Bei Gleichstand gewinnt zuerst die eigene EPG-ID bzw. das passende Land (Sky Spo
 Die gewinnenden Quellen werden **zusammengeführt**: Die Quelle mit höchster Priorität liefert zuerst, die anderen füllen nur **Lücken**.
 Alle Namensvarianten landen als `<display-name>` im EPG (für Player, die per Name zuordnen).
 
-### 5️⃣ Sport-Paarungen ⚽
+### 5️⃣ Sport-Paarungen ⚽🏒🎯
 
-Allgemeine Sporttitel wie „LaLiga Spieltag“ werden mit echten Spielplänen ergänzt: **„FC Barcelona vs. Real Madrid – LaLiga“** (der alte Titel wandert in den Untertitel).
-Spielpläne kommen aus der öffentlichen ESPN-API (u. a. Bundesliga, 2. Bundesliga, DFB-Pokal, LaLiga, Premier League, Serie A, Ligue 1, Champions/Europa/Conference League, NFL, NBA, NHL).
-Nicht abgedeckt (ESPN liefert dafür nichts): Darts, Tennis, Handball, 3. Liga, Frauen-Fußball. Ergänzt wird nur zur Anstoßzeit – Wiederholungen bleiben unverändert. Im Kanal-Detail des Panels zeigt **„⚽ Im EPG um Paarungen ergänzt“** die tatsächlich ausgelieferten Titel; der Debug-Report listet je Grund, warum ein Liga-Titel *nicht* ergänzt wurde.
-Umbenannt wird nur, wenn genau ein Spiel dieser Liga kurz nach Sendungsbeginn anpfeift, die Sendung lang genug ist und noch keine Mannschaft im Titel steht. Highlights, Magazine und Wiederholungen bleiben unverändert. Bei Konferenzen werden die Spiele im Untertitel aufgelistet.
+Allgemeine Sporttitel werden mit echten Spielplänen ergänzt:
+* **Fußball:** „LaLiga Spieltag“ → **„FC Barcelona vs. Real Madrid – LaLiga“** (der alte Titel wandert in den Untertitel)
+* **Eishockey:** „Live: DEL“ auf einem Magenta-Einzelspiel-Kanal → **„Live: Straubing Tigers vs. Pinguins Bremerhaven – DEL“** (erkannt am Spielort in der Beschreibung); Konferenzen listen alle Spiele im Untertitel
+* **Darts:** „Darts: WM“ → Untertitel **„Peter Wright vs. Henry Coates · Ryan Joyce vs. Leon Weber“** (alle Partien der Session)
+
+| Quelle | Wettbewerbe |
+|---|---|
+| [OpenLigaDB](https://www.openligadb.de) (offene Daten, deutsche Teamnamen, bevorzugt) | Bundesliga, 2. Bundesliga, DFB-Pokal, Champions League, **DEL**, **DEL2**, **PDC-Darts** (WM, Matchplay, Grand Slam, European Tour … automatisch) |
+| ESPN | LaLiga, LaLiga 2, Copa del Rey, Premier League, Serie A, Ligue 1, Europa/Conference League, NHL, NFL, NBA u. a. – und Ersatz, falls OpenLigaDB ausfällt |
+
+Nicht abgedeckt (keine freie Quelle): Eishockey-Oberliga Nord/Süd, Tennis, Handball, Frauen-Fußball. Ergänzt wird nur zur Anstoßzeit – Wiederholungen, Highlights und Magazine bleiben unverändert. Im Kanal-Detail des Panels zeigt **„⚽ Im EPG um Paarungen ergänzt“** die tatsächlich ausgelieferten Titel; der Debug-Report listet je Grund, warum ein Liga-Titel *nicht* ergänzt wurde.
+
+### 6️⃣ Events/PPV: EPG aus dem Kanalnamen 📅
+
+Für Event- und PPV-Kanäle gibt es meist kein Sender-EPG – dafür steht das Event im Namen:
+`LIVE | DÄNEMARK - NIEDERLANDE | SPIEL UM PLATZ 5 | Fri 18 Dec 14:50 CET (DE) | 8K EXCLUSIVE | DE: DYN PPV 1`
+Daraus wird **„Dänemark - Niederlande“** (Untertitel „Spiel um Platz 5“) von 14:50 bis 17:50 und davor bis zu 48 h **„Demnächst: Dänemark - Niederlande“**.
+Erkannt werden u. a. `Fri 18 Dec 14:50 CET`, `Sat Dec 19 7:30PM ET`, `19.12. 18:30` und `2026-12-19 20:30`; Zeitzonen-Kürzel (CET, GMT/BST, ET, PT …) werden umgerechnet, ohne Kürzel gilt die Zeitzone von Home Assistant.
+Ohne Termin im Namen (z. B. `DE: DYN PPV 4`) wird nichts erfunden; ein vergangener Termin bedeutet, dass der Anbieter den Namen noch nicht aktualisiert hat. Nur für Events **ohne** gefundenes EPG, abschaltbar unter **Konfigurieren**.
 
 ## ⚙️ Einstellungen
 
 * **Panel → Quellen**: Liste, Reihenfolge, an/aus. Unterstützt `.xml` und `.xml.gz` per `http(s)` oder lokal aus `/config/xtream_epg/local/`.
-* **Integration → Konfigurieren**: Aktualisierungsintervall, Tage zurück/voraus, unscharfe Suche und Schwellwert, Sport-Paarungen an/aus.
+* **Integration → Konfigurieren**: Aktualisierungsintervall, Tage zurück/voraus, unscharfe Suche und Schwellwert, Sport-Paarungen an/aus, Event-EPG aus Kanalnamen an/aus.
 
 > 💡 Die vorgeschlagenen Quellen (epgshare01) sind Beispiele – bitte Verfügbarkeit prüfen und eigene ergänzen. Mehr Quellen = bessere Mehrheitsentscheidungen.
 
@@ -119,8 +134,8 @@ Dazu gibt es Sensoren für **EPG-Stand**, **Abdeckung** und **Sendungen** sowie 
 * Home Assistant speichert Zugangsdaten unverschlüsselt in `/config/.storage` – Backups verschlüsseln.
 * Die EPG-URL ist per Token, nicht per HA-Login geschützt: im LAN nutzen oder nur über HTTPS freigeben, nicht teilen.
 * Geheimnisse im **Pfad** einer eigenen Quell-URL (z. B. `https://host/<token>/epg.xml`) werden nicht geschwärzt – lieber Query-Parameter verwenden.
-* Für die Sport-Paarungen werden nur Liga und Monat bei ESPN abgefragt – keine Kanal- oder Zugangsdaten. Abschaltbar unter **Konfigurieren**.
-* Programmdaten fremder Quellen werden (bis auf die Sport-Paarungen) unverändert durchgereicht. Nutze nur Quellen, denen du vertraust.
+* Für die Sport-Paarungen werden nur Liga und Monat (ESPN) bzw. Liga und Saison (OpenLigaDB) abgefragt – keine Kanal- oder Zugangsdaten, max. 90 s pro Lauf. Abschaltbar unter **Konfigurieren**.
+* Programmdaten fremder Quellen werden (bis auf die Sport-Paarungen) unverändert durchgereicht; Event-EPG entsteht lokal aus den Kanalnamen, ohne externe Abfrage. Nutze nur Quellen, denen du vertraust.
 
 ## 💡 Hinweise
 

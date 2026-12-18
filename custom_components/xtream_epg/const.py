@@ -16,6 +16,7 @@ OPT_FUZZY = "fuzzy"
 OPT_FUZZY_THRESHOLD = "fuzzy_threshold"
 OPT_SOURCES = "sources"
 OPT_SPORTS = "sports_enrich"
+OPT_EVENT_EPG = "event_epg"
 
 DEFAULT_INTERVAL_HOURS = 12
 DEFAULT_DAYS_PAST = 1
@@ -23,6 +24,7 @@ DEFAULT_DAYS_AHEAD = 7
 DEFAULT_USE_PROVIDER_EPG = True
 DEFAULT_FUZZY = True
 DEFAULT_FUZZY_THRESHOLD = 0.90
+DEFAULT_EVENT_EPG = True  # EPG fuer Events/PPV aus dem Kanalnamen erzeugen ("Fri 18 Dec 14:50 CET")
 DEFAULT_SPORTS = True  # Sport-Titel um Paarungen ergaenzen (Spielplaene von ESPN, nur Liga + Monat)
 
 # Reihenfolge = Prioritaet (oben = hoechste). Zeilen mit # werden ignoriert.

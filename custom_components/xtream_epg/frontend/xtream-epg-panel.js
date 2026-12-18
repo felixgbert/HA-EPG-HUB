@@ -21,10 +21,11 @@ const FILTERS = [
   ["multi", "Mehrfachtreffer"],
   ["conflict", "Konflikte"],
   ["empty", "Leere Treffer"],
+  ["gen", "Events mit EPG aus Name"],
   ["event", "Events / 24-7 / Radio"],
   ["excluded", "Ausgeschlossen"],
 ];
-const STATE_LABEL = { ok: "mit EPG", noprog: "keine Programme", none: "kein Treffer", event: "Event ohne EPG", excluded: "ausgeschlossen" };
+const STATE_LABEL = { ok: "mit EPG", noprog: "keine Programme", none: "kein Treffer", gen: "EPG aus Kanalname", event: "Event ohne EPG", excluded: "ausgeschlossen" };
 const CONF = {
   consensus: ["ok", "Konsens"],
   single: ["", "Einzelquelle"],
@@ -133,6 +134,7 @@ td.num, th.num { text-align:right; white-space:nowrap; }
 .icon-btn { background:transparent; color:var(--primary-text-color,#212121); border:1px solid var(--divider-color,#e0e0e0); padding:2px 8px; margin-left:2px; }
 .icon-btn.del { color:var(--bad); }
 .add { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+.gap-copy { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:14px; }
 .gap-table td { vertical-align:top; }
 .gap-urls { display:flex; flex-wrap:wrap; gap:6px; }
 .gap-add { font-size:12px; padding:4px 8px; }
@@ -145,6 +147,7 @@ tr.rej td { color:var(--secondary-text-color,#727272); }
 .cat.off .cat-h .name { text-decoration:line-through; opacity:.6; }
 .cat-h input[type=checkbox] { margin:0; cursor:pointer; }
 .c-mut { color:var(--secondary-text-color,#727272); }
+.c-gen { color:var(--primary-color,#03a9f4); } .dot.gen { background:var(--primary-color,#03a9f4); }
 .dot.event, .dot.excluded { background:var(--divider-color,#bbb); }
 .controls select { font:inherit; padding:6px 8px; border-radius:6px; border:1px solid var(--divider-color,#e0e0e0); background:var(--card-background-color,#fff); color:var(--primary-text-color,#212121); }
 .override-row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center; }
@@ -334,13 +337,14 @@ class XtreamEpgPanel extends HTMLElement {
       const e = (r.epg || {})[c.out] || { m: [], r: [], p: {}, c: "none", v: [0, 0] };
       const prog = Object.values(e.p || {}).reduce((a, b) => a + b, 0);
       const matched = e.m.length > 0;
-      const state = c.k === "excluded" ? "excluded" : !matched ? (c.k === "event" ? "event" : "none") : prog > 0 ? "ok" : "noprog";
+      const gen = (e.g || []).length ? e.g[e.g.length - 1] : null; // selbst erzeugt: [start, stop, titel, untertitel]
+      const state = c.k === "excluded" ? "excluded" : !matched ? (c.k === "event" ? (gen ? "gen" : "event") : "none") : prog > 0 ? "ok" : "noprog";
       const multi = e.m.length + e.r.length > 1;
       const hasEmpty = e.r.some((x) => x[5] === "empty" || x[5] === "placeholder" || x[5] === "copy");
       const srcText = e.m.map((m) => `${names[m[0]] ?? "#" + m[0]} · ${METHOD[m[2]] || m[2]}`).join(", ");
       const next = (e.m.find((m) => m[4] && m[4].length) || [])[4]?.[0] || null;
       return {
-        i, ...c, e, prog, matched, multi, hasEmpty, state, srcText, next,
+        i, ...c, e, prog, matched, multi, hasEmpty, state, srcText, next, gen,
         key: `${c.name} ${c.epg} ${c.out} ${[...e.m, ...e.r].map((m) => m[1]).join(" ")} ${catName.get(c.cat) || ""}`.toLowerCase(),
       };
     }).filter((row) => row.k !== "header"); // Trennzeilen ("##### SPORT #####") ausblenden
@@ -357,7 +361,7 @@ class XtreamEpgPanel extends HTMLElement {
   }
 
   _counts() {
-    const c = { all: 0, ok: 0, noprog: 0, none: 0, multi: 0, conflict: 0, empty: 0, event: 0, excluded: 0 };
+    const c = { all: 0, ok: 0, noprog: 0, none: 0, multi: 0, conflict: 0, empty: 0, gen: 0, event: 0, excluded: 0 };
     for (const r of this._rows || []) {
       c.all++;
       c[r.state]++;
@@ -470,6 +474,10 @@ class XtreamEpgPanel extends HTMLElement {
       }
     });
     root.getElementById("sources").addEventListener("click", (ev) => {
+      if (ev.target.id === "copy-missing") {
+        this._copy(this._missingText(), ev.target);
+        return;
+      }
       const add = ev.target.closest("[data-add]");
       if (add) {
         this._addSource(add.dataset.add);
@@ -622,6 +630,7 @@ class XtreamEpgPanel extends HTMLElement {
       ["", c ? fmt(c.multi) : "–", "Mehrfachtreffer"],
       [c && c.conflict ? "warn" : "", c ? fmt(c.conflict) : "–", "Konflikte (Gleichstand)"],
       ["", c ? fmt(c.empty) : "–", "Leere Treffer verworfen"],
+      ...(st.events_generated != null ? [["", c ? fmt(c.gen) : fmt(st.events_generated), "Events mit EPG aus Kanalname"]] : []),
       ["", c ? fmt(c.event) : fmt(st.event_channels), "Events / 24-7 ohne EPG"],
       ["", fmt(st.header_channels ?? this._headers), "Trennzeilen ignoriert"],
       [st.coverage >= 80 ? "ok" : st.coverage >= 50 ? "warn" : "bad", st.coverage != null ? `${st.coverage} %` : "–", "Abdeckung (ohne Events)"],
@@ -694,7 +703,11 @@ class XtreamEpgPanel extends HTMLElement {
       <div class="small muted" style="margin:14px 0 6px">Gewählte Zuordnung nach Methode / Sicherheit:</div>
       <div class="methods">${methods}</div>
       <div class="methods" style="margin-top:6px">${confs}</div>
-      ${this._gapsHtml(st.missing_sources, cfg)}`;
+      ${this._gapsHtml(st.missing_sources, cfg)}
+      <div class="gap-copy">
+        <button class="flat" id="copy-missing" title="Alle Kanäle ohne EPG (kein Treffer / Treffer ohne Programme) als Text – z. B. für die Suche nach passenden Quellen">📋 Kanäle ohne EPG kopieren</button>
+        <span class="small muted">Liste aller Kanäle ohne Treffer, nach Kategorie – zum Einfügen in den Chat für die Quellensuche.</span>
+      </div>`;
     const input = this.shadowRoot.getElementById("src-url");
     input.value = typed;
     if (hadFocus) input.focus();
@@ -821,6 +834,7 @@ class XtreamEpgPanel extends HTMLElement {
           <span class="name">${esc(g.name)}</span>
           <span class="counts">${filtering ? `<span>${rows.length} von ${g.rows.length}</span>` : `<span>${g.rows.length}</span>`}
             <span class="c-ok">✓ ${st.ok}</span>${st.noprog ? `<span class="c-warn">○ ${st.noprog}</span>` : ""}<span class="c-bad">✗ ${st.none}</span>
+            ${st.gen ? `<span class="c-gen" title="Events mit EPG aus dem Kanalnamen">📅 ${st.gen}</span>` : ""}
             ${st.event ? `<span class="c-mut" title="Events / 24-7 / Radio">◌ ${st.event}</span>` : ""}</span>
           <span class="bar"><span class="ok" style="width:${(100 * st.ok) / n}%"></span><span class="warn" style="width:${(100 * st.noprog) / n}%"></span><span class="bad" style="width:${(100 * st.none) / n}%"></span></span>
         </div>`;
@@ -847,7 +861,7 @@ class XtreamEpgPanel extends HTMLElement {
   _sortedGroups() {
     for (const g of this._groups) {
       if (!g.stats) {
-        g.stats = { ok: 0, noprog: 0, none: 0, event: 0, excluded: 0 };
+        g.stats = { ok: 0, noprog: 0, none: 0, gen: 0, event: 0, excluded: 0 };
         for (const r of g.rows) g.stats[r.state]++;
       }
     }
@@ -876,6 +890,29 @@ class XtreamEpgPanel extends HTMLElement {
     }
   }
 
+  _missingText() {
+    if (!this._rows) return "Noch kein Bericht geladen – bitte nach dem ersten Lauf erneut versuchen.";
+    const names = this._report?.source_names || [];
+    const cats = new Map((this._report?.categories || []).map(([id, n]) => [String(id), n]));
+    const by = new Map();
+    let n = 0;
+    for (const r of this._rows) {
+      if (r.state !== "none" && r.state !== "noprog") continue;
+      const cat = cats.get(r.cat) || "Ohne Kategorie";
+      if (!by.has(cat)) by.set(cat, []);
+      const extra = r.state === "noprog"
+        ? ` | Treffer ohne Programme: ${r.e.m.map((m) => `${names[m[0]] ?? "#" + m[0]}:${m[1]}`).join(", ")}` : "";
+      by.get(cat).push(`${r.name}${r.epg ? ` | EPG-ID: ${r.epg}` : ""}${extra}`);
+      n++;
+    }
+    const st = this._status?.stats || {};
+    const head = [`Xtream EPG Hub – Kanäle ohne EPG: ${n} (Events/PPV und ausgeschlossene Kategorien nicht enthalten)`,
+      `Quellen: ${names.join(", ") || "–"}`, `Abdeckung: ${st.coverage ?? "–"} %`, ""];
+    const body = [...by.entries()].sort((a, b) => b[1].length - a[1].length)
+      .map(([cat, list]) => `## ${cat} (${list.length})\n${list.join("\n")}\n`);
+    return head.concat(body).join("\n") + "\n";
+  }
+
   _listTsv() {
     const names = this._report?.source_names || [];
     const cats = new Map((this._report?.categories || []).map(([id, n]) => [String(id), n]));
@@ -899,6 +936,7 @@ class XtreamEpgPanel extends HTMLElement {
       r.hasEmpty ? `<span class="tag" title="Mindestens eine Quelle kennt den Kanal, hat aber kein Programm">leer</span>` : "",
     ].join("");
     const state = r.state === "ok" ? "" : r.state === "noprog" ? `<span class="c-warn">keine Programme</span>`
+      : r.state === "gen" ? `<span class="c-gen" title="EPG aus dem Kanalnamen erzeugt">📅 ${hhmm(r.gen[0])} ${esc(r.gen[2])}</span>`
       : r.state === "event" ? `<span class="c-mut" title="Events/PPV haben oft kein EPG – falls doch: Kanal öffnen und manuell zuordnen">Event – kein Treffer</span>`
       : r.state === "excluded" ? `<span class="c-mut">Kategorie ausgeschlossen</span>` : `<span class="c-bad">kein Treffer</span>`;
     const next = r.next ? `<span class="next" title="Nächste Sendung">▶ ${hhmm(r.next[0])} ${esc(r.next[1])}</span>` : "";
@@ -936,23 +974,29 @@ class XtreamEpgPanel extends HTMLElement {
           <th class="num">Programme</th><th>Nächste Sendungen</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
       : `<div style="margin-top:6px"><b>In keiner Quelle gefunden.</b></div>`;
     const terms = (r.e.q || []).length
-      ? `<div class="small muted" style="margin-top:6px">Gesucht nach: ${r.e.q.map((q) => `<code>${esc(q)}</code>`).join(", ")}</div>` : "";
+      ? `<div class="small muted" style="margin-top:6px;overflow-wrap:anywhere">Gesucht nach: ${r.e.q.map((q) => `<code>${esc(q)}</code>`).join(", ")}</div>` : "";
     const nowSec = Date.now() / 1000 - 4 * 3600;
     const sp = (r.e.sp || []).filter(([t]) => t >= nowSec).sort((a, b) => a[0] - b[0]).slice(0, 5);
     const sport = sp.length
       ? `<div class="small" style="margin-top:8px"><b>⚽ Im EPG um Paarungen ergänzt</b> <span class="muted">(die Tabelle oben zeigt die Originaltitel der Quellen)</span></div>
         <ul class="next" style="margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere">${sp.map(([t, title]) => `<li>${esc(hhmm(t))} – ${esc(title)}</li>`).join("")}</ul>` : "";
+    const genHtml = (r.e.g || []).length
+      ? `<div class="small" style="margin-top:8px"><b>📅 EPG aus dem Kanalnamen erzeugt</b> <span class="muted">(kein Sender-EPG gefunden – Termin und Titel stammen aus dem Namen)</span></div>
+        <ul class="next" style="margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere">${r.e.g.map(([t, t2, title, sub]) =>
+          `<li>${esc(hhmm(t))} – ${esc(hhmm(t2))}: <b>${esc(title)}</b>${sub ? ` · ${esc(sub)}` : ""}</li>`).join("")}</ul>`
+      : r.e.x ? `<div class="small muted" style="margin-top:6px">EPG aus dem Kanalnamen: nicht möglich – ${esc(r.e.x)}.</div>` : "";
     const sugg = (r.e.s || []).length
       ? `<div class="small" style="margin-top:8px"><b>Ähnliche Kanäle in deinen Quellen</b> – passt einer? Dann „Verwenden“:</div>
         <div class="table-wrap"><table style="margin-top:4px"><thead><tr><th>Quelle</th><th>Kanal-ID</th><th>Name in der Quelle</th><th class="num">Ähnlichkeit</th><th></th></tr></thead><tbody>
         ${r.e.s.map(([si, id, disp, score]) => `<tr><td>${esc(names[si] ?? "#" + si)}</td><td><code>${esc(id)}</code></td><td>${esc(disp || "–")}</td>
           <td class="num">${Math.round(score * 100)} %</td><td><button class="flat" data-act="use" data-id="${esc(id)}">Verwenden</button></td></tr>`).join("")}
         </tbody></table></div>`
+      : !rows && r.state === "gen" ? ""
       : !rows && r.state === "event"
         ? `<div class="small muted" style="margin-top:6px">Events/PPV haben oft kein eigenes EPG. Kennst du die passende Kanal-ID aus einer deiner Quellen (z. B. aus deiner IPTV-App), trag sie unten bei „Manuell zuordnen“ ein.</div>`
       : !rows && r.state !== "excluded"
         ? `<div class="small muted" style="margin-top:6px">Auch nichts Ähnliches gefunden – vermutlich führt keine deiner Quellen diesen Sender. Eine Quelle für dieses Land hinzufügen oder die Kategorie ausschließen.</div>` : "";
-    return `${info}${terms}${table}${sport}${sugg}
+    return `${info}${terms}${table}${sport}${genHtml}${sugg}
       <div class="override-row" data-key="${esc(key)}">
         <span class="small muted">Manuell zuordnen:</span>
         <input data-role="ovid" placeholder="Kanal-ID aus einer Quelle" aria-label="Kanal-ID für manuelle Zuordnung" />

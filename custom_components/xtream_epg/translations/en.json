@@ -38,7 +38,8 @@
           "days_ahead": "Days ahead",
           "fuzzy": "Enable fuzzy name matching",
           "fuzzy_threshold": "Fuzzy threshold (0.80–1.00)",
-          "sports_enrich": "Add match pairings to sports titles (fixtures from ESPN)"
+          "sports_enrich": "Add match pairings to sports titles (fixtures from OpenLigaDB and ESPN)",
+          "event_epg": "Build EPG for events/PPV from the channel name (e.g. “Fri 18 Dec 14:50 CET”)"
         },
         "description": "Manage EPG sources (order, add, enable/disable) in the “EPG Hub” panel in the sidebar."
       }

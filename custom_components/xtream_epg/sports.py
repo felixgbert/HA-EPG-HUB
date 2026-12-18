@@ -1,7 +1,8 @@
 """Sport-Programme anreichern: "LaLiga Spieltag" -> "FC Barcelona vs. Real Madrid – LaLiga".
 
-Spielplaene kommen aus der oeffentlichen ESPN-Scoreboard-API (ohne Schluessel, nur Liga + Monat werden
-abgefragt). Ein Programm wird nur umbenannt, wenn
+Spielplaene kommen aus zwei oeffentlichen APIs ohne Schluessel: ESPN (Liga + Monat) und OpenLigaDB
+(Liga + Saison; DEL, DEL2, PDC-Darts und - mit deutschen Teamnamen - Bundesliga, DFB-Pokal, Champions League).
+Liefern beide eine Liga, gewinnt OpenLigaDB; faellt eine Quelle aus, springt die andere ein. Ein Programm wird nur umbenannt, wenn
   * der Titel eine bekannte Liga nennt, aber noch keine Mannschaft,
   * es lang genug fuer ein Spiel ist (keine Highlights/Magazine) und
   * genau ein Spiel dieser Liga kurz nach Sendungsbeginn anpfeift.
@@ -21,48 +22,60 @@ from datetime import datetime, timedelta, timezone
 
 _LOGGER = logging.getLogger(__name__)
 API = "https://site.api.espn.com/apis/site/v2/sports/{}/scoreboard"
+OL_API = "https://api.openligadb.de"
 MAX_BYTES = 8 * 1024 * 1024
+TOTAL_TIMEOUT = 90  # Sekunden fuer alle Spielplaene zusammen - was bis dahin da ist, wird genutzt
 
-# (ESPN-Pfad, Anzeigename, Erkennung im Titel) - spezifischere Ligen zuerst
-LEAGUES: list[tuple[str, str, re.Pattern]] = [(p, n, re.compile(r, re.I)) for p, n, r in [
-    ("soccer/ger.2", "2. Bundesliga", r"\b2\.\s*(?:fu(?:ss|ß)ball-?)?bundesliga\b|\b2\.\s*bl\b"),
-    ("soccer/aut.1", "Admiral Bundesliga", r"admiral[- ]bundesliga|österreichische bundesliga"),
-    ("soccer/ger.dfb_pokal", "DFB-Pokal", r"dfb[- ]?pokal"),
-    ("soccer/ger.1", "Bundesliga", r"\bbundesliga\b|\bbl\b"),  # Sky: "Live: BL" (2. BL steht oben)
-    ("soccer/esp.2", "LaLiga 2", r"la\s?liga\s?(?:2|hypermotion|smartbank)\b|segunda divisi"),
-    ("soccer/esp.copa_del_rey", "Copa del Rey", r"copa del rey"),
-    ("soccer/esp.1", "LaLiga", r"\bla\s?liga\b|primera divisi"),
-    ("soccer/eng.league_cup", "EFL Cup", r"\befl[- ]cup\b|carabao|\bleague cup\b"),
-    ("soccer/eng.fa", "FA Cup", r"\bfa[- ]cup\b"),
-    ("soccer/eng.2", "Championship", r"\befl championship\b|sky bet championship"),
-    ("soccer/eng.1", "Premier League", r"premier league"),
-    ("soccer/ita.coppa_italia", "Coppa Italia", r"coppa italia"),
-    ("soccer/ita.1", "Serie A", r"\bserie a\b"),
-    ("soccer/fra.1", "Ligue 1", r"\bligue 1\b"),
-    ("soccer/ned.1", "Eredivisie", r"eredivisie"),
-    ("soccer/por.1", "Liga Portugal", r"liga portugal|primeira liga"),
-    ("soccer/tur.1", "Süper Lig", r"s[uü]per lig\b"),
-    ("soccer/sco.1", "Premiership", r"scottish premiership|\bspfl\b"),
-    ("soccer/bel.1", "Pro League", r"jupiler|\bpro league\b"),
-    ("soccer/usa.1", "MLS", r"\bmls\b"),
-    ("soccer/mex.1", "Liga MX", r"\bliga mx\b"),
-    ("soccer/uefa.champions", "Champions League", r"champions league|ligue des champions|liga de campeones"),
-    ("soccer/uefa.europa.conf", "Conference League", r"conference league"),
-    ("soccer/uefa.europa", "Europa League", r"europa league"),
-    ("football/nfl", "NFL", r"\bnfl\b"),
-    ("basketball/nba", "NBA", r"\bnba\b"),
-    ("hockey/nhl", "NHL", r"\bnhl\b"),
-    ("baseball/mlb", "MLB", r"\bmlb\b"),
+# (Schluessel, Anzeigename, Erkennung im Titel, Sportart) - spezifischere Ligen zuerst.
+# Schluessel = ESPN-Pfad; "ol/..." gibt es nur bei OpenLigaDB.
+LEAGUES: list[tuple[str, str, re.Pattern, str]] = [(p, n, re.compile(r, re.I), sp) for p, n, r, sp in [
+    ("soccer/ger.2", "2. Bundesliga", r"\b2\.\s*(?:fu(?:ss|ß)ball-?)?bundesliga\b|\b2\.\s*bl\b", "soccer"),
+    ("soccer/aut.1", "Admiral Bundesliga", r"admiral[- ]bundesliga|österreichische bundesliga", "soccer"),
+    ("soccer/ger.dfb_pokal", "DFB-Pokal", r"dfb[- ]?pokal", "soccer"),
+    ("soccer/ger.1", "Bundesliga", r"\bbundesliga\b|\bbl\b", "soccer"),  # Sky: "Live: BL" (2. BL steht oben)
+    ("soccer/esp.2", "LaLiga 2", r"la\s?liga\s?(?:2|hypermotion|smartbank)\b|segunda divisi", "soccer"),
+    ("soccer/esp.copa_del_rey", "Copa del Rey", r"copa del rey", "soccer"),
+    ("soccer/esp.1", "LaLiga", r"\bla\s?liga\b|primera divisi", "soccer"),
+    ("soccer/eng.league_cup", "EFL Cup", r"\befl[- ]cup\b|carabao|\bleague cup\b", "soccer"),
+    ("soccer/eng.fa", "FA Cup", r"\bfa[- ]cup\b", "soccer"),
+    ("soccer/eng.2", "Championship", r"\befl championship\b|sky bet championship", "soccer"),
+    ("soccer/eng.1", "Premier League", r"premier league", "soccer"),
+    ("soccer/ita.coppa_italia", "Coppa Italia", r"coppa italia", "soccer"),
+    ("soccer/ita.1", "Serie A", r"\bserie a\b", "soccer"),
+    ("soccer/fra.1", "Ligue 1", r"\bligue 1\b", "soccer"),
+    ("soccer/ned.1", "Eredivisie", r"eredivisie", "soccer"),
+    ("soccer/por.1", "Liga Portugal", r"liga portugal|primeira liga", "soccer"),
+    ("soccer/tur.1", "Süper Lig", r"s[uü]per lig\b", "soccer"),
+    ("soccer/sco.1", "Premiership", r"scottish premiership|\bspfl\b", "soccer"),
+    ("soccer/bel.1", "Pro League", r"jupiler|\bpro league\b", "soccer"),
+    ("soccer/usa.1", "MLS", r"\bmls\b", "soccer"),
+    ("soccer/mex.1", "Liga MX", r"\bliga mx\b", "soccer"),
+    ("soccer/uefa.champions", "Champions League", r"champions league|ligue des champions|liga de campeones", "soccer"),
+    ("soccer/uefa.europa.conf", "Conference League", r"conference league", "soccer"),
+    ("soccer/uefa.europa", "Europa League", r"europa league", "soccer"),
+    ("football/nfl", "NFL", r"\bnfl\b", "football"),
+    ("basketball/nba", "NBA", r"\bnba\b", "basketball"),
+    ("hockey/nhl", "NHL", r"\bnhl\b", "hockey"),
+    ("ol/del2", "DEL2", r"(?-i:\bDEL\s?-?2\b)|\bdel2\b", "hockey"),
+    # "DEL" nur in Grossbuchstaben - "del" ist Spanisch ("Copa del Rey", "Resumen del partido")
+    ("ol/del", "DEL", r"(?-i:\bDEL\b)(?!\s?-?2)|penny[- ]del\b|deutsche eishockey[- ]liga", "hockey"),
+    ("ol/darts", "Darts", r"\bdarts?\b|\bpdc\b", "darts"),
+    ("baseball/mlb", "MLB", r"\bmlb\b", "baseball"),
 ]]
-_ANY_LEAGUE = re.compile("|".join(f"(?:{rx.pattern})" for _, _, rx in LEAGUES), re.I)  # schneller Vorfilter
+_ANY_LEAGUE = re.compile("|".join(f"(?:{rx.pattern})" for _, _, rx, _ in LEAGUES), re.I)  # schneller Vorfilter
 # Nicht anfassen: andere Sportarten/Wettbewerbe mit gleichem Liga-Wort und Sendungen rund ums Spiel
 _SKIP_RE = re.compile(
-    r"frauen|women|femenin|féminin|handball|basketball(?!.*\bnba\b)|eishockey|volley|futsal|darts|rugby|"
+    r"frauen|women|femenin|féminin|volley|futsal|rugby|"
     r"esports?|e-?football|ea fc|\bu1[79]\b|\bu2[13]\b|highlight|zusammenfassung|resumen|r[ée]sum[ée]|"
-    r"magazin|magazine|news|talk|review|analyse|vorbericht|vorschau|preview|countdown|studio|"
+    r"magazin|magazine|news|talk|review|analyse|vorbericht|vorschau|preview|countdown|studio|features?\b|"
+    r"on the fly|interview|\binside\b|road to|"
     r"wiederholung|re-?live|replay|aufzeichnung|classic|legends|best of|tor des|goles|gol[s]? de|"
     r"doppelpass|sportschau|sportstudio|tor-?show|pressekonferenz|press conference|dokumentation",
     re.I)
+# Sportart-Woerter: "Handball-Bundesliga" ist kein Fussball, "Eishockey: PENNY DEL" aber sehr wohl DEL
+_SPORT_WORDS = [(re.compile(r, re.I), sp) for r, sp in (
+    (r"handball", "handball"), (r"basketball|\bbbl\b", "basketball"), (r"eishockey|ice hockey|\bhockey\b", "hockey"),
+    (r"\bdarts?\b", "darts"), (r"fu(?:ss|ß)ball|soccer|f[uú]tbol", "soccer"))]
 # Titel nennt schon eine Paarung ("Barça vs Real"); "Bayern - Dortmund" erkennt der Teamnamen-Abgleich
 _PAIRING_RE = re.compile(r"\S\s+(?:vs\.?|v\.|gegen|contra|@)\s+\S", re.I)
 _LIVE_RE = re.compile(r"\b(?:live|en directo|en vivo|direct|in diretta|ao vivo)\b", re.I)
@@ -70,6 +83,7 @@ KICKOFF_BEFORE = timedelta(minutes=20)  # Anstoss darf so lange VOR Sendungsbegi
 KICKOFF_AFTER = timedelta(minutes=60)   # ... bzw. so lange danach (Vorberichte vor dem Spiel)
 MIN_LENGTH = timedelta(minutes=75)      # kuerzere Sendungen sind keine Spieluebertragungen
 MAX_LISTED = 6
+SESSION_SPORTS = {"darts"}  # eine Sendung = mehrere Partien hintereinander -> alle Partien der Sendung auflisten
 # Englische ESPN-Namen -> gebraeuchliche Schreibweise
 _TEAM_NAMES = {
     "Bayern Munich": "FC Bayern München", "FC Cologne": "1. FC Köln", "Hamburg SV": "Hamburger SV",
@@ -86,6 +100,7 @@ class Match:
     home: str
     away: str
     keys: set[str] = field(default_factory=set)  # normalisierte Teamnamen zur Erkennung im Titel
+    comp: str = ""  # Wettbewerb, falls genauer als die Liga ("PDC Darts-WM")
 
     @property
     def label(self) -> str:
@@ -131,6 +146,74 @@ def parse_scoreboard(data: dict) -> list[Match]:
     return out
 
 
+# Woerter, die in vielen Teamnamen vorkommen - taugen nicht zur Erkennung
+_GENERIC = {"borussia", "eintracht", "united", "sporting", "athletic", "olympique", "hockey", "eishockey",
+            "football", "fussball", "verein", "tigers", "eagles", "panther", "pinguins", "pinguine", "lions"}
+
+
+def _ol_keys(team: dict) -> set[str]:
+    keys = set()
+    name = str(team.get("teamName") or "")
+    for v in (name, str(team.get("shortName") or "")):
+        n = _norm(v)
+        if len(n) >= 5:
+            keys.add(n)
+    for word in re.split(r"[\s.\-/]+", name):  # "Straubing" aus "Straubing Tigers"
+        n = _norm(word)
+        if len(n) >= 6 and n not in _GENERIC:
+            keys.add(n)
+    return keys
+
+
+def _ol_comp(league_name: str) -> str:
+    """"PDC Darts WM 2027" -> "PDC Darts WM"; "DEL 2026/2027" -> "DEL"."""
+    return re.sub(r"\s*\b(?:19|20)\d\d(?:\s*/\s*(?:19|20)?\d\d)?\b\s*", " ", league_name).strip(" -")
+
+
+def parse_openligadb(data: list) -> list[Match]:
+    out: list[Match] = []
+    for m in data if isinstance(data, list) else []:
+        try:
+            ko = datetime.fromisoformat(str(m["matchDateTimeUTC"]).replace("Z", "+00:00"))
+            t1, t2 = m["team1"] or {}, m["team2"] or {}
+        except (KeyError, TypeError, ValueError):
+            continue
+        h, a = str(t1.get("teamName") or "").strip(), str(t2.get("teamName") or "").strip()
+        if not h or not a or h == a:
+            continue
+        if ko.tzinfo is None:
+            ko = ko.replace(tzinfo=timezone.utc)
+        out.append(Match(ko, h, a, _ol_keys(t1) | _ol_keys(t2), _ol_comp(str(m.get("leagueName") or ""))))
+    return out
+
+
+def _season(dt: datetime) -> int:
+    """OpenLigaDB-Saison = Startjahr ("2026/2027" -> 2026)."""
+    return dt.year if dt.month >= 7 else dt.year - 1
+
+
+# Ligen mit festem OpenLigaDB-Kuerzel; Darts-Turniere werden aus der Ligenliste gesucht (wechseln staendig)
+_OL_FIXED = {"ol/del": "del", "ol/del2": "del2", "soccer/ger.1": "bl1", "soccer/ger.2": "bl2",
+             "soccer/ger.dfb_pokal": "dfb", "soccer/uefa.champions": "ucl"}
+_OL_DARTS = re.compile(r"^pdc", re.I)
+MAX_DARTS_LEAGUES = 40
+
+
+def _venue_match(home: str, desc: str) -> bool:
+    """Steht der Ort des Heimteams in der Beschreibung? "Kölner Haie" ~ "Köln", "Schwenninger" ~ "Schwenningen"."""
+    tokens = {_norm(t) for t in re.split(r"[\s,.;:()\-/]+", desc)}
+    tokens = {t for t in tokens if len(t) >= 4}
+    for word in re.split(r"[\s.\-/]+", home):
+        w = _norm(word)
+        if len(w) < 5 or w in _GENERIC:
+            continue
+        stems = {w, w[:-2] if w.endswith("er") else w}
+        for t in tokens:
+            if any(t == c or (len(c) >= 5 and t.startswith(c)) or (len(t) >= 5 and c.startswith(t)) for c in stems):
+                return True
+    return False
+
+
 def _months(lo: datetime, hi: datetime) -> list[str]:
     months, cur = [], datetime(lo.year, lo.month, 1)
     while cur <= hi.replace(tzinfo=None):
@@ -146,30 +229,66 @@ async def fetch_fixtures(session, lo: datetime, hi: datetime, headers: dict | No
 
     from .net import get_safe, read_limited
 
-    sem = asyncio.Semaphore(6)
-    result: dict[str, list[Match]] = {}
+    sem = asyncio.Semaphore(4)
+    espn: dict[str, list[Match]] = {}
+    ol: dict[str, list[Match]] = {}
 
-    async def one(path: str, month: str) -> None:
+    async def get_json(url: str, params: dict | None = None):
         async with sem:
             try:
-                resp = await get_safe(session, API.format(path), params={"dates": month, "limit": "500"},
-                                      same_host_only=True, headers=headers,
+                resp = await get_safe(session, url, params=params, same_host_only=True, headers=headers,
                                       timeout=aiohttp.ClientTimeout(total=timeout))
                 try:
                     if resp.status != 200:
-                        return
-                    data = json.loads(await read_limited(resp, MAX_BYTES))
+                        _LOGGER.debug("Spielplan %s: HTTP %s", url, resp.status)
+                        return None
+                    return json.loads(await read_limited(resp, MAX_BYTES))
                 finally:
                     resp.release()
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
-                _LOGGER.debug("Spielplan %s %s nicht abrufbar: %s", path, month, err)
-                return
-        result.setdefault(path, []).extend(
+                _LOGGER.debug("Spielplan %s nicht abrufbar: %s", url, err)
+                return None
+
+    async def espn_one(path: str, month: str) -> None:
+        data = await get_json(API.format(path), {"dates": month, "limit": "500"})
+        espn.setdefault(path, []).extend(
             m for m in parse_scoreboard(data if isinstance(data, dict) else {}) if lo <= m.kickoff <= hi)
 
-    await asyncio.gather(*(one(p, m) for p, _, _ in LEAGUES for m in _months(lo, hi)))
-    for matches in result.values():
-        matches.sort(key=lambda m: m.kickoff)
+    async def ol_one(key: str, shortcut: str, season: int) -> None:
+        data = await get_json(f"{OL_API}/getmatchdata/{shortcut}/{season}")
+        ol.setdefault(key, []).extend(m for m in parse_openligadb(data) if lo <= m.kickoff <= hi)
+
+    seasons = sorted({_season(lo), _season(hi)})
+    jobs = [espn_one(p, m) for p, *_ in LEAGUES if not p.startswith("ol/") for m in _months(lo, hi)]
+    jobs += [ol_one(k, sc, y) for k, sc in _OL_FIXED.items() for y in seasons]
+    leagues = await get_json(f"{OL_API}/getavailableleagues")
+    darts = [lg for lg in (leagues if isinstance(leagues, list) else [])
+             if isinstance(lg, dict) and _OL_DARTS.match(str(lg.get("leagueShortcut") or ""))
+             and str(lg.get("leagueSeason") or "") in {str(lo.year), str(hi.year), str(hi.year + 1)}]
+    jobs += [ol_one("ol/darts", str(lg["leagueShortcut"]), int(lg["leagueSeason"]))
+             for lg in darts[:MAX_DARTS_LEAGUES] if re.fullmatch(r"[\w\-]{1,40}", str(lg["leagueShortcut"]))]
+    tasks = [asyncio.ensure_future(j) for j in jobs]
+    _done, pending = await asyncio.wait(tasks, timeout=TOTAL_TIMEOUT)
+    for t in pending:
+        t.cancel()
+    if pending:
+        _LOGGER.warning("Spielpläne: %s von %s Abrufen nach %s s abgebrochen", len(pending), len(tasks), TOTAL_TIMEOUT)
+    return merge_fixtures(espn, ol)
+
+
+def merge_fixtures(espn: dict[str, list[Match]], ol: dict[str, list[Match]]) -> dict[str, list[Match]]:
+    """OpenLigaDB vor ESPN (deutsche Namen); doppelte Spiele (zwei Darts-Turnierlisten) nur einmal."""
+    result: dict[str, list[Match]] = {}
+    for key in set(espn) | set(ol):
+        chosen = ol.get(key) or espn.get(key) or []
+        seen, uniq = set(), []
+        for m in sorted(chosen, key=lambda m: m.kickoff):
+            ident = (m.kickoff, _norm(m.home), _norm(m.away))
+            if ident not in seen:
+                seen.add(ident)
+                uniq.append(m)
+        if uniq:
+            result[key] = uniq
     return result
 
 
@@ -194,7 +313,7 @@ class Enricher:
         sub = (sub_el.text or "").strip() if sub_el is not None else ""
         if not _ANY_LEAGUE.search(f"{title} {sub}"):  # fast alle Programme: sofort weiter
             return None
-        hit, reason = self._lookup(title, sub, start, stop)
+        hit, reason = self._lookup(title, sub, start, stop, elem.findtext("desc") or "")
         if hit is None:
             if reason:
                 self.skipped[reason] += 1
@@ -226,7 +345,7 @@ class Enricher:
             self.samples.append((title, shown))
         return shown
 
-    def _lookup(self, title: str, sub: str, start: datetime, stop: datetime | None):
+    def _lookup(self, title: str, sub: str, start: datetime, stop: datetime | None, desc: str = ""):
         """-> ((neuer Titel, Untertitel), None) oder (None, Grund)."""
         hay = f"{title} {sub}"
         if not title:
@@ -237,23 +356,35 @@ class Enricher:
             return None, "Paarung steht schon im Titel"
         if stop is not None and stop - start < MIN_LENGTH:
             return None, "kuerzer als 75 min"
-        for path, label, rx in LEAGUES:
+        for path, label, rx, sport in LEAGUES:
             if not rx.search(hay):
                 continue
+            if any(srx.search(hay) for srx, sp in _SPORT_WORDS if sp != sport):
+                return None, "Highlights/Magazin/andere Sportart"
             matches = self.fixtures.get(path) or []
             if not matches:
                 return None, f"kein Spielplan fuer {label}"
             norm = _norm(hay)
             if any(k in norm for m in matches if abs(m.kickoff - start) < timedelta(hours=12) for k in m.keys):
                 return None, "Mannschaft steht schon im Titel"
-            hits = [m for m in matches
-                    if start - KICKOFF_BEFORE <= m.kickoff <= start + KICKOFF_AFTER
-                    and (stop is None or m.kickoff < stop - timedelta(minutes=30))]
+            if sport in SESSION_SPORTS:  # Darts: alle Partien, die waehrend der Sendung beginnen
+                end = stop or start + timedelta(hours=4)
+                hits = [m for m in matches if start - timedelta(minutes=10) <= m.kickoff <= end - timedelta(minutes=15)]
+            else:
+                hits = [m for m in matches
+                        if start - KICKOFF_BEFORE <= m.kickoff <= start + KICKOFF_AFTER
+                        and (stop is None or m.kickoff < stop - timedelta(minutes=30))]
             if not hits:
                 return None, f"kein {label}-Spiel zur Sendezeit (Wiederholung?)"
+            if len(hits) > 1 and desc and sport not in SESSION_SPORTS:
+                # Einzelspiel-Kanaele (Magenta Sport 3-8): "Aus dem Eisstadion am Pulverturm in Straubing" -> Heimteam
+                at_home = [m for m in hits if _venue_match(m.home, desc)]
+                if len(at_home) == 1:
+                    hits = at_home
             if len(hits) == 1:
                 live = "Live: " if _LIVE_RE.search(title) else ""
-                return (f"{live}{hits[0].label} – {label}", (title if not sub else "")), None
+                comp = (hits[0].comp or label) if sport in SESSION_SPORTS else label  # "PDC Darts WM" statt "Darts"
+                return (f"{live}{hits[0].label} – {comp}", (title if not sub else "")), None
             listed = " · ".join(m.label for m in hits[:MAX_LISTED]) + (" …" if len(hits) > MAX_LISTED else "")
             return ("", listed), None
         return None, ""
