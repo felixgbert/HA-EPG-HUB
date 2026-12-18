@@ -8,7 +8,7 @@ import pytest
 
 from xtream_epg.consensus import agree, titles_match
 from xtream_epg.engine import run_build
-from xtream_epg.matcher import name_keys, normalize
+from xtream_epg.matcher import classify, name_keys, normalize
 from xtream_epg.util import redact_url
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
@@ -153,3 +153,62 @@ def test_entities_rejected(tmp_path, bad):
     """defusedxml: Entity-Definitionen werden abgelehnt, der Build bricht nicht ab."""
     stats, _ = build(tmp_path, [bad.encode()], [chan(1, "X")])
     assert stats["programmes"] == 0
+
+
+# ---------- Reale Namensformate grosser Anbieter ----------
+@pytest.mark.parametrize("name", [
+    "DE: RTL HD", "|DE| RTL", "[DE] RTL", "DE ▎ RTL", "┃DE┃ RTL ᴴᴰ", "DE ★ RTL", "DE ➤ RTL",
+    "4K | DE | RTL", "VIP DE: RTL", "VIP|DE| RTL HEVC", "𝐃𝐄: RTL", "DE - RTL", "DE• RTL", "RTL (DE)",
+    "RTL [Backup]", "RTL FHD 1080p", "RTL Germany",
+])
+def test_prefix_formats(name):
+    assert "rtl" in name_keys(name)
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("BR Fernsehen", "brfernsehen"),  # BR ohne Trennzeichen ist kein Laender-Praefix
+    ("UHD 1", "uhd1"),                # Qualitaetswort ist hier der Sendername
+    ("EX-YU: HRT 1", "hrt1"),
+    ("RTL: Live", "rtllive"),
+])
+def test_prefix_not_overstripped(name, expected):
+    assert name_keys(name)[0] == expected
+
+
+@pytest.mark.parametrize("name,kind", [
+    ("##### SPORTS #####", "header"), ("★★★ DEUTSCHLAND ★★★", "header"), ("-- RTL GROUP --", "header"),
+    ("DE ▎ ", "header"), ("DE: DAZN EVENT 12", "event"), ("PPV 05: UFC", "event"), ("24/7 Simpsons", "event"),
+    ("DE: Sky Sport 1", "channel"), ("Eventim TV", "channel"),
+])
+def test_classify(name, kind):
+    assert classify(name) == kind
+
+
+def test_junk_epg_ids_do_not_merge_channels(tmp_path):
+    s0 = xmltv({"rtl.de": "RTL", "zdf.de": "ZDF"}, {"rtl.de": ["A"], "zdf.de": ["B"]})
+    _, rep = build(tmp_path, [s0], [chan(1, "DE: RTL", "null"), chan(2, "DE: ZDF", "null")])
+    assert [c["out"] for c in rep["channels"]] == ["rtl.de", "zdf.de"]
+
+
+def test_headers_and_excluded_categories(tmp_path):
+    s0 = xmltv({"rtl.de": "RTL"}, {"rtl.de": ["A"]})
+    srcs = [{"name": "s0", "path": str(tmp_path / "s0.xml"), "order": 0}]
+    (tmp_path / "s0.xml").write_bytes(s0)
+    channels = [chan(1, "##### DE #####"), chan(2, "DE: RTL"), chan(3, "AR: Al Jazeera", cat="9"),
+                chan(4, "DE: DAZN EVENT 3")]
+    stats = run_build(channels=channels, sources=srcs, overrides={}, opts={}, out_path=str(tmp_path / "o.xml"),
+                      gz_path=str(tmp_path / "o.gz"), report_path=str(tmp_path / "r.json"),
+                      categories=[["1", "DE"], ["9", "Arabic"]], excluded_categories={"9"}, now=NOW)
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert [c["k"] for c in rep["channels"]] == ["header", "channel", "excluded", "event"]
+    assert stats["excluded_channels"] == 1 and stats["header_channels"] == 1
+    assert stats["relevant_channels"] == 1 and stats["coverage"] == 100.0  # Event zaehlt nicht mit
+    out = (tmp_path / "o.xml").read_text(encoding="utf-8")
+    assert "#####" not in out and "Al Jazeera" not in out
+
+
+def test_timezone_shifted_source_still_agrees():
+    a = [(0, "Fussball"), (3600, "Tennis"), (7200, "Golf")]
+    b = [(t - 3600, title) for t, title in a]  # Quelle mit falscher Zeitzone
+    assert agree(a, b)
+    assert not agree(a, [(t - 3600, x) for (t, _), x in zip(a, ["Kochen", "Backen", "Grillen"])])

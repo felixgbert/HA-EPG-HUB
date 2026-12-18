@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .consensus import Decision, decide, probe_sources
-from .matcher import OutChannel, ProviderChannel, find_candidates
+from .matcher import OutChannel, ProviderChannel, classify, find_candidates
 from .xmltv import build_xmltv, index_source
 
 Progress = Callable[[str, float, str], None]
@@ -28,6 +28,7 @@ def run_build(
     gz_path: str,
     report_path: str,
     categories: list[list[str]] | None = None,
+    excluded_categories: set[str] | frozenset[str] | None = None,
     progress: Progress | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -47,14 +48,20 @@ def run_build(
         indexes.append(idx)
         src_stats.append({**{k: v for k, v in src.items() if k != "path"}, "channels": len(idx.ids)})
 
-    # 2. Kandidaten in jeder Quelle
-    prog("match", 0, f"{len(channels)} Kanäle")
+    # 2. Kandidaten in jeder Quelle (ausgeschlossene Kategorien werden gar nicht erst gesucht)
+    excluded = set(excluded_categories or ())
+    cat_names = {str(cid): name for cid, name in (categories or [])}
+    included = [i for i, c in enumerate(channels) if str(c.get("cat") or "") not in excluded]
+    prog("match", 0, f"{len(included)} Kanäle")
     provider = [
         ProviderChannel(c.get("id"), c.get("name") or "", c.get("epg") or "", c.get("icon") or "")
-        for c in channels
+        for c in (channels[i] for i in included)
     ]
+    kinds = [classify(channels[i].get("name") or "", cat_names.get(str(channels[i].get("cat") or ""), ""))
+             for i in included]
     groups, assign = find_candidates(
-        provider, indexes, overrides, bool(opts.get("fuzzy", True)), float(opts.get("fuzzy_threshold", 0.9))
+        provider, indexes, overrides, bool(opts.get("fuzzy", True)), float(opts.get("fuzzy_threshold", 0.9)),
+        kinds=kinds,
     )
 
     # 3. Programme aller Kandidaten proben (Anzahl + naechste 3 Sendungen)
@@ -70,6 +77,9 @@ def run_build(
     out_by_id: dict[str, OutChannel] = {}
     group_out: list[str] = []
     for g, d in zip(groups, decisions):
+        if g.kind == "header":  # Trennzeilen kommen nicht ins EPG
+            group_out.append("")
+            continue
         out_id = g.epg_id or (d.chosen[0].src_id if d.chosen else f"xtream.{g.stream_ids[0]}")
         oc = out_by_id.get(out_id.lower())
         if oc is None:
@@ -110,17 +120,31 @@ def run_build(
 
     with_epg = build["with_epg"]
     unmatched = [{"id": oc.id, "name": oc.names[0] if oc.names else ""} for oc in out_channels if not oc.cands]
+    # Abdeckung nur ueber "echte" Kanaele: Events/PPV/24-7/Radio haben meist gar kein EPG
+    kind_of: dict[str, str] = {}
+    for g, out_id in zip(groups, group_out):
+        if out_id and kind_of.get(out_id) != "channel":
+            kind_of[out_id] = g.kind
+    relevant = [oc.id for oc in out_channels if kind_of.get(oc.id) == "channel"]
+    relevant_epg = sum(1 for oid in relevant if oid in with_epg)
     no_prog = [{"id": oc.id, "name": oc.names[0] if oc.names else ""}
                for oc in out_channels if oc.cands and oc.id not in with_epg]
     total = len(out_channels)
+    kind_count = Counter(kinds)
     summary = {
-        "provider_channels": len(provider),
+        "provider_channels": len(channels),
+        "included_channels": len(included),
+        "excluded_channels": len(channels) - len(included),
+        "header_channels": kind_count.get("header", 0),
+        "event_channels": kind_count.get("event", 0),
         "unique_channels": total,
+        "relevant_channels": len(relevant),
         "matched": total - len(unmatched),
         "with_epg": len(with_epg),
-        "coverage": round(100 * len(with_epg) / total, 1) if total else 0.0,
+        "coverage": round(100 * relevant_epg / len(relevant), 1) if relevant else 0.0,
+        "coverage_all": round(100 * len(with_epg) / total, 1) if total else 0.0,
         "by_method": dict(Counter(oc.cands[0].method for oc in out_channels if oc.cands)),
-        "confidence": dict(Counter(d.confidence for d in decisions)),
+        "confidence": dict(Counter(d.confidence for g, d in zip(groups, decisions) if g.kind != "header")),
         "programmes": build["programmes"],
         "sources": src_stats,
         "unmatched_count": len(unmatched),
@@ -135,6 +159,8 @@ def run_build(
 
     epg_detail: dict[str, dict[str, Any]] = {}
     for g, d, out_id in zip(groups, decisions, group_out):
+        if not out_id:
+            continue
         e = epg_detail.setdefault(out_id, {"m": [], "r": [], "c": d.confidence, "v": list(d.votes),
                                            "ov": g.override or "", "p": build["per_channel"].get(out_id, {})})
         seen = {(r[0], r[1].lower()) for r in e["m"] + e["r"]}
@@ -144,11 +170,7 @@ def run_build(
     detail = {
         "source_names": [s["name"] for s in sources],
         "categories": categories or [],
-        "channels": [
-            {"sid": c.get("id"), "name": c.get("name") or "", "cat": str(c.get("cat") or ""),
-             "epg": c.get("epg") or "", "out": group_out[gi]}
-            for c, gi in zip(channels, assign)
-        ],
+        "channels": _channel_rows(channels, included, assign, kinds, group_out),
         "epg": epg_detail,
         "format": 2,
     }
@@ -162,3 +184,18 @@ def run_build(
         if os.path.exists(tmp):
             os.remove(tmp)
     return summary
+
+
+def _channel_rows(channels, included, assign, kinds, group_out) -> list[dict[str, Any]]:
+    """Alle Provider-Kanaele fuer das Panel; k = channel | event | header | excluded."""
+    pos = {ci: n for n, ci in enumerate(included)}
+    rows = []
+    for ci, c in enumerate(channels):
+        row = {"sid": c.get("id"), "name": c.get("name") or "", "cat": str(c.get("cat") or ""),
+               "epg": c.get("epg") or "", "out": "", "k": "excluded"}
+        n = pos.get(ci)
+        if n is not None:
+            row["out"] = group_out[assign[n]]
+            row["k"] = kinds[n]
+        rows.append(row)
+    return rows

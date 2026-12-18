@@ -12,50 +12,110 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-COUNTRY_CODES = {
-    "de": "de", "ger": "de", "deu": "de", "at": "at", "aut": "at", "ch": "ch", "che": "ch",
-    "uk": "uk", "gb": "uk", "gbr": "uk", "us": "us", "usa": "us", "fr": "fr", "it": "it",
-    "es": "es", "pt": "pt", "nl": "nl", "be": "be", "pl": "pl", "tr": "tr", "ru": "ru",
-    "se": "se", "no": "no", "dk": "dk", "fi": "fi", "gr": "gr", "ro": "ro", "hu": "hu",
-    "cz": "cz", "sk": "sk", "hr": "hr", "rs": "rs", "si": "si", "ba": "ba", "bg": "bg",
-    "al": "al", "ar": "ar", "in": "in", "ca": "ca", "au": "au", "br": "br", "mx": "mx",
-    "ie": "ie", "ex": "ex",
+_CC = {
+    # Kuerzel -> Laender-Hinweis (fuer die Wahl zwischen ".de"/".at"-IDs); unbekannte Hinweise sind harmlos
+    "de": "de", "ger": "de", "deu": "de", "at": "at", "aut": "at", "ch": "ch", "che": "ch", "swi": "ch",
+    "uk": "uk", "gb": "uk", "gbr": "uk", "eng": "uk", "en": "uk", "us": "us", "usa": "us",
+    "fr": "fr", "fra": "fr", "it": "it", "ita": "it", "es": "es", "esp": "es", "sp": "es", "spa": "es",
+    "pt": "pt", "por": "pt", "nl": "nl", "nld": "nl", "be": "be", "pl": "pl", "pol": "pl", "tr": "tr",
+    "tur": "tr", "ru": "ru", "rus": "ru", "ua": "ua", "ukr": "ua", "se": "se", "swe": "se", "no": "no",
+    "nor": "no", "dk": "dk", "dan": "dk", "fi": "fi", "fin": "fi", "gr": "gr", "gre": "gr", "ro": "ro",
+    "rom": "ro", "hu": "hu", "hun": "hu", "cz": "cz", "cze": "cz", "sk": "sk", "svk": "sk", "hr": "hr",
+    "cro": "hr", "rs": "rs", "srb": "rs", "si": "si", "slo": "si", "ba": "ba", "bih": "ba", "bg": "bg",
+    "bul": "bg", "al": "al", "alb": "al", "mk": "mk", "mkd": "mk", "me": "me", "mne": "me", "ex": "ex",
+    "yu": "ex", "exyu": "ex", "ar": "ar", "ara": "ar", "arab": "ar", "ae": "ae", "uae": "ae", "sa": "sa",
+    "ksa": "sa", "eg": "eg", "ma": "ma", "dz": "dz", "tn": "tn", "iq": "iq", "kw": "kw", "qa": "qa",
+    "lb": "lb", "sy": "sy", "jo": "jo", "ir": "ir", "irn": "ir", "af": "af", "afg": "af", "pk": "pk",
+    "pak": "pk", "in": "in", "ind": "in", "bd": "bd", "lk": "lk", "np": "np", "ph": "ph", "th": "th",
+    "vn": "vn", "id": "id", "my": "my", "sg": "sg", "cn": "cn", "hk": "hk", "tw": "tw", "jp": "jp",
+    "kr": "kr", "za": "za", "ng": "ng", "ke": "ke", "afr": "afr", "ca": "ca", "can": "ca", "au": "au",
+    "aus": "au", "nz": "nz", "br": "br", "bra": "br", "mx": "mx", "mex": "mx", "latam": "latam",
+    "lat": "latam", "latino": "latam", "co": "co", "pe": "pe", "cl": "cl", "ve": "ve", "ie": "ie",
+    "irl": "ie", "is": "is", "lu": "lu", "lt": "lt", "lv": "lv", "ee": "ee", "il": "il", "isr": "il",
+    "am": "am", "ge": "ge", "az": "az", "kz": "kz", "by": "by", "ku": "ku", "kur": "ku", "asia": "asia",
 }
+COUNTRY_CODES = _CC
+# Markierungen vor dem Namen, die wie ein Praefix entfernt werden ("4K | DE | RTL", "VIP|DE| RTL")
+_PREFIX_MARKERS = frozenset({
+    "vip", "4k", "8k", "uhd", "fhd", "hd", "sd", "hevc", "h265", "raw", "new", "top", "hq", "premium",
+    "plus", "ppv", "live", "tv", "iptv", "multi", "fhd50", "sport", "sports",
+})
 QUALITY = frozenset({
-    "hd", "fhd", "uhd", "sd", "4k", "8k", "hevc", "h265", "h264", "raw", "hq", "fullhd",
-    "50fps", "60fps", "hdr", "backup", "vip", "720p", "1080p", "1080i", "2160p", "fps",
+    "hd", "fhd", "uhd", "sd", "4k", "8k", "hevc", "h265", "h264", "raw", "hq", "fullhd", "hdr",
+    "50fps", "60fps", "25fps", "fps", "backup", "vip", "720p", "1080p", "1080i", "2160p", "1080", "720",
+    "2160", "multisub", "multiaudio", "orig", "dolby", "atmos", "dd", "ac3",
 })
-# Laender-Woerter am Namensende ("RTL Germany", "Sky Sport AT") -> zusaetzlicher, schwaecherer Schluessel
-_COUNTRY_WORDS = frozenset({
-    "de", "deutschland", "germany", "ger", "at", "austria", "oesterreich", "ch", "schweiz",
-    "switzerland", "uk", "gb", "us", "usa",
+# Laender-Woerter am Namensende ("RTL Germany", "Sky Sport AT", "RTL (DE)") -> zusaetzlicher Schluessel
+_COUNTRY_WORDS = frozenset(set(_CC) | {
+    "deutschland", "germany", "german", "deutsch", "austria", "oesterreich", "schweiz", "switzerland",
+    "england", "britain", "france", "italia", "italy", "espana", "spain", "nederland", "polska", "turkiye",
 })
-_PREFIX_RE = re.compile(
-    r"^\s*(?:[\[\(\|]\s*(?P<a>[A-Za-z]{2,3})\s*[\]\)\|]|(?P<b>[A-Za-z]{2,3})\s*(?::|\||-\s))\s*"
-)
 _UMLAUT = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "ae", "Ö": "oe", "Ü": "ue", "ß": "ss"})
 _QUALITY_DISPLAY_RE = re.compile(r"\b(?:HD|FHD|UHD|SD|4K|8K|HEVC|RAW)\b", re.I)
+# Token am Anfang, gefolgt von mind. einem Trennzeichen (":", "|", "-", "▎", "┃", "★", "➤", "]", ...)
+_LEAD_SYM_RE = re.compile(r"^[^\w]*?(?P<tok>[^\W_]{2,6})\s*[^\w\s]+\s*")
+_LEAD_SPACE_RE = re.compile(r"^[^\w]*?(?P<tok>[^\W_]{2,6})\s+(?=[^\W_])")
+_SYMS = "#=*~\\-–—_•●★☆▬━─═■◆♦►◄|+<>"
+_HEADER_RE = re.compile(
+    rf"^\W*([{_SYMS}])\1{{2,}}|([{_SYMS}])\2{{2,}}\W*$|^\W*([{_SYMS}])\3.*([{_SYMS}])\4\W*$")
+_EVENT_RE = re.compile(
+    r"(?<![a-z0-9])(?:ppv|pay ?per ?view|events?|24/7|24-7|replay|no ?event|vod|cam|radio|catch ?up)(?![a-z])")
+# Platzhalter, die manche Anbieter statt einer echten EPG-ID liefern
+JUNK_EPG_IDS = frozenset({
+    "null", "none", "0", "-", "--", "n/a", "na", "no", "noepg", "no-epg", "no_epg", "nan", "undefined",
+    "false", "tbd", "epg", "unknown", ".", "x",
+})
 RANK = {"override": 0, "id": 1, "name": 2, "fuzzy": 3}
 MAX_PER_SOURCE = 4
 
 
 def split_prefix(name: str) -> tuple[str | None, str]:
-    """'DE: Das Erste HD' -> ('de', 'Das Erste HD')."""
-    m = _PREFIX_RE.match(name or "")
-    if m:
-        code = (m.group("a") or m.group("b") or "").lower()
-        if code in COUNTRY_CODES:
-            return COUNTRY_CODES[code], name[m.end():]
-    return None, name or ""
+    """'DE: Das Erste HD' / '┃DE┃ Das Erste' / '4K | DE | Das Erste' -> ('de', 'Das Erste HD')."""
+    s = unicodedata.normalize("NFKC", name or "")  # 𝐃𝐄 -> DE, ᴴᴰ -> HD
+    code = None
+    for _ in range(4):
+        m = _LEAD_SYM_RE.match(s)
+        tok = m.group("tok").lower() if m else ""
+        if m and tok in _CC:
+            code = code or _CC[tok]  # "EX-YU:" -> beide Kuerzel entfernen, erstes zaehlt
+        elif m and tok in _PREFIX_MARKERS:
+            pass
+        else:
+            m2 = _LEAD_SPACE_RE.match(s)  # "VIP DE: RTL" - nur eindeutige Marker ohne Trennzeichen
+            if m2 and m2.group("tok").lower() == "vip":
+                s = s[m2.end():]
+                continue
+            break
+        s = s[m.end():]
+    return code, s
+
+
+def clean_epg_id(epg_id: str) -> str:
+    e = (epg_id or "").strip()
+    return "" if e.lower() in JUNK_EPG_IDS or not re.search(r"[A-Za-z]", e) else e
+
+
+def classify(name: str, category: str = "") -> str:
+    """'header' (Trennzeile ohne Inhalt), 'event' (PPV/24-7/Radio... meist ohne EPG) oder 'channel'."""
+    n = unicodedata.normalize("NFKC", name or "")
+    _, rest = split_prefix(n)
+    if not re.search(r"[^\W_]", rest) or _HEADER_RE.search(n.strip()) or _HEADER_RE.search(rest.strip()):
+        return "header"
+    if _EVENT_RE.search(f"{n} {category}".lower()):
+        return "event"
+    return "channel"
 
 
 def _tokens(name: str) -> list[str]:
     _, rest = split_prefix((name or "")[:500])
     rest = rest.translate(_UMLAUT)
-    rest = unicodedata.normalize("NFKD", rest)  # auch ᴴᴰ -> HD
+    rest = unicodedata.normalize("NFKD", rest)
     rest = "".join(c for c in rest if not unicodedata.combining(c)).lower()
     rest = rest.replace("&", " and ").replace("+", " plus ")
-    return [t for t in re.findall(r"[^\W_]+", rest) if t not in QUALITY]
+    toks = re.findall(r"[^\W_]+", rest)
+    kept = [t for t in toks if t not in QUALITY]
+    # "UHD 1", "HD 2": bliebe nur eine Zahl uebrig, ist das Qualitaetswort Teil des Namens
+    return kept if any(not t.isdigit() for t in kept) else toks
 
 
 def normalize(name: str) -> str:
@@ -64,12 +124,20 @@ def normalize(name: str) -> str:
 
 
 def name_keys(name: str) -> list[str]:
-    """Hauptschluessel + Variante ohne Laenderwort am Ende."""
+    """Hauptschluessel + Varianten ohne Laenderwort am Ende und ohne angehaengtes 'plus' (HD+)."""
     toks = _tokens(name)
     keys = ["".join(toks)[:150]]
-    if len(toks) > 1 and toks[-1] in _COUNTRY_WORDS:
+    t = list(toks)
+    while len(t) > 1 and t[-1] in _COUNTRY_WORDS:
+        t = t[:-1]
+        keys.append("".join(t)[:150])
+    if len(toks) > 1 and toks[-1] == "plus" and len("".join(toks[:-1])) >= 3:
         keys.append("".join(toks[:-1])[:150])
-    return [k for k in keys if k]
+    out: list[str] = []
+    for k in keys:
+        if k and k not in out:
+            out.append(k)
+    return out
 
 
 def clean_name(name: str) -> str:
@@ -131,6 +199,7 @@ class Cand:
 class Group:
     """Provider-Kanaele mit gleicher EPG-ID bzw. (ohne EPG-ID) gleichem Namen -> ein EPG-Kanal."""
     epg_id: str
+    kind: str = "channel"  # channel | event | header
     stream_ids: list = field(default_factory=list)
     names: list[str] = field(default_factory=list)
     icon: str = ""
@@ -195,16 +264,21 @@ def find_candidates(
     overrides: dict[str, str] | None = None,
     fuzzy: bool = True,
     threshold: float = 0.90,
+    kinds: list[str] | None = None,
 ) -> tuple[list[Group], list[int]]:
-    """-> (Gruppen, Gruppenindex je Provider-Kanal in Eingabereihenfolge)."""
+    """-> (Gruppen, Gruppenindex je Provider-Kanal in Eingabereihenfolge).
+
+    `kinds` (je Kanal, aus `classify`): Trennzeilen ('header') werden nicht gesucht und nie zusammengefasst.
+    """
     overrides = {k.lower(): v for k, v in (overrides or {}).items()}
     fz = _Fuzzy(sources, threshold) if fuzzy else None
     groups: dict[str, int] = {}
     order: list[Group] = []
     assign: list[int] = []
 
-    for ch in channels:
-        epg_raw = (ch.epg_id or "").strip()
+    for ci, ch in enumerate(channels):
+        kind = kinds[ci] if kinds else "channel"
+        epg_raw = clean_epg_id(ch.epg_id)
         epg_l = epg_raw.lower()
         keys = name_keys(ch.name)
         key = keys[0] if keys else ""
@@ -212,11 +286,14 @@ def find_candidates(
             keys += [k for k in name_keys(epg_l.rsplit(".", 1)[0]) if k not in keys]
         hint = country_hint(ch.name, epg_l)
 
-        gkey = epg_l or (f"n:{key}" if key else f"s:{ch.stream_id}")
+        if kind == "header":
+            gkey = f"h:{ci}"
+        else:
+            gkey = epg_l or (f"n:{key}" if key else f"s:{ch.stream_id}")
         gi = groups.get(gkey)
         if gi is None:
             gi = groups[gkey] = len(order)
-            order.append(Group(epg_id=epg_raw))
+            order.append(Group(epg_id=epg_raw if kind != "header" else "", kind=kind))
         grp = order[gi]
         assign.append(gi)
         grp.stream_ids.append(ch.stream_id)
@@ -225,6 +302,10 @@ def find_candidates(
                 grp.names.append(n)
         if not grp.icon:
             grp.icon = ch.icon or ""
+        if kind == "header":
+            continue
+        if grp.kind == "event" and kind == "channel":
+            grp.kind = "channel"  # ein echter Kanal in der Gruppe genuegt
 
         ov = overrides.get(epg_l) if epg_l else None
         if ov is None and key:

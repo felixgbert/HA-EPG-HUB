@@ -20,7 +20,10 @@ const FILTERS = [
   ["multi", "Mehrfachtreffer"],
   ["conflict", "Konflikte"],
   ["empty", "Leere Treffer"],
+  ["event", "Events / 24-7 / Radio"],
+  ["excluded", "Ausgeschlossen"],
 ];
+const STATE_LABEL = { ok: "mit EPG", noprog: "keine Programme", none: "kein Treffer", event: "Event ohne EPG", excluded: "ausgeschlossen" };
 const CONF = {
   consensus: ["ok", "Konsens"],
   single: ["", "Einzelquelle"],
@@ -129,6 +132,11 @@ td.num, th.num { text-align:right; white-space:nowrap; }
 .next { color:var(--secondary-text-color,#727272); }
 .next li { margin:0; } .next ul { margin:0; padding-left:16px; }
 tr.rej td { color:var(--secondary-text-color,#727272); }
+.cat.off .cat-h .name { text-decoration:line-through; opacity:.6; }
+.cat-h input[type=checkbox] { margin:0; cursor:pointer; }
+.c-mut { color:var(--secondary-text-color,#727272); }
+.dot.event, .dot.excluded { background:var(--divider-color,#bbb); }
+.controls select { font:inherit; padding:6px 8px; border-radius:6px; border:1px solid var(--divider-color,#e0e0e0); background:var(--card-background-color,#fff); color:var(--primary-text-color,#212121); }
 .override-row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center; }
 .override-row input { font:inherit; padding:4px 8px; border-radius:6px; border:1px solid var(--divider-color,#e0e0e0); background:var(--card-background-color,#fff); color:var(--primary-text-color,#212121); min-width:200px; }
 @media (max-width:700px) {
@@ -261,20 +269,22 @@ class XtreamEpgPanel extends HTMLElement {
       return;
     }
     const names = r.source_names || [];
+    const catName = new Map((r.categories || []).map(([id, name]) => [String(id), name]));
     this._rows = r.channels.map((c, i) => {
       const e = (r.epg || {})[c.out] || { m: [], r: [], p: {}, c: "none", v: [0, 0] };
       const prog = Object.values(e.p || {}).reduce((a, b) => a + b, 0);
       const matched = e.m.length > 0;
-      const state = !matched ? "none" : prog > 0 ? "ok" : "noprog";
+      const state = c.k === "excluded" ? "excluded" : !matched ? (c.k === "event" ? "event" : "none") : prog > 0 ? "ok" : "noprog";
       const multi = e.m.length + e.r.length > 1;
       const hasEmpty = e.r.some((x) => x[5] === "empty");
       const srcText = e.m.map((m) => `${names[m[0]] ?? "#" + m[0]} · ${METHOD[m[2]] || m[2]}`).join(", ");
       const next = (e.m.find((m) => m[4] && m[4].length) || [])[4]?.[0] || null;
       return {
         i, ...c, e, prog, matched, multi, hasEmpty, state, srcText, next,
-        key: `${c.name} ${c.epg} ${c.out} ${[...e.m, ...e.r].map((m) => m[1]).join(" ")}`.toLowerCase(),
+        key: `${c.name} ${c.epg} ${c.out} ${[...e.m, ...e.r].map((m) => m[1]).join(" ")} ${catName.get(c.cat) || ""}`.toLowerCase(),
       };
-    });
+    }).filter((row) => row.k !== "header"); // Trennzeilen ("##### SPORT #####") ausblenden
+    this._headers = r.channels.filter((c) => c.k === "header").length;
     const known = new Map((r.categories || []).map(([id, name]) => [String(id), name]));
     const groups = new Map();
     for (const [id, name] of r.categories || []) groups.set(String(id), { id: String(id), name, rows: [] });
@@ -287,7 +297,7 @@ class XtreamEpgPanel extends HTMLElement {
   }
 
   _counts() {
-    const c = { all: 0, ok: 0, noprog: 0, none: 0, multi: 0, conflict: 0, empty: 0 };
+    const c = { all: 0, ok: 0, noprog: 0, none: 0, multi: 0, conflict: 0, empty: 0, event: 0, excluded: 0 };
     for (const r of this._rows || []) {
       c.all++;
       c[r.state]++;
@@ -328,8 +338,19 @@ class XtreamEpgPanel extends HTMLElement {
           <h2>Kategorien &amp; Kanäle</h2>
           <div class="controls">
             <input id="search" type="search" placeholder="Kanal, EPG-ID oder Quellen-ID suchen …" />
+            <select id="sort" title="Kategorien sortieren">
+              <option value="provider">Reihenfolge Anbieter</option>
+              <option value="missing">Meiste ohne Treffer</option>
+              <option value="name">Name</option>
+            </select>
             <button class="flat" id="expand">Alle aufklappen</button>
             <button class="flat" id="collapse">Alle zuklappen</button>
+          </div>
+          <div class="controls">
+            <span class="small muted">Sichtbare Kategorien:</span>
+            <button class="flat" id="cat-on">ins EPG aufnehmen</button>
+            <button class="flat" id="cat-off">ausschließen</button>
+            <button class="flat" id="copy-list" title="Gefilterte Kanäle als Tabelle in die Zwischenablage">Liste kopieren</button>
           </div>
           <div class="controls" id="filters"></div>
           <div id="list-notice"></div>
@@ -356,6 +377,13 @@ class XtreamEpgPanel extends HTMLElement {
       (this._groups || []).forEach((g) => this._open.add(g.id));
       this._renderList();
     });
+    root.getElementById("sort").addEventListener("change", (ev) => {
+      this._sort = ev.target.value;
+      this._renderList();
+    });
+    root.getElementById("cat-on").addEventListener("click", () => this._setCategories(this._visibleCats(), false));
+    root.getElementById("cat-off").addEventListener("click", () => this._setCategories(this._visibleCats(), true));
+    root.getElementById("copy-list").addEventListener("click", (ev) => this._copy(this._listTsv(), ev.target));
     root.getElementById("collapse").addEventListener("click", () => {
       this._open.clear();
       this._renderList();
@@ -401,6 +429,11 @@ class XtreamEpgPanel extends HTMLElement {
         return;
       }
       if (ev.target.closest(".detail")) return;
+      const cb = ev.target.closest("[data-catcb]");
+      if (cb) {
+        this._setCategories([cb.dataset.catcb], !cb.checked);
+        return;
+      }
       const h = ev.target.closest(".cat-h");
       if (h) {
         const id = h.parentElement.dataset.cat;
@@ -496,17 +529,21 @@ class XtreamEpgPanel extends HTMLElement {
     const srcs = (st.sources || []).filter((x) => x.status);
     const srcOk = srcs.filter((s) => s.status === "ok").length;
     const srcBad = srcs.length - srcOk;
+    const excl = (this._status?.excluded_categories || []).length;
     const tiles = [
       ["", fmt(st.provider_channels ?? c?.all), "Kanäle (Playlist)"],
-      ["", fmt(st.categories ?? this._groups?.length), "Kategorien"],
-      ["", fmt(st.unique_channels), "EPG-Kanäle (eindeutig)"],
+      ["", st.categories != null ? `${fmt(st.categories - excl)} / ${fmt(st.categories)}` : "–", "Kategorien im EPG"],
+      ["", c ? fmt(c.excluded) : fmt(st.excluded_channels), "Kanäle ausgeschlossen"],
+      ["", fmt(st.relevant_channels ?? st.unique_channels), "EPG-Kanäle (relevant)"],
       ["ok", c ? fmt(c.ok) : fmt(st.with_epg), c ? "Kanäle mit EPG" : "EPG-Kanäle mit Programmen"],
       ["warn", c ? fmt(c.noprog) : "–", "Treffer ohne Programme"],
       ["bad", c ? fmt(c.none) : fmt(st.unmatched_count), "Kein Treffer"],
       ["", c ? fmt(c.multi) : "–", "Mehrfachtreffer"],
       [c && c.conflict ? "warn" : "", c ? fmt(c.conflict) : "–", "Konflikte (Gleichstand)"],
       ["", c ? fmt(c.empty) : "–", "Leere Treffer verworfen"],
-      ["", st.coverage != null ? `${st.coverage} %` : "–", "Abdeckung"],
+      ["", c ? fmt(c.event) : fmt(st.event_channels), "Events / 24-7 ohne EPG"],
+      ["", fmt(st.header_channels ?? this._headers), "Trennzeilen ignoriert"],
+      [st.coverage >= 80 ? "ok" : st.coverage >= 50 ? "warn" : "bad", st.coverage != null ? `${st.coverage} %` : "–", "Abdeckung (ohne Events)"],
       ["", fmt(st.programmes), "Programme (EPGs)"],
       [srcBad ? "warn" : "", srcs.length ? `${srcOk} / ${srcs.length}` : "–", srcBad ? `Quellen OK (${srcBad} mit Problem)` : "Quellen OK"],
     ];
@@ -648,20 +685,26 @@ class XtreamEpgPanel extends HTMLElement {
       return;
     }
     const filtering = this._search || this._filter !== "all";
+    const excluded = new Set(this._status?.excluded_categories || []);
     let shown = 0;
     let html = "";
-    for (const g of this._groups) {
+    this._visible = [];
+    for (const g of this._sortedGroups()) {
       const rows = g.rows.filter((r) => this._match(r));
       if (!rows.length) continue;
-      let ok = 0, np = 0, no = 0;
-      for (const r of g.rows) r.state === "ok" ? ok++ : r.state === "noprog" ? np++ : no++;
-      const n = g.rows.length;
+      this._visible.push(g.id);
+      const st = g.stats;
+      const n = Math.max(st.ok + st.noprog + st.none, 1);
+      const off = excluded.has(g.id);
       const open = this._open.has(g.id) || (this._search && shown < MAX_ROWS);
-      html += `<div class="cat ${open ? "open" : ""}" data-cat="${esc(g.id)}">
-        <div class="cat-h"><span class="arrow">▶</span><span class="name">${esc(g.name)}</span>
-          <span class="counts">${filtering ? `<span>${rows.length} von ${n}</span>` : `<span>${n}</span>`}
-            <span class="c-ok">✓ ${ok}</span>${np ? `<span class="c-warn">○ ${np}</span>` : ""}<span class="c-bad">✗ ${no}</span></span>
-          <span class="bar"><span class="ok" style="width:${(100 * ok) / n}%"></span><span class="warn" style="width:${(100 * np) / n}%"></span><span class="bad" style="width:${(100 * no) / n}%"></span></span>
+      html += `<div class="cat ${open ? "open" : ""} ${off ? "off" : ""}" data-cat="${esc(g.id)}">
+        <div class="cat-h"><span class="arrow">▶</span>
+          <input type="checkbox" data-catcb="${esc(g.id)}" ${off ? "" : "checked"} title="Kategorie ins EPG aufnehmen" />
+          <span class="name">${esc(g.name)}</span>
+          <span class="counts">${filtering ? `<span>${rows.length} von ${g.rows.length}</span>` : `<span>${g.rows.length}</span>`}
+            <span class="c-ok">✓ ${st.ok}</span>${st.noprog ? `<span class="c-warn">○ ${st.noprog}</span>` : ""}<span class="c-bad">✗ ${st.none}</span>
+            ${st.event ? `<span class="c-mut" title="Events / 24-7 / Radio">◌ ${st.event}</span>` : ""}</span>
+          <span class="bar"><span class="ok" style="width:${(100 * st.ok) / n}%"></span><span class="warn" style="width:${(100 * st.noprog) / n}%"></span><span class="bad" style="width:${(100 * st.none) / n}%"></span></span>
         </div>`;
       if (open) {
         html += `<div class="rows">`;
@@ -674,8 +717,54 @@ class XtreamEpgPanel extends HTMLElement {
       }
       html += `</div>`;
     }
+    if (this._headers) html += `<div class="hint">${fmt(this._headers)} Trennzeilen (z. B. „##### SPORT #####“) werden ausgeblendet.</div>`;
     if (shown >= MAX_ROWS) html += `<div class="empty">Nur die ersten ${MAX_ROWS} Kanäle angezeigt – Suche oder Filter verfeinern.</div>`;
     el.innerHTML = html || `<div class="empty">Keine Kanäle für diesen Filter.</div>`;
+  }
+
+  _sortedGroups() {
+    for (const g of this._groups) {
+      if (!g.stats) {
+        g.stats = { ok: 0, noprog: 0, none: 0, event: 0, excluded: 0 };
+        for (const r of g.rows) g.stats[r.state]++;
+      }
+    }
+    const gs = [...this._groups];
+    if (this._sort === "missing") gs.sort((a, b) => b.stats.none - a.stats.none);
+    else if (this._sort === "name") gs.sort((a, b) => a.name.localeCompare(b.name, "de"));
+    return gs;
+  }
+
+  _visibleCats() {
+    return this._visible || [];
+  }
+
+  async _setCategories(ids, exclude) {
+    if (!ids.length) return;
+    const set = new Set(this._status?.excluded_categories || []);
+    ids.forEach((id) => (exclude ? set.add(id) : set.delete(id)));
+    try {
+      await this._hass.callWS({ type: "xtream_epg/categories", entry_id: this._entryId, excluded: [...set] });
+      this._status = { ...this._status, excluded_categories: [...set] };
+      this._renderTiles();
+      this._renderList();
+      this._listNotice(`${ids.length} Kategorie(n) ${exclude ? "ausgeschlossen" : "aufgenommen"}. Wirksam nach dem nächsten Lauf.`);
+    } catch (e) {
+      alert(`Speichern fehlgeschlagen: ${e.message || e}`);
+    }
+  }
+
+  _listTsv() {
+    const names = this._report?.source_names || [];
+    const cats = new Map((this._report?.categories || []).map(([id, n]) => [String(id), n]));
+    const lines = [["Kategorie", "Kanal", "EPG-ID Anbieter", "Status", "Quelle", "Kanal-ID Quelle", "Sicherheit"].join("\t")];
+    for (const r of this._rows || []) {
+      if (!this._match(r)) continue;
+      const m = r.e.m[0];
+      lines.push([cats.get(r.cat) || "", r.name, r.epg, STATE_LABEL[r.state] || r.state,
+        m ? names[m[0]] ?? "" : "", m ? m[1] : "", r.matched ? r.e.c : ""].map((v) => String(v ?? "").replace(/[\t\n]/g, " ")).join("\t"));
+    }
+    return lines.join("\n");
   }
 
   _rowHtml(r) {
@@ -687,7 +776,9 @@ class XtreamEpgPanel extends HTMLElement {
       n > 1 ? `<span class="tag" title="Kandidaten in allen Quellen">${n} Kandidaten</span>` : "",
       r.hasEmpty ? `<span class="tag" title="Mindestens eine Quelle kennt den Kanal, hat aber kein Programm">leer</span>` : "",
     ].join("");
-    const state = r.state === "ok" ? "" : r.state === "noprog" ? `<span class="c-warn">keine Programme</span>` : `<span class="c-bad">kein Treffer</span>`;
+    const state = r.state === "ok" ? "" : r.state === "noprog" ? `<span class="c-warn">keine Programme</span>`
+      : r.state === "event" ? `<span class="c-mut">Event – meist kein EPG</span>`
+      : r.state === "excluded" ? `<span class="c-mut">Kategorie ausgeschlossen</span>` : `<span class="c-bad">kein Treffer</span>`;
     const next = r.next ? `<span class="next" title="Nächste Sendung">▶ ${hhmm(r.next[0])} ${esc(r.next[1])}</span>` : "";
     let html = `<div class="row" data-i="${r.i}">
       <span class="dot ${r.state === "none" ? "" : r.state}"></span>

@@ -89,6 +89,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.overrides: dict[str, str] = {}
         # Quellen in Prioritaetsreihenfolge: {"id", "url" (nicht bei provider), "enabled"}
         self.sources: list[dict[str, Any]] = []
+        self.excluded_categories: set[str] = set()  # Kategorie-IDs, die nicht ins EPG sollen
         self._cancel = threading.Event()
         self._queued = False
         self.progress: dict[str, Any] = {"running": False}
@@ -110,6 +111,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.categories = stored.get("categories", [])
         self.overrides = stored.get("overrides", {})
         self.sources = stored.get("sources") or self._sources_from_options()
+        self.excluded_categories = set(stored.get("excluded_categories", []))
         self.data = stored.get("stats") or {}
 
     def _sources_from_options(self) -> list[dict[str, Any]]:
@@ -128,7 +130,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _save(self) -> None:
         self._store.async_delay_save(
             lambda: {"channels": self.channels, "categories": self.categories, "overrides": self.overrides,
-                     "sources": self.sources, "stats": self.data}, 5
+                     "sources": self.sources, "excluded_categories": sorted(self.excluded_categories),
+                     "stats": self.data}, 5
         )
 
     # ---------- Quellenverwaltung (Panel) ----------
@@ -172,6 +175,11 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             result.append({**by_id[PROVIDER_ID], "enabled": False})
         self.sources = result
         self._sources_changed()
+
+    def set_excluded_categories(self, ids: list[str]) -> None:
+        self.excluded_categories = {str(i) for i in ids}
+        self._save()
+        async_dispatcher_send(self.hass, self.signal)
 
     def _sources_changed(self) -> None:
         self._save()
@@ -231,6 +239,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "interval_hours": float(self._opt(OPT_INTERVAL_HOURS, DEFAULT_INTERVAL_HOURS)),
             "urls": self.urls,
             "source_config": self.source_list(),
+            "excluded_categories": sorted(self.excluded_categories),
         }
 
     # ---------- URLs ----------
@@ -400,7 +409,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             stats = await self.hass.async_add_executor_job(partial(
                 run_build, channels=self.channels, sources=sources, overrides=dict(self.overrides),
                 opts=opts, out_path=self.epg_path, gz_path=self.gz_path, report_path=self.report_path,
-                categories=list(self.categories), progress=self._progress_threadsafe,
+                categories=list(self.categories), excluded_categories=frozenset(self.excluded_categories),
+                progress=self._progress_threadsafe,
             ))
         except BuildCancelled:
             raise UpdateFailed("EPG-Build abgebrochen") from None

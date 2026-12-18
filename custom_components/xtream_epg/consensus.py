@@ -25,6 +25,7 @@ from .xmltv import READ_ERRORS, open_xml, parse_time
 _LOGGER = logging.getLogger(__name__)
 UPCOMING = 3
 TIME_TOLERANCE = 300  # Sekunden
+TZ_OFFSETS = (3600, -3600, 7200, -7200)
 _NON_WORD = re.compile(r"[\W_]+")
 
 
@@ -107,15 +108,15 @@ def titles_match(a: str, b: str) -> bool:
     return SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.85
 
 
-def agreement(a: list[tuple[int, str]], b: list[tuple[int, str]]) -> float:
-    """Punkte: gleiche Startzeit + aehnlicher Titel = 1, nur gleiche Startzeit = 0.5."""
+def agreement(a: list[tuple[int, str]], b: list[tuple[int, str]], titles_only: bool = False) -> float:
+    """Punkte: gleiche Startzeit + aehnlicher Titel = 1, nur gleiche Startzeit = 0.5 (nicht bei titles_only)."""
     score, used = 0.0, set()
     for ts, title in a:
         best, best_j = 0.0, -1
         for j, (ts2, title2) in enumerate(b):
             if j in used or abs(ts - ts2) > TIME_TOLERANCE:
                 continue
-            s = 1.0 if titles_match(title, title2) else 0.5
+            s = 1.0 if titles_match(title, title2) else (0.0 if titles_only else 0.5)
             if s > best:
                 best, best_j = s, j
         if best_j >= 0:
@@ -128,7 +129,13 @@ def agree(a: list[tuple[int, str]], b: list[tuple[int, str]]) -> bool:
     if not a or not b:
         return False
     need = min(2, len(a), len(b))  # bei 3 Sendungen: mind. 2 Titel-Treffer (oder 1 Titel + 2 Zeiten)
-    return agreement(a, b) >= need
+    if agreement(a, b) >= need:
+        return True
+    # Haeufiger Quellenfehler: falsche Zeitzone -> gleiche Titel, um volle Stunden verschoben
+    for off in TZ_OFFSETS:
+        if agreement(a, [(t + off, title) for t, title in b], titles_only=True) >= need:
+            return True
+    return False
 
 
 @dataclass

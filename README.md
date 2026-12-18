@@ -6,7 +6,7 @@
   <b>Ein einziges, sauberes EPG für deine Xtream-Playlist – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <img src="https://img.shields.io/badge/version-0.3.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.4.0-blue" alt="Version">
 </p>
 
 ---
@@ -38,6 +38,7 @@ Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
 | ⏳ **Live-Fortschritt** | Kanalliste → Download (mit MB) → Indexieren → Kandidaten → Programme vergleichen → Mehrheitsentscheid → EPG bauen |
 | 📊 **Kennzahlen** | Kanäle, Kategorien, EPG-Kanäle, mit EPG / ohne Programme / kein Treffer, Mehrfachtreffer, Konflikte, leere Treffer, Abdeckung, Programme |
 | 🗂️ **Quellenverwaltung** | Quellen **hinzufügen**, **entfernen**, **an/aus** schalten und per ▲▼ **umsortieren** (oben = höchste Priorität). Pro Quelle: Status, Kanäle, Zuordnungen, leere Treffer, genutzte Programme |
+| ☑️ **Kategorien wählen** | Pro Kategorie (oder alle sichtbaren auf einmal) festlegen, ob sie ins EPG kommt – z. B. nur `DE`/`AT`/`CH`. Ausgeschlossene Kategorien werden nicht gesucht, das macht Läufe schneller und die Abdeckung aussagekräftiger |
 | 📋 **Alle Kategorien & Kanäle** | Suche + Filter. Pro Kanal: Treffer ja/nein, Quelle, Methode, Sicherheit (Konsens 2/3, Einzelquelle, Konflikt, Manuell) und die **nächste Sendung** zur schnellen Kontrolle |
 | 🔍 **Detailansicht** | Klick auf einen Kanal zeigt **alle Kandidaten aller Quellen** mit ihren nächsten 3 Sendungen und warum sie gewählt oder verworfen wurden (abweichend / leer / doppelt) |
 | ✋ **Manuell zuordnen** | „Verwenden“ neben einem Kandidaten oder eine eigene Kanal-ID eintragen – gilt ab dem nächsten Lauf |
@@ -48,7 +49,9 @@ Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
 
 * ✋ **Manuell** (Panel oder Dienst `xtream_epg.set_override`) – hat immer Vorrang.
 * 🆔 **EPG-ID**: `epg_channel_id` des Providers == Kanal-ID in der Quelle.
-* 🔤 **Name**: normalisiert (ohne `DE:`/`|DE|`-Präfix, HD/FHD/4K/1080p…, Umlaute, Sonderzeichen; „RTL Germany“ = „RTL“). Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
+* 🔤 **Name**: normalisiert – Länder-Präfixe in allen gängigen Schreibweisen (`DE:`, `|DE|`, `[DE]`, `DE ▎`, `┃DE┃`, `4K | DE |`, `VIP DE:` …), HD/FHD/4K/1080p/ᴴᴰ, Umlaute, Sonderzeichen; „RTL Germany“ = „RTL (DE)“ = „RTL“. Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
+* 🚫 Platzhalter-EPG-IDs des Anbieters (`null`, `none`, `0` …) werden ignoriert.
+* 🧾 **Trennzeilen** (`##### SPORT #####`) werden ausgeblendet; **Events/PPV/24-7/Radio** zählen nicht zur Abdeckung, da sie meist kein EPG haben.
 * 〰️ **Ähnlicher Name** (pro Quelle, wenn dort nichts Exaktes gefunden wurde): Ähnlichkeit ≥ Schwellwert (Standard 0.90) **und** gleiche Ziffern – „Sky Sport 1“ wird nie zu „Sky Sport 2“.
 
 ### 2️⃣ Programme vergleichen
@@ -59,7 +62,7 @@ Für jeden Kandidaten werden die Sendungen im Zeitfenster gezählt und die **nä
 
 ### 3️⃣ Mehrheitsentscheid 🗳️
 
-Kandidaten, deren nächste Sendungen übereinstimmen (Startzeit ± 5 min und ähnlicher Titel), zeigen auf denselben Sender.
+Kandidaten, deren nächste Sendungen übereinstimmen (Startzeit ± 5 min und ähnlicher Titel – Quellen mit falscher Zeitzone, also ±1–2 h versetzt, werden erkannt), zeigen auf denselben Sender.
 Die Gruppe mit den **meisten Quellen** gewinnt – sagen 2 Quellen „X“ und 1 Quelle „Y“, wird **X** genommen, auch wenn „Y“ aus der Quelle mit höchster Priorität stammt.
 Bei Gleichstand entscheiden Methode (ID > Name > ähnlich) und Quellen-Priorität; das Panel markiert solche Kanäle als **Konflikt**.
 

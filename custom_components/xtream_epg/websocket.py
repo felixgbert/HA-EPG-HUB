@@ -20,7 +20,7 @@ def _coords(hass: HomeAssistant) -> dict[str, Any]:
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    for cmd in (ws_entries, ws_subscribe, ws_report, ws_refresh, ws_source_add, ws_sources_save, ws_override):
+    for cmd in (ws_entries, ws_subscribe, ws_report, ws_refresh, ws_source_add, ws_sources_save, ws_override, ws_categories):
         websocket_api.async_register_command(hass, cmd)
 
 
@@ -149,4 +149,21 @@ def ws_override(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
         coord.set_override(msg["provider_key"], msg["source_channel_id"])
     else:
         coord.clear_override(msg["provider_key"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "xtream_epg/categories",
+    vol.Required("entry_id"): str,
+    vol.Required("excluded"): vol.All([vol.All(str, vol.Length(max=64))], vol.Length(max=20000)),
+})
+@websocket_api.require_admin
+@callback
+def ws_categories(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Kategorien, die nicht ins EPG sollen (wirksam ab dem naechsten Lauf)."""
+    coord = _coords(hass).get(msg["entry_id"])
+    if coord is None:
+        connection.send_error(msg["id"], "not_found", "Unbekannter Eintrag")
+        return
+    coord.set_excluded_categories(msg["excluded"])
     connection.send_result(msg["id"])
