@@ -17,7 +17,7 @@ from homeassistant.helpers.selector import (
 from .const import (
     CONF_PASSWORD, CONF_SERVER, CONF_TOKEN, CONF_USERNAME, DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_PAST,
     DEFAULT_FUZZY, DEFAULT_FUZZY_THRESHOLD, DEFAULT_INTERVAL_HOURS, DOMAIN, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY, OPT_FUZZY_THRESHOLD,
-    OPT_INTERVAL_HOURS, OPT_SOURCES, OPT_USE_PROVIDER_EPG,
+    OPT_INTERVAL_HOURS, OPT_SOURCES, OPT_USE_PROVIDER_EPG, DEFAULT_SPORTS, OPT_SPORTS,
 )
 from .util import is_valid_source
 from .xtream import XtreamAuthError, XtreamClient, XtreamError, normalize_server
@@ -103,5 +103,6 @@ class XtreamEpgOptionsFlow(OptionsFlow):
             vol.Required(OPT_DAYS_AHEAD, default=o.get(OPT_DAYS_AHEAD, DEFAULT_DAYS_AHEAD)): num(1, 14),
             vol.Required(OPT_FUZZY, default=o.get(OPT_FUZZY, DEFAULT_FUZZY)): BooleanSelector(),
             vol.Required(OPT_FUZZY_THRESHOLD, default=o.get(OPT_FUZZY_THRESHOLD, DEFAULT_FUZZY_THRESHOLD)): num(0.8, 1.0, 0.01),
+            vol.Required(OPT_SPORTS, default=o.get(OPT_SPORTS, DEFAULT_SPORTS)): BooleanSelector(),
         })
         return self.async_show_form(step_id="init", data_schema=schema)

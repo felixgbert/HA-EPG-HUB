@@ -66,6 +66,11 @@ _REGION_ABBR = {
     "schleswigholstein": "sh", "mecklenburgvorpommern": "mv", "sachsenanhalt": "sa", "thueringen": "th",
 }
 _EVENT_WORDS = frozenset({"ppv", "payperview", "event", "events"})
+# Bekannte Umbenennungen: Schluessel -> zusaetzlicher Schluessel (wie er in Quellen heisst)
+_ALIASES = [
+    (re.compile(r"^magentasport(\d+)$"), r"sport\1myteamtv"),  # Magenta Sport N = "Sport N - myTeamTV"
+    (re.compile(r"^telekomsport(\d+)$"), r"sport\1myteamtv"),
+]
 # Hochgestellte/kleine Zusatz-Tags der Anbieter (ᴿᴬᵂ, ᴴᴰ, ⁶⁰ᶠᵖˢ, ⱽᴵᴾ, ᶜᶦᵗʸ) - nie Teil des Sendernamens
 _SUP_RANGES = ((0x02B0, 0x02FF), (0x1D2C, 0x1D6A), (0x1D78, 0x1D78), (0x1D9B, 0x1DBF), (0x2070, 0x209F),
                (0x2C7C, 0x2C7D), (0xA770, 0xA770), (0xA7F8, 0xA7F9), (0x00B2, 0x00B3), (0x00B9, 0x00B9))
@@ -214,11 +219,20 @@ def name_keys(name: str) -> list[str]:
         rest_toks = [t for t in toks if t not in _EVENT_WORDS]
         if any(not t.isdigit() for t in rest_toks):
             keys.append("".join(rest_toks)[:150])
+    for k in list(keys):
+        for rx, repl in _ALIASES:
+            if rx.match(k):
+                keys.append(rx.sub(repl, k))
     out: list[str] = []
     for k in keys:
         if k and k not in out:
             out.append(k)
     return out
+
+
+def plain_text(s: str) -> str:
+    """Ohne hochgestellte Anbieter-Tags, klein geschrieben - fuer Stichwortsuche in Kategorien."""
+    return unicodedata.normalize("NFKC", _strip_tags(s or "")).lower()
 
 
 def family(name: str) -> str:

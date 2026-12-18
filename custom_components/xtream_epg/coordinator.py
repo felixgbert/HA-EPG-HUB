@@ -28,12 +28,13 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_PASSWORD, CONF_SERVER, CONF_TOKEN, CONF_USERNAME, DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_PAST,
     DEFAULT_FUZZY, DEFAULT_FUZZY_THRESHOLD, DEFAULT_INTERVAL_HOURS, DEFAULT_SOURCES,
-    DEFAULT_USE_PROVIDER_EPG, DOMAIN, HTTP_HEADERS, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY,
-    OPT_FUZZY_THRESHOLD, OPT_INTERVAL_HOURS, OPT_SOURCES, OPT_USE_PROVIDER_EPG, SIGNAL_STATUS,
+    DEFAULT_SPORTS, DEFAULT_USE_PROVIDER_EPG, DOMAIN, HTTP_HEADERS, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY,
+    OPT_FUZZY_THRESHOLD, OPT_INTERVAL_HOURS, OPT_SOURCES, OPT_SPORTS, OPT_USE_PROVIDER_EPG, SIGNAL_STATUS,
 )
 from .engine import run_build
 from .matcher import normalize
 from .net import ResponseTooLarge, get_safe
+from .sports import fetch_fixtures
 from .util import describe_error, is_valid_source, redact_url
 from .xtream import XtreamAuthError, XtreamClient, XtreamError
 
@@ -469,13 +470,25 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "fuzzy_threshold": self._opt(OPT_FUZZY_THRESHOLD, DEFAULT_FUZZY_THRESHOLD),
             "days_past": int(self._opt(OPT_DAYS_PAST, DEFAULT_DAYS_PAST)),
             "days_ahead": int(self._opt(OPT_DAYS_AHEAD, DEFAULT_DAYS_AHEAD)),
+            "sports": bool(self._opt(OPT_SPORTS, DEFAULT_SPORTS)),
         }
+        fixtures = None
+        if opts["sports"]:
+            self._set_progress("sports", 0, "Spielpläne laden")
+            now = dt_util.utcnow()
+            try:
+                fixtures = await fetch_fixtures(self._session, now - timedelta(days=opts["days_past"]),
+                                                now + timedelta(days=opts["days_ahead"]), headers=HTTP_HEADERS)
+            except Exception as err:  # noqa: BLE001 - optional, der Build laeuft auch ohne
+                _LOGGER.warning("Spielpläne nicht abrufbar: %s", describe_error(err))
         try:
             stats = await self.hass.async_add_executor_job(partial(
                 run_build, channels=self.channels, sources=sources, overrides=dict(self.overrides),
                 opts=opts, out_path=self.epg_path, gz_path=self.gz_path, report_path=self.report_path,
                 categories=list(self.categories), excluded_categories=frozenset(self.excluded_categories),
                 progress=self._progress_threadsafe, debug_path=self.debug_path, meta=await self._meta(),
+                fixtures=fixtures,
+                configured_urls=[s["url"] for s in self.sources if s.get("url")],
             ))
         except BuildCancelled:
             raise UpdateFailed("EPG-Build abgebrochen") from None

@@ -37,7 +37,8 @@
           "days_past": "Days in the past",
           "days_ahead": "Days ahead",
           "fuzzy": "Enable fuzzy name matching",
-          "fuzzy_threshold": "Fuzzy threshold (0.80–1.00)"
+          "fuzzy_threshold": "Fuzzy threshold (0.80–1.00)",
+          "sports_enrich": "Add match pairings to sports titles (fixtures from ESPN)"
         },
         "description": "Manage EPG sources (order, add, enable/disable) in the “EPG Hub” panel in the sidebar."
       }

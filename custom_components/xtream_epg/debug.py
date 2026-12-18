@@ -106,6 +106,18 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
                     mirrors.append(f"{names[a]} ~ {names[b]} ({common}/{small} IDs gleich)")
     w("Quellen mit (fast) gleichen Kanal-IDs (Spiegel/Teilmenge, zaehlen bei gleichen Daten nur 1 Stimme): "
       + ("; ".join(mirrors) if mirrors else "keine"))
+    w(f"Sport: {summary.get('sports_matches', 0)} Spiele geladen, {summary.get('sports_enriched', 0)} Sendungen "
+      "um Paarungen ergaenzt")
+    for before, after in (ctx.get("sports_samples") or [])[:10]:
+        w(f"   {_clip(before, 50)} -> {_clip(after, 90)}")
+    w("")
+
+    # ---------- Fehlende Quellen ----------
+    w("## Fehlende Quellen (Land/Dienst | ohne EPG / gesamt | Kanaele in Quellen | Vorschlag)")
+    for e in summary.get("missing_sources") or []:
+        urls = ", ".join(u["url"] + (" (schon eingetragen)" if u["configured"] else "") for u in e["urls"])
+        have = "-" if e.get("source_channels") is None else e["source_channels"]
+        w(f"{e['label']} | {e['missing']}/{e['total']} | {have} | {urls or 'keine freie Quelle bekannt'}")
     w("")
 
     # ---------- Kategorien ----------

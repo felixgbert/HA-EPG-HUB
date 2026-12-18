@@ -151,8 +151,12 @@ def build_xmltv(
     days_ahead: int,
     progress=None,
     labels: dict[int, str] | None = None,
+    transform=None,
 ) -> dict:
-    """Zweiter Durchlauf: Programme streamen, Kanal-ID umschreiben, Luecken mit Folge-Quellen fuellen."""
+    """Zweiter Durchlauf: Programme streamen, Kanal-ID umschreiben, Luecken mit Folge-Quellen fuellen.
+
+    `transform(elem, start, stop)`: optionaler Hook, der ein Programm vor dem Schreiben veraendert
+    (z. B. Sport-Paarungen ergaenzen)."""
     lo = now - timedelta(days=days_past)
     hi = now + timedelta(days=days_ahead)
     covered: dict[str, datetime] = {}
@@ -165,7 +169,7 @@ def build_xmltv(
     tmp, gz_tmp = out_path + suffix, gz_path + suffix
     try:
         total = _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, prog, labels,
-                                  covered, per_source, per_channel)
+                                  covered, per_source, per_channel, transform)
         os.replace(tmp, out_path)
         prog("compress", 0, "epg.xml.gz")
         with open(out_path, "rb") as src, gzip.open(gz_tmp, "wb", compresslevel=6) as dst:
@@ -181,7 +185,7 @@ def build_xmltv(
 
 
 def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, prog, labels,
-                      covered, per_source, per_channel) -> int:
+                      covered, per_source, per_channel, transform=None) -> int:
     total = 0
     with open(tmp, "w", encoding="utf-8") as out:
         out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub">\n')
@@ -212,10 +216,18 @@ def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, pro
                             stop = parse_time(elem.get("stop"))
                             if start and start < hi and (stop or start) > lo:
                                 elem.tail = None
+                                transformed = False
                                 for oid in targets:
                                     prev = snapshot.get(oid)
                                     if prev is not None and start < prev:
                                         continue
+                                    if transform is not None and not transformed:
+                                        transformed = True
+                                        try:
+                                            transform(elem, start, stop)
+                                        except Exception:  # noqa: BLE001 - Anreicherung darf nie stoeren
+                                            _LOGGER.exception("Programm-Anreicherung fehlgeschlagen - deaktiviert")
+                                            transform = None
                                     elem.set("channel", oid)
                                     out.write(ET.tostring(elem, encoding="unicode"))
                                     out.write("\n")

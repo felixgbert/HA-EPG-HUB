@@ -37,7 +37,8 @@
           "days_past": "Tage in der Vergangenheit",
           "days_ahead": "Tage in die Zukunft",
           "fuzzy": "Unscharfe Namenssuche aktivieren",
-          "fuzzy_threshold": "Schwellwert unscharfe Suche (0.80–1.00)"
+          "fuzzy_threshold": "Schwellwert unscharfe Suche (0.80–1.00)",
+          "sports_enrich": "Sport-Titel um Paarungen ergänzen (Spielpläne von ESPN)"
         },
         "description": "Die EPG-Quellen (Reihenfolge, hinzufügen, an/aus) verwaltest du im Panel „EPG Hub“ in der Seitenleiste."
       }

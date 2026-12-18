@@ -6,7 +6,7 @@
   <b>Ein einziges, sauberes EPG für deine Xtream-Playlist – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <img src="https://img.shields.io/badge/version-0.6.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.7.0-blue" alt="Version">
 </p>
 
 ---
@@ -42,6 +42,7 @@ Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
 | 📋 **Alle Kategorien & Kanäle** | Suche + Filter. Pro Kanal: Treffer ja/nein, Quelle, Methode, Sicherheit (Konsens 2/3, Einzelquelle, Konflikt, Manuell) und die **nächste Sendung** zur schnellen Kontrolle |
 | 🔍 **Detailansicht** | Klick auf einen Kanal zeigt **alle Kandidaten aller Quellen** mit ihren nächsten 3 Sendungen und warum sie gewählt oder verworfen wurden (abweichend / leer / doppelt) |
 | 💡 **Vorschläge** | Bei Kanälen ohne Treffer: wonach gesucht wurde und die ähnlichsten Kanäle aus allen Quellen – mit einem Klick übernehmen |
+| 🧭 **Fehlende Quellen** | Zeigt, für welche Länder/Dienste (z. B. Mexiko, US-Lokalsender, beIN) die meisten Kanäle ohne EPG sind, und schlägt passende freie XMLTV-Quellen vor – ein Klick fügt sie hinzu |
 | ✋ **Manuell zuordnen** | „Verwenden“ neben einem Kandidaten oder eine eigene Kanal-ID eintragen – gilt ab dem nächsten Lauf |
 
 ## 🧠 So funktioniert die Zuordnung
@@ -53,6 +54,7 @@ Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
 * 🔤 **Name**: normalisiert – Länder-Präfixe in allen gängigen Schreibweisen (`DE:`, `|DE|`, `[DE]`, `DE ▎`, `┃DE┃`, `4K | DE |`, `VIP DE:` …) **und beliebige Anbieter-Kürzel** (`PRIME:`, `JOYN:`, `AT&T:`, `PL VIP:` …), hochgestellte Tags (`ᴿᴬᵂ ⁶⁰ᶠᵖˢ ⱽᴵᴾ`), HD/FHD/4K/1080p, Umlaute, Sonderzeichen; „RTL Germany“ = „RTL (DE)“ = „RTL“. Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
 * 🚫 Platzhalter-EPG-IDs des Anbieters (`null`, `none`, `0`, `TS` …) werden ignoriert – ebenso IDs, die der Anbieter für viele völlig verschiedene Sender vergibt.
 * 🌍 Steht kein Land im Namen, liefert die Kategorie den Hinweis (`DE| PRIME` → `.de` bevorzugt).
+* 🔁 Bekannte Umbenennungen: **Magenta Sport N** heißt in Quellen oft „Sport N - myTeamTV“.
 * 🧾 **Trennzeilen** (`##### SPORT #####`) werden ausgeblendet; **Events/PPV/24-7/Radio** zählen nicht zur Abdeckung, da sie meist kein EPG haben.
 * 〰️ **Ähnlicher Name** (pro Quelle, wenn dort nichts Exaktes gefunden wurde): Ähnlichkeit ≥ Schwellwert (Standard 0.90) **und** gleiche Ziffern – „Sky Sport 1“ wird nie zu „Sky Sport 2“.
 
@@ -68,17 +70,23 @@ Für jeden Kandidaten werden die Sendungen im Zeitfenster gezählt und die **nä
 
 Kandidaten, deren nächste Sendungen übereinstimmen (Startzeit ± 5 min und ähnlicher Titel – Quellen mit falscher Zeitzone, also ±1–2 h versetzt, werden erkannt), zeigen auf denselben Sender.
 Die Gruppe mit den **meisten unabhängigen Quellen** gewinnt (gespiegelte Quellen mit gleicher ID und gleichen Daten zählen nur einmal) – sagen 2 Quellen „X“ und 1 Quelle „Y“, wird **X** genommen, auch wenn „Y“ aus der Quelle mit höchster Priorität stammt.
-Bei Gleichstand entscheiden Methode (ID > Name > ähnlich) und Quellen-Priorität; das Panel markiert solche Kanäle als **Konflikt**.
+Bei Gleichstand gewinnt zuerst die eigene EPG-ID bzw. das passende Land (Sky Sport 6 **DE** in der Sendepause schlägt Sky Sport 6 **NZ**), dann echtes Programm vor „Sendepause“, dann Methode (ID > Name > ähnlich) und Quellen-Priorität; das Panel markiert solche Kanäle als **Konflikt**.
 
 ### 4️⃣ EPG bauen 🧩
 
 Die gewinnenden Quellen werden **zusammengeführt**: Die Quelle mit höchster Priorität liefert zuerst, die anderen füllen nur **Lücken**.
 Alle Namensvarianten landen als `<display-name>` im EPG (für Player, die per Name zuordnen).
 
+### 5️⃣ Sport-Paarungen ⚽
+
+Allgemeine Sporttitel wie „LaLiga Spieltag“ werden mit echten Spielplänen ergänzt: **„FC Barcelona vs. Real Madrid – LaLiga“** (der alte Titel wandert in den Untertitel).
+Spielpläne kommen aus der öffentlichen ESPN-API (u. a. Bundesliga, 2. Bundesliga, DFB-Pokal, LaLiga, Premier League, Serie A, Ligue 1, Champions/Europa/Conference League, NFL, NBA, NHL).
+Umbenannt wird nur, wenn genau ein Spiel dieser Liga kurz nach Sendungsbeginn anpfeift, die Sendung lang genug ist und noch keine Mannschaft im Titel steht. Highlights, Magazine und Wiederholungen bleiben unverändert. Bei Konferenzen werden die Spiele im Untertitel aufgelistet.
+
 ## ⚙️ Einstellungen
 
 * **Panel → Quellen**: Liste, Reihenfolge, an/aus. Unterstützt `.xml` und `.xml.gz` per `http(s)` oder lokal aus `/config/xtream_epg/local/`.
-* **Integration → Konfigurieren**: Aktualisierungsintervall, Tage zurück/voraus, unscharfe Suche und Schwellwert.
+* **Integration → Konfigurieren**: Aktualisierungsintervall, Tage zurück/voraus, unscharfe Suche und Schwellwert, Sport-Paarungen an/aus.
 
 > 💡 Die vorgeschlagenen Quellen (epgshare01) sind Beispiele – bitte Verfügbarkeit prüfen und eigene ergänzen. Mehr Quellen = bessere Mehrheitsentscheidungen.
 
@@ -110,7 +118,8 @@ Dazu gibt es Sensoren für **EPG-Stand**, **Abdeckung** und **Sendungen** sowie 
 * Home Assistant speichert Zugangsdaten unverschlüsselt in `/config/.storage` – Backups verschlüsseln.
 * Die EPG-URL ist per Token, nicht per HA-Login geschützt: im LAN nutzen oder nur über HTTPS freigeben, nicht teilen.
 * Geheimnisse im **Pfad** einer eigenen Quell-URL (z. B. `https://host/<token>/epg.xml`) werden nicht geschwärzt – lieber Query-Parameter verwenden.
-* Programmdaten fremder Quellen werden unverändert durchgereicht. Nutze nur Quellen, denen du vertraust.
+* Für die Sport-Paarungen werden nur Liga und Monat bei ESPN abgefragt – keine Kanal- oder Zugangsdaten. Abschaltbar unter **Konfigurieren**.
+* Programmdaten fremder Quellen werden (bis auf die Sport-Paarungen) unverändert durchgereicht. Nutze nur Quellen, denen du vertraust.
 
 ## 💡 Hinweise
 

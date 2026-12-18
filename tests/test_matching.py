@@ -379,3 +379,100 @@ def test_event_gets_suggestions(tmp_path):
     _, rep = build(tmp_path, [s0], [chan(1, "DE: MAGENTA PPV 01 BUNDESLIGA")])
     e = rep["epg"][rep["channels"][0]["out"]]
     assert rep["channels"][0]["k"] == "event" and (e["m"] or e["s"])
+
+
+# ---------- v0.7: Magenta-Alias, Landesvorrang, Quellen-Empfehlung, Sport-Paarungen ----------
+def test_magenta_sport_matches_myteamtv(tmp_path):
+    from xtream_epg.consensus import is_placeholder
+    assert "sport1myteamtv" in name_keys("DE: MAGENTA SPORT 1 HD")
+    assert is_placeholder("myTeamTV: Momentan kein Programm") and not is_placeholder("Live: 3. Liga")
+    s0 = xmltv({"Sport.1.-.myTeamTV.de": "Sport 1 - myTeamTV"},
+               {"Sport.1.-.myTeamTV.de": ["myTeamTV: Momentan kein Programm", "Live: 3. Liga", "Live: 3. Liga"]})
+    _, rep = build(tmp_path, [s0], [chan(1, "DE: MAGENTA SPORT 1 HD", cat="9")])
+    assert rep["epg"][rep["channels"][0]["out"]]["m"][0][1] == "Sport.1.-.myTeamTV.de"
+
+
+def test_own_country_beats_foreign_real_programme(tmp_path):
+    """Sky Sport 6 DE in der Sendepause darf nicht gegen Sky Sport 6 NZ verlieren."""
+    s0 = xmltv({"skysport6.de": "Sky Sport 6", "SkySport6.nz": "Sky Sport 6"},
+               {"skysport6.de": ["Sendepause", "Sendepause", "Sendepause"],
+                "SkySport6.nz": ["Triathlon", "A-League", "Cricket"]})
+    _, rep = build(tmp_path, [s0], [chan(1, "DE: SKY SPORT 6 HD", epg="skysport6.de")])
+    assert rep["epg"][rep["channels"][0]["out"]]["m"][0][1] == "skysport6.de"
+
+
+def test_missing_source_catalog(tmp_path):
+    from xtream_epg import catalog
+    assert "https://iptv-epg.org/files/epg-mx.xml.gz" in catalog.country_urls("mx")
+    assert catalog.country_urls("ir") == []
+    assert any("epg-sa" in u for u in catalog.country_urls("ar"))  # "AR|" = arabisch, nicht Argentinien
+    s0 = xmltv({"rtl.de": "RTL"}, {"rtl.de": SPORT})
+    chans = [chan(i, f"MX: CANAL {i}") for i in range(20)] + [chan(99, "DE: RTL")]
+    stats, _ = build(tmp_path, [s0], chans)
+    gap = stats["missing_sources"][0]
+    assert gap["key"] == "mx" and gap["missing"] == 20 and gap["urls"]
+
+
+SCOREBOARD = {"events": [
+    {"date": "2026-12-18T14:30Z", "competitions": [{"competitors": [
+        {"homeAway": "home", "team": {"displayName": "Barcelona", "shortDisplayName": "Barcelona"}},
+        {"homeAway": "away", "team": {"displayName": "Real Madrid", "shortDisplayName": "Real Madrid"}}]}]},
+    {"date": "2026-12-18T19:30Z", "competitions": [{"competitors": [
+        {"homeAway": "home", "team": {"displayName": "Bayern Munich", "shortDisplayName": "Bayern"}},
+        {"homeAway": "away", "team": {"displayName": "Werder Bremen", "shortDisplayName": "Bremen"}}]}]},
+]}
+
+
+def _prog(title, start_h, hours=2.0, sub=None):
+    e = ET.Element("programme")
+    ET.SubElement(e, "title").text = title
+    if sub:
+        ET.SubElement(e, "sub-title").text = sub
+    return e, NOW + timedelta(hours=start_h), NOW + timedelta(hours=start_h + hours)
+
+
+def test_sports_enricher():
+    from xtream_epg.sports import Enricher, parse_scoreboard
+    matches = parse_scoreboard(SCOREBOARD)
+    assert matches[1].home == "FC Bayern München"  # deutsche Schreibweise
+    en = Enricher({"soccer/esp.1": matches[:1], "soccer/ger.1": matches[1:]})
+    e, start, stop = _prog("LaLiga - Spieltag 17", 2.25)  # 14:15, Anstoss 14:30
+    assert en(e, start, stop)
+    assert e.findtext("title") == "Barcelona vs. Real Madrid – LaLiga"
+    assert e.findtext("sub-title") == "LaLiga - Spieltag 17"
+    e, start, stop = _prog("Live: Bundesliga", 7.5)  # 19:30
+    assert en(e, start, stop) and e.findtext("title") == "Live: FC Bayern München vs. Werder Bremen – Bundesliga"
+    # unveraendert: Team steht schon drin, Highlights, zu kurz, kein Spiel zur Zeit, 2. Bundesliga
+    for title, h, dur in (("Bundesliga: Bayern - Bremen", 7.5, 2), ("Bundesliga Highlights", 7.5, 2),
+                          ("Bundesliga", 7.5, 0.5), ("LaLiga", 20, 2), ("2. Bundesliga", 7.5, 2)):
+        e, start, stop = _prog(title, h, dur)
+        assert not en(e, start, stop), title
+        assert e.findtext("title") == title
+
+
+def test_sports_conference_lists_matches():
+    from xtream_epg.sports import Enricher, Match
+    ko = NOW + timedelta(hours=3.5)
+    ms = [Match(ko, f"Heim {i}", f"Gast {i}") for i in range(3)]
+    en = Enricher({"soccer/ger.1": ms})
+    e, start, stop = _prog("Bundesliga Konferenz", 3.25, 2.5)
+    assert en(e, start, stop)
+    assert e.findtext("title") == "Bundesliga Konferenz"
+    assert e.findtext("sub-title") == "Heim 0 vs. Gast 0 · Heim 1 vs. Gast 1 · Heim 2 vs. Gast 2"
+
+
+def test_build_applies_sports_fixtures(tmp_path):
+    from xtream_epg.sports import parse_scoreboard
+    s0 = xmltv({"dazn1.de": "DAZN 1"}, {"dazn1.de": ["Vorbericht", "Kochen", "LaLiga Spieltag", "Talk"]})
+    p = tmp_path / "s0.xml"
+    p.write_bytes(s0)
+    # Programme je 1 h: "LaLiga Spieltag" 14:00-15:00 ist zu kurz -> nur mit 2 h Laenge umbenennen
+    s0 = s0.replace(f'start="{ts(2)}" stop="{ts(3)}"'.encode(), f'start="{ts(2)}" stop="{ts(4)}"'.encode())
+    p.write_bytes(s0)
+    stats = run_build(
+        channels=[chan(1, "DE: DAZN 1", epg="dazn1.de")], sources=[{"name": "s0", "path": str(p), "order": 0}],
+        overrides={}, opts={}, out_path=str(tmp_path / "o.xml"), gz_path=str(tmp_path / "o.gz"),
+        report_path=str(tmp_path / "r.json"), now=NOW, fixtures={"soccer/esp.1": parse_scoreboard(SCOREBOARD)[:1]},
+    )
+    assert stats["sports_enriched"] == 1
+    assert "Barcelona vs. Real Madrid – LaLiga" in (tmp_path / "o.xml").read_text(encoding="utf-8")

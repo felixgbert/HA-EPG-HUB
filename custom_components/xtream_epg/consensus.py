@@ -32,6 +32,8 @@ TIME_TOLERANCE = 300  # Sekunden
 TZ_OFFSETS = (3600, -3600, 7200, -7200)
 _NON_WORD = re.compile(r"[\W_]+")
 PLACEHOLDER_RE = re.compile(
+    r"^\W*(?:[^\W\d_][\w+ ]{1,14}:\s*)?"  # optionales Kuerzel: "myTeamTV: Momentan kein Programm"
+    r"(?:(?:momentan|derzeit|zurzeit|aktuell|heute) )?kein(?:e)? (?:programm|sendung|[uü]bertragung)|"
     r"^\W*(?:no ?data|no ?(?:epg|information|info|programme?|program)(?: available)?|sign ?off|off ?air|"
     r"time ?shift(?: ?\d+)?|tba|tbc|tbd|to be (?:announced|confirmed)|n/?a|dummy|epg|closedown|"
     r"keine (?:daten|informationen|sendung|programminformationen?)|programm|programme?|"
@@ -291,7 +293,10 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
         return (
             any(c.method == "override" for c in members),
             vote_count(members, probes),  # unabhaengige Quellen = Stimmen
-            informative(members),  # Gleichstand: echtes Programm vor "Sendepause"
+            # Gleichstand: eigene EPG-ID bzw. passendes Land vor fremdem Land - sonst gewinnt "Sky Sport 6 NZ"
+            # mit echtem Programm gegen die deutsche Sendepause
+            any(c.hint or c.method == "id" for c in members),
+            informative(members),  # dann: echtes Programm vor "Sendepause"
             -RANK[b.method], b.hint, b.score,
             -min(c.source_idx for c in members),  # Gleichstand: hoechste Quellen-Prioritaet
         )

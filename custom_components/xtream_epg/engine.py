@@ -13,10 +13,12 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from . import catalog
 from .consensus import Decision, decide, mark_copies, probe_sources
 from .debug import write_debug
-from .matcher import (OutChannel, ProviderChannel, Suggester, classify, family, find_candidates, name_keys,
-                      split_prefix, shared_junk_ids)
+from .matcher import (OutChannel, ProviderChannel, Suggester, classify, clean_epg_id, country_hint, family,
+                      find_candidates, name_keys, plain_text, split_prefix, shared_junk_ids)
+from .sports import Enricher
 from .xmltv import build_xmltv, index_source
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,8 +41,12 @@ def run_build(
     now: datetime | None = None,
     debug_path: str | None = None,
     meta: dict[str, Any] | None = None,
+    fixtures: dict[str, list] | None = None,
+    configured_urls: list[str] | None = None,
 ) -> dict[str, Any]:
-    """`sources`: Dicts mit mindestens `path` und `name`; alle weiteren Schluessel landen in den Quellen-Statistiken."""
+    """`sources`: Dicts mit mindestens `path` und `name`; alle weiteren Schluessel landen in den Quellen-Statistiken.
+
+    `fixtures`: Spielplaene (sports.fetch_fixtures) - damit werden allgemeine Sporttitel um die Paarung ergaenzt."""
     now = now or datetime.now(timezone.utc)
     prog: Progress = progress or (lambda *a: None)
     lo = now - timedelta(days=int(opts.get("days_past", 1)))
@@ -154,9 +160,10 @@ def run_build(
     for oc in out_channels:
         for c in oc.cands:
             wanted.setdefault(c.source_idx, {}).setdefault(c.src_id.lower(), []).append(oc.id)
+    enricher = Enricher(fixtures) if fixtures else None
     build = build_xmltv(out_path, gz_path, out_channels, files, wanted, now,
                         int(opts.get("days_past", 1)), int(opts.get("days_ahead", 7)),
-                        progress=prog, labels=labels)
+                        progress=prog, labels=labels, transform=enricher)
     lap("build")
 
     # 6. Statistik + Report
@@ -199,6 +206,11 @@ def run_build(
         "programmes": build["programmes"],
         "sources": src_stats,
         "unmatched_count": len(unmatched),
+        "sports_enriched": enricher.count if enricher else 0,
+        "sports_matches": sum(len(v) for v in (fixtures or {}).values()),
+        "missing_sources": _missing_sources(provider, kinds, assign, group_out, with_epg,
+                                            [cat_names.get(str(channels[i].get("cat") or ""), "") for i in included],
+                                            indexes, sources, configured_urls),
         "unmatched_sample": [u["name"] or u["id"] for u in unmatched[:40]],
         "report_file": report_path,
     }
@@ -246,10 +258,63 @@ def run_build(
                 "cat_names": cat_names, "source_names": [s["name"] for s in sources], "excluded": excluded,
                 "opts": opts, "timings": timings, "meta": meta, "override_count": len(overrides or {}),
                 "junk_ids": junk_ids, "copies": copies,
+                "sports_samples": enricher.samples if enricher else [],
             })
         except Exception:  # noqa: BLE001 - Debug darf den Build nie scheitern lassen
             _LOGGER.exception("Debug-Report konnte nicht geschrieben werden")
     return summary
+
+
+MIN_GAP = 15  # erst ab so vielen Kanaelen ohne EPG lohnt eine Empfehlung
+
+
+def _missing_sources(provider, kinds, assign, group_out, with_epg, cat_of, indexes, sources,
+                     configured_urls=None) -> list[dict]:
+    """Welche Laender/Dienste haben die meisten Kanaele ohne EPG - und welche freie Quelle wuerde helfen?"""
+    configured = {str(u).strip().lower() for u in [*(configured_urls or ()), *(s.get("source") for s in sources)]
+                  if u}
+    suffix_count: Counter = Counter()
+    for idx in indexes:
+        suffix_count.update(cid.rsplit(".", 1)[1].lower() for cid in idx.ids if "." in cid)
+    stats: dict[str, Counter] = {}
+    seen: set[tuple[str, int]] = set()
+    for n, ch in enumerate(provider):
+        if kinds[n] != "channel":
+            continue
+        gi = assign[n]
+        if not group_out[gi]:
+            continue
+        ok = group_out[gi] in with_epg
+        cc = country_hint(ch.name, clean_epg_id(ch.epg_id).lower(), ch.hint) or ""
+        keys = [cc] if cc else []
+        text = plain_text(f"{cat_of[n]} {ch.name}")
+        for skey, _label, rx, scc, _urls in catalog.SERVICES:
+            if (scc is None or scc == cc) and rx.search(text):
+                keys.append(f"svc:{skey}")
+                break
+        for k in keys:
+            if (k, gi) in seen:
+                continue
+            seen.add((k, gi))
+            c = stats.setdefault(k, Counter())
+            c["total"] += 1
+            c["missing"] += not ok
+    services = {f"svc:{k}": (label, urls) for k, label, _rx, _cc, urls in catalog.SERVICES}
+    out = []
+    for key, c in stats.items():
+        if c["missing"] < MIN_GAP:
+            continue
+        if key in services:
+            label, urls = services[key]
+            kind, have = "service", None
+        else:
+            label, urls, kind = catalog.country_name(key), catalog.country_urls(key), "country"
+            have = sum(suffix_count.get(sfx, 0) for sfx in catalog.id_suffixes(key))
+        out.append({"key": key, "label": label, "kind": kind, "missing": c["missing"], "total": c["total"],
+                    "source_channels": have,
+                    "urls": [{"url": u, "configured": u.lower() in configured} for u in urls]})
+    out.sort(key=lambda e: -e["missing"])
+    return out[:20]
 
 
 def _channel_rows(channels, included, assign, kinds, group_out) -> list[dict[str, Any]]:

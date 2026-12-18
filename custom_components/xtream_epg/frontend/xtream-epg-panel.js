@@ -8,6 +8,7 @@ const STAGE = {
   match: "Kandidaten suchen",
   probe: "Programme vergleichen",
   decide: "Mehrheitsentscheid",
+  sports: "Spielpläne laden",
   build: "EPG erstellen",
   compress: "Komprimieren",
 };
@@ -132,6 +133,9 @@ td.num, th.num { text-align:right; white-space:nowrap; }
 .icon-btn { background:transparent; color:var(--primary-text-color,#212121); border:1px solid var(--divider-color,#e0e0e0); padding:2px 8px; margin-left:2px; }
 .icon-btn.del { color:var(--bad); }
 .add { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+.gap-table td { vertical-align:top; }
+.gap-urls { display:flex; flex-wrap:wrap; gap:6px; }
+.gap-add { font-size:12px; padding:4px 8px; }
 .add input { flex:1; min-width:240px; font:inherit; padding:8px 10px; border-radius:6px; border:1px solid var(--divider-color,#e0e0e0); background:var(--card-background-color,#fff); color:var(--primary-text-color,#212121); }
 .hint { font-size:12px; color:var(--secondary-text-color,#727272); margin-top:8px; }
 .notice { margin-top:8px; padding:8px 12px; border-radius:6px; background:var(--secondary-background-color,#f0f0f0); font-size:13px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
@@ -460,6 +464,11 @@ class XtreamEpgPanel extends HTMLElement {
       }
     });
     root.getElementById("sources").addEventListener("click", (ev) => {
+      const add = ev.target.closest("[data-add]");
+      if (add) {
+        this._addSource(add.dataset.add);
+        return;
+      }
       const b = ev.target.closest("[data-act]");
       if (b) {
         const id = b.closest("[data-id]")?.dataset.id;
@@ -611,6 +620,7 @@ class XtreamEpgPanel extends HTMLElement {
       ["", fmt(st.header_channels ?? this._headers), "Trennzeilen ignoriert"],
       [st.coverage >= 80 ? "ok" : st.coverage >= 50 ? "warn" : "bad", st.coverage != null ? `${st.coverage} %` : "–", "Abdeckung (ohne Events)"],
       ["", fmt(st.programmes), "Programme (EPGs)"],
+      ...(st.sports_enriched != null ? [["", fmt(st.sports_enriched), "Sport-Paarungen ergänzt"]] : []),
       [srcBad ? "warn" : "", srcs.length ? `${srcOk} / ${srcs.length}` : "–", srcBad ? `Quellen OK (${srcBad} mit Problem)` : "Quellen OK"],
     ];
     el.innerHTML = tiles.map(([cls, v, l]) => `<div class="tile ${cls}"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
@@ -620,7 +630,8 @@ class XtreamEpgPanel extends HTMLElement {
     const el = this.shadowRoot?.getElementById("sources");
     if (!el) return;
     const s = this._status || {};
-    const sig = JSON.stringify([s.source_config, s.stats?.sources, s.stats?.by_method, s.stats?.confidence, this._sourcesDirty]);
+    const sig = JSON.stringify([s.source_config, s.stats?.sources, s.stats?.by_method, s.stats?.confidence,
+      s.stats?.missing_sources, this._sourcesDirty]);
     if (!force && sig === this._srcSig) return; // Fortschritts-Updates nicht neu zeichnen (Eingabefeld bleibt)
     this._srcSig = sig;
     const old = this.shadowRoot.getElementById("src-url");
@@ -676,10 +687,44 @@ class XtreamEpgPanel extends HTMLElement {
       <div class="hint">Unterstützt: XMLTV als <code>.xml</code> oder <code>.xml.gz</code>. Bei mehreren Treffern entscheidet die Mehrheit der Quellen anhand der nächsten Sendungen.</div>
       <div class="small muted" style="margin:14px 0 6px">Gewählte Zuordnung nach Methode / Sicherheit:</div>
       <div class="methods">${methods}</div>
-      <div class="methods" style="margin-top:6px">${confs}</div>`;
+      <div class="methods" style="margin-top:6px">${confs}</div>
+      ${this._gapsHtml(st.missing_sources, cfg)}`;
     const input = this.shadowRoot.getElementById("src-url");
     input.value = typed;
     if (hadFocus) input.focus();
+  }
+
+  _gapsHtml(gaps, cfg) {
+    if (!Array.isArray(gaps) || !gaps.length) return "";
+    const have = new Set(cfg.map((c) => String(c.display || "").toLowerCase()));
+    const short = (u) => {
+      try {
+        const p = new URL(u);
+        return `${p.pathname.split("/").pop()} (${p.hostname})`;
+      } catch (e) {
+        return u;
+      }
+    };
+    const rows = gaps
+      .map((g) => {
+        const urls = (g.urls || [])
+          .map((u) =>
+            u.configured || have.has(u.url.toLowerCase())
+              ? `<span class="pill ok" title="${esc(u.url)}">✓ ${esc(short(u.url))}</span>`
+              : `<button class="flat gap-add" data-add="${esc(u.url)}" title="${esc(u.url)}" aria-label="${esc(short(u.url))} als Quelle hinzufügen">+ ${esc(short(u.url))}</button>`
+          )
+          .join(" ");
+        const src = g.source_channels != null ? ` · ${fmt(g.source_channels)} passende Kanäle in deinen Quellen` : "";
+        return `<tr><td><b>${esc(g.label)}</b><div class="small muted">${fmt(g.missing)} von ${fmt(g.total)} Kanälen ohne EPG${src}</div></td>
+          <td class="num opt">${fmt(g.missing)}</td>
+          <td class="gap-urls">${urls || `<span class="small muted">keine freie Quelle bekannt</span>`}</td></tr>`;
+      })
+      .join("");
+    return `<h2 style="margin-top:20px">Fehlende Quellen <span class="small muted">(hier fehlt am meisten EPG)</span></h2>
+      <div class="table-wrap"><table class="gap-table">
+        <thead><tr><th>Land / Dienst</th><th class="num opt">Ohne EPG</th><th>Vorschlag (Klick = hinzufügen)</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>
+      <div class="hint">Vorschläge stammen aus einer eingebauten Liste freier XMLTV-Quellen (iptv-epg.org, epgshare01). Große Dateien verlängern den Lauf – neue Quellen am besten unten einsortieren.</div>`;
   }
 
   async _sourceAction(act, id) {
@@ -704,13 +749,13 @@ class XtreamEpgPanel extends HTMLElement {
     }
   }
 
-  async _addSource() {
+  async _addSource(preset) {
     const input = this.shadowRoot.getElementById("src-url");
-    const url = input.value.trim();
+    const url = (preset ?? input.value).trim();
     if (!url) return;
     try {
       const list = await this._hass.callWS({ type: "xtream_epg/sources/add", entry_id: this._entryId, url });
-      input.value = "";
+      if (preset == null) input.value = "";
       this._sourcesDirty = true;
       this._status = { ...this._status, source_config: list };
       this._renderSources();
