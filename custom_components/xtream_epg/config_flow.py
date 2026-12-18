@@ -16,8 +16,7 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     CONF_PASSWORD, CONF_SERVER, CONF_TOKEN, CONF_USERNAME, DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_PAST,
-    DEFAULT_FUZZY, DEFAULT_FUZZY_THRESHOLD, DEFAULT_INTERVAL_HOURS, DEFAULT_SOURCES,
-    DEFAULT_USE_PROVIDER_EPG, DOMAIN, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY, OPT_FUZZY_THRESHOLD,
+    DEFAULT_FUZZY, DEFAULT_FUZZY_THRESHOLD, DEFAULT_INTERVAL_HOURS, DOMAIN, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY, OPT_FUZZY_THRESHOLD,
     OPT_INTERVAL_HOURS, OPT_SOURCES, OPT_USE_PROVIDER_EPG,
 )
 from .util import is_valid_source
@@ -88,15 +87,12 @@ class XtreamEpgConfigFlow(ConfigFlow, domain=DOMAIN):
 
 class XtreamEpgOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        errors: dict[str, str] = {}
+        # Quellen werden im Panel "EPG Hub" verwaltet (Reihenfolge, an/aus, hinzufuegen).
+        # Alte Schluessel bleiben erhalten, damit die einmalige Uebernahme nicht verloren geht.
         if user_input is not None:
-            lines = [l.strip() for l in str(user_input.get(OPT_SOURCES, "")).splitlines()
-                     if l.strip() and not l.strip().startswith("#")]
-            if len(lines) > 30 or not all(is_valid_source(l) for l in lines):
-                errors[OPT_SOURCES] = "invalid_source"
-            else:
-                return self.async_create_entry(data=user_input)
-        o = user_input or self.config_entry.options
+            keep = {k: v for k, v in self.config_entry.options.items() if k in (OPT_SOURCES, OPT_USE_PROVIDER_EPG)}
+            return self.async_create_entry(data={**keep, **user_input})
+        o = self.config_entry.options
 
         def num(lo: float, hi: float, step: float = 1) -> NumberSelector:
             return NumberSelector(NumberSelectorConfig(min=lo, max=hi, step=step, mode=NumberSelectorMode.BOX))
@@ -105,10 +101,7 @@ class XtreamEpgOptionsFlow(OptionsFlow):
             vol.Required(OPT_INTERVAL_HOURS, default=o.get(OPT_INTERVAL_HOURS, DEFAULT_INTERVAL_HOURS)): num(1, 72),
             vol.Required(OPT_DAYS_PAST, default=o.get(OPT_DAYS_PAST, DEFAULT_DAYS_PAST)): num(0, 7),
             vol.Required(OPT_DAYS_AHEAD, default=o.get(OPT_DAYS_AHEAD, DEFAULT_DAYS_AHEAD)): num(1, 14),
-            vol.Required(OPT_USE_PROVIDER_EPG, default=o.get(OPT_USE_PROVIDER_EPG, DEFAULT_USE_PROVIDER_EPG)): BooleanSelector(),
             vol.Required(OPT_FUZZY, default=o.get(OPT_FUZZY, DEFAULT_FUZZY)): BooleanSelector(),
             vol.Required(OPT_FUZZY_THRESHOLD, default=o.get(OPT_FUZZY_THRESHOLD, DEFAULT_FUZZY_THRESHOLD)): num(0.8, 1.0, 0.01),
-            vol.Required(OPT_SOURCES, default=o.get(OPT_SOURCES, DEFAULT_SOURCES)): TextSelector(
-                TextSelectorConfig(multiline=True)),
         })
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+        return self.async_show_form(step_id="init", data_schema=schema)

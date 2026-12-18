@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import DOMAIN, SIGNAL_STATUS
+from .coordinator import SourceError
 
 
 def _coords(hass: HomeAssistant) -> dict[str, Any]:
@@ -19,7 +20,7 @@ def _coords(hass: HomeAssistant) -> dict[str, Any]:
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    for cmd in (ws_entries, ws_subscribe, ws_report, ws_refresh):
+    for cmd in (ws_entries, ws_subscribe, ws_report, ws_refresh, ws_source_add, ws_sources_save, ws_override):
         websocket_api.async_register_command(hass, cmd)
 
 
@@ -86,4 +87,66 @@ def ws_refresh(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
         connection.send_error(msg["id"], "not_found", "Unbekannter Eintrag")
         return
     coord.trigger_refresh()
+    connection.send_result(msg["id"])
+
+
+_SHORT = vol.All(str, vol.Length(min=1, max=200))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "xtream_epg/sources/add",
+    vol.Required("entry_id"): str,
+    vol.Required("url"): vol.All(str, vol.Length(min=1, max=2048)),
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_source_add(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    coord = _coords(hass).get(msg["entry_id"])
+    if coord is None:
+        connection.send_error(msg["id"], "not_found", "Unbekannter Eintrag")
+        return
+    try:
+        await coord.async_add_source(msg["url"])
+    except SourceError as err:
+        connection.send_error(msg["id"], "invalid_source", str(err))
+        return
+    connection.send_result(msg["id"], coord.source_list())
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "xtream_epg/sources/save",
+    vol.Required("entry_id"): str,
+    vol.Required("sources"): vol.All(
+        [{vol.Required("id"): _SHORT, vol.Required("enabled"): bool}], vol.Length(max=50)),
+})
+@websocket_api.require_admin
+@callback
+def ws_sources_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Reihenfolge, Aktivierung und Loeschen (nicht enthaltene IDs) in einem Schritt."""
+    coord = _coords(hass).get(msg["entry_id"])
+    if coord is None:
+        connection.send_error(msg["id"], "not_found", "Unbekannter Eintrag")
+        return
+    coord.set_sources(msg["sources"])
+    connection.send_result(msg["id"], coord.source_list())
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "xtream_epg/override",
+    vol.Required("entry_id"): str,
+    vol.Required("provider_key"): _SHORT,
+    vol.Optional("source_channel_id"): vol.Any(None, _SHORT),
+})
+@websocket_api.require_admin
+@callback
+def ws_override(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Manuelle Zuordnung setzen (source_channel_id) oder loeschen (leer/None)."""
+    coord = _coords(hass).get(msg["entry_id"])
+    if coord is None:
+        connection.send_error(msg["id"], "not_found", "Unbekannter Eintrag")
+        return
+    if msg.get("source_channel_id"):
+        coord.set_override(msg["provider_key"], msg["source_channel_id"])
+    else:
+        coord.clear_override(msg["provider_key"])
     connection.send_result(msg["id"])

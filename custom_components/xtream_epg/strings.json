@@ -36,15 +36,11 @@
           "interval_hours": "Refresh interval (hours)",
           "days_past": "Days in the past",
           "days_ahead": "Days ahead",
-          "use_provider_epg": "Use provider EPG (xmltv.php)",
           "fuzzy": "Enable fuzzy name matching",
-          "fuzzy_threshold": "Fuzzy threshold (0.80–1.00)",
-          "sources": "Additional XMLTV sources (one per line, top = highest priority)"
-        }
+          "fuzzy_threshold": "Fuzzy threshold (0.80–1.00)"
+        },
+        "description": "Manage EPG sources (order, add, enable/disable) in the “EPG Hub” panel in the sidebar."
       }
-    },
-    "error": {
-      "invalid_source": "Only http(s) URLs or paths (max 30 lines) allowed"
     }
   },
   "entity": {

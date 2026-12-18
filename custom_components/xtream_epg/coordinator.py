@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import logging
 import os
+import secrets
+import threading
 import time
 from datetime import timedelta
 from functools import partial
@@ -31,16 +34,27 @@ from .const import (
 from .engine import run_build
 from .matcher import normalize
 from .net import ResponseTooLarge, get_safe
-from .util import describe_error, redact_url
+from .util import describe_error, is_valid_source, redact_url
 from .xtream import XtreamAuthError, XtreamClient, XtreamError
 
 _LOGGER = logging.getLogger(__name__)
 MAX_DOWNLOAD_BYTES = 1024**3  # 1 GiB pro Quelle
 # Anteil der Phasen am Gesamtfortschritt (Prozent von/bis)
 STAGES = {
-    "playlist": (0, 5), "download": (5, 45), "index": (45, 55),
-    "match": (55, 60), "build": (60, 97), "compress": (97, 100),
+    "playlist": (0, 4), "download": (4, 35), "index": (35, 42), "match": (42, 47),
+    "probe": (47, 70), "decide": (70, 72), "build": (72, 97), "compress": (97, 100),
 }
+MAX_SOURCES = 30
+MAX_URL_LEN = 2048
+PROVIDER_ID = "provider"
+
+
+class BuildCancelled(Exception):
+    """Build abgebrochen (Integration entladen/neu geladen)."""
+
+
+class SourceError(ValueError):
+    """Ungueltige Quelle (Text wird im Panel angezeigt)."""
 
 
 def _source_name(url: str, provider: bool) -> str:
@@ -73,6 +87,10 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.channels: list[dict[str, Any]] = []
         self.categories: list[list[str]] = []  # [[category_id, name], ...] in Anbieter-Reihenfolge
         self.overrides: dict[str, str] = {}
+        # Quellen in Prioritaetsreihenfolge: {"id", "url" (nicht bei provider), "enabled"}
+        self.sources: list[dict[str, Any]] = []
+        self._cancel = threading.Event()
+        self._queued = False
         self.progress: dict[str, Any] = {"running": False}
         self.signal = SIGNAL_STATUS.format(entry.entry_id)
         self._last_push = 0.0
@@ -91,13 +109,73 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.channels = stored.get("channels", [])
         self.categories = stored.get("categories", [])
         self.overrides = stored.get("overrides", {})
+        self.sources = stored.get("sources") or self._sources_from_options()
         self.data = stored.get("stats") or {}
+
+    def _sources_from_options(self) -> list[dict[str, Any]]:
+        """Einmalige Uebernahme aus den alten Optionen (Textfeld); auskommentierte Zeilen -> deaktiviert."""
+        result = [{"id": PROVIDER_ID, "enabled": bool(self._opt(OPT_USE_PROVIDER_EPG, DEFAULT_USE_PROVIDER_EPG))}]
+        seen: set[str] = set()
+        for line in str(self._opt(OPT_SOURCES, DEFAULT_SOURCES)).splitlines():
+            line = line.strip()
+            enabled = not line.startswith("#")
+            url = line.lstrip("#").strip()
+            if url and url not in seen and is_valid_source(url) and len(result) <= MAX_SOURCES:
+                seen.add(url)
+                result.append({"id": secrets.token_hex(6), "url": url, "enabled": enabled})
+        return result
 
     def _save(self) -> None:
         self._store.async_delay_save(
-            lambda: {"channels": self.channels, "categories": self.categories,
-                     "overrides": self.overrides, "stats": self.data}, 5
+            lambda: {"channels": self.channels, "categories": self.categories, "overrides": self.overrides,
+                     "sources": self.sources, "stats": self.data}, 5
         )
+
+    # ---------- Quellenverwaltung (Panel) ----------
+    def source_list(self) -> list[dict[str, Any]]:
+        """Fuer das Panel: nie die volle URL (kann Tokens enthalten), nur geschwaerzte Anzeige."""
+        out = []
+        for s in self.sources:
+            if s["id"] == PROVIDER_ID:
+                out.append({"id": PROVIDER_ID, "kind": "provider", "name": "Anbieter-EPG",
+                            "display": redact_url(self.client.xmltv_url), "enabled": s["enabled"]})
+            else:
+                url = s["url"]
+                out.append({"id": s["id"], "kind": "local" if url.startswith("/") else "url",
+                            "name": _source_name(url, False), "display": redact_url(url), "enabled": s["enabled"]})
+        return out
+
+    async def async_add_source(self, url: str) -> None:
+        url = url.strip()
+        if len(url) > MAX_URL_LEN or not is_valid_source(url):
+            raise SourceError("Nur http(s)-URLs oder Dateien aus /config/xtream_epg/local/ erlaubt")
+        if len(self.sources) >= MAX_SOURCES:
+            raise SourceError(f"Maximal {MAX_SOURCES} Quellen")
+        if any(s.get("url") == url for s in self.sources):
+            raise SourceError("Quelle ist bereits vorhanden")
+        if url.startswith("/") and await self.hass.async_add_executor_job(self._local_path, url) is None:
+            raise SourceError(f"Datei nicht gefunden - lokale Quellen nur aus {self.local_dir}/")
+        self.sources.append({"id": secrets.token_hex(6), "url": url, "enabled": True})
+        self._sources_changed()
+
+    def set_sources(self, items: list[dict[str, Any]]) -> None:
+        """Neue Reihenfolge/Aktivierung; fehlende IDs werden geloescht (Anbieter-EPG nur deaktivierbar)."""
+        by_id = {s["id"]: s for s in self.sources}
+        result, seen = [], set()
+        for item in items:
+            src = by_id.get(item.get("id"))
+            if src is None or src["id"] in seen:
+                continue
+            seen.add(src["id"])
+            result.append({**src, "enabled": bool(item.get("enabled", src["enabled"]))})
+        if PROVIDER_ID in by_id and PROVIDER_ID not in seen:
+            result.append({**by_id[PROVIDER_ID], "enabled": False})
+        self.sources = result
+        self._sources_changed()
+
+    def _sources_changed(self) -> None:
+        self._save()
+        async_dispatcher_send(self.hass, self.signal)
 
     def set_override(self, provider_key: str, source_channel_id: str) -> None:
         for k in {provider_key.strip().lower(), normalize(provider_key)}:
@@ -111,8 +189,14 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._save()
 
     def trigger_refresh(self) -> None:
-        if not self._lock.locked():
-            self.config_entry.async_create_background_task(self.hass, self.async_refresh(), "xtream_epg_refresh")
+        if self._queued or self._lock.locked():
+            return
+        self._queued = True  # verhindert Doppelstart, bevor der Task das Lock haelt
+        self.config_entry.async_create_background_task(self.hass, self.async_refresh(), "xtream_epg_refresh")
+
+    def cancel(self) -> None:
+        """Laufenden Build beim Entladen abbrechen (der Executor-Thread prueft das Flag regelmaessig)."""
+        self._cancel.set()
 
     # ---------- Status / Fortschritt (Panel) ----------
     @callback
@@ -129,6 +213,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             async_dispatcher_send(self.hass, self.signal)
 
     def _progress_threadsafe(self, stage: str, frac: float, detail: str = "") -> None:
+        if self._cancel.is_set():
+            raise BuildCancelled
         self.hass.loop.call_soon_threadsafe(self._set_progress, stage, frac, detail)
 
     def status(self) -> dict[str, Any]:
@@ -144,6 +230,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "error": error,
             "interval_hours": float(self._opt(OPT_INTERVAL_HOURS, DEFAULT_INTERVAL_HOURS)),
             "urls": self.urls,
+            "source_config": self.source_list(),
         }
 
     # ---------- URLs ----------
@@ -165,21 +252,24 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _opt(self, key: str, default: Any) -> Any:
         return self.config_entry.options.get(key, default)
 
-    def _source_urls(self) -> list[str]:
-        urls: list[str] = []
-        if self._opt(OPT_USE_PROVIDER_EPG, DEFAULT_USE_PROVIDER_EPG):
-            urls.append(self.client.xmltv_url)
-        for line in str(self._opt(OPT_SOURCES, DEFAULT_SOURCES)).splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and line not in urls:
-                urls.append(line)
-        return urls
+    def _source_urls(self) -> list[tuple[str, str]]:
+        """Aktive Quellen als (id, url) in Prioritaetsreihenfolge."""
+        result: list[tuple[str, str]] = []
+        for s in self.sources:
+            if not s["enabled"]:
+                continue
+            url = self.client.xmltv_url if s["id"] == PROVIDER_ID else s["url"]
+            if all(url != u for _, u in result):
+                result.append((s["id"], url))
+        return result
 
     def _local_path(self, path: str) -> str | None:
         """Lokale Quellen nur aus /config/xtream_epg/local/ (kein Lesen beliebiger Dateien, Symlinks aufgeloest)."""
         base = os.path.realpath(self.local_dir)
         real = os.path.realpath(path)
-        if real.startswith(base + os.sep) and os.path.isfile(real) and self.hass.config.is_allowed_path(real):
+        # Kein hass.config.is_allowed_path(): der Ordner steht nicht in allowlist_external_dirs und waere sonst
+        # immer gesperrt. Die Einschraenkung auf local_dir (nach realpath) ist die eigentliche Schutzmassnahme.
+        if real.startswith(base + os.sep) and os.path.isfile(real):
             return real
         return None
 
@@ -195,10 +285,11 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.warning("Lokale Quelle nicht erlaubt/gefunden (nur %s): %s", self.local_dir, url)
                 return None, "failed", f"Datei nicht gefunden oder nicht erlaubt (nur {self.local_dir})"
             return local, "ok", None
-        digest = hashlib.sha256(url.encode()).hexdigest()[:16]
+        key = str(self.config_entry.data.get(CONF_TOKEN, "")).encode()
+        digest = hmac.new(key, url.encode(), hashlib.sha256).hexdigest()[:16]
         dest = os.path.join(self.cache_dir, f"{self.config_entry.entry_id}_{digest}.dat")
         keep.add(dest)
-        tmp = dest + ".part"
+        tmp = f"{dest}.{secrets.token_hex(4)}.part"
         try:
             # credentialed=True (Provider-URL mit Passwort): Redirects nur auf denselben Host
             resp = await get_safe(
@@ -212,6 +303,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 size = 0
                 try:
                     async for chunk in resp.content.iter_chunked(512 * 1024):
+                        if self._cancel.is_set():
+                            raise BuildCancelled
                         size += len(chunk)
                         if size > MAX_DOWNLOAD_BYTES:
                             raise ResponseTooLarge("Quelle ueberschreitet 1 GiB")
@@ -226,6 +319,9 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     await self.hass.async_add_executor_job(fh.close)
             await self.hass.async_add_executor_job(os.replace, tmp, dest)
             return dest, "ok", None
+        except BuildCancelled:
+            await self.hass.async_add_executor_job(_silent_remove, tmp)
+            raise UpdateFailed("EPG-Build abgebrochen") from None
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
             error = describe_error(err)
             _LOGGER.warning("Download fehlgeschlagen (%s): %s", label, error)
@@ -237,6 +333,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         async with self._lock:
+            self._queued = False
             self._started = dt_util.utcnow().isoformat()
             try:
                 return await self._build()
@@ -278,12 +375,12 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         statuses: list[dict[str, Any]] = []
         keep: set[str] = set()
         urls = self._source_urls()
-        for i, url in enumerate(urls):
-            provider = url == self.client.xmltv_url
+        for i, (sid, url) in enumerate(urls):
+            provider = sid == PROVIDER_ID
             name = _source_name(url, provider)
             path, state, error = await self._fetch_source(url, provider, keep, name, i, len(urls))
             info = {
-                "order": i, "name": name, "source": redact_url(url), "status": state, "error": error,
+                "order": i, "id": sid, "name": name, "source": redact_url(url), "status": state, "error": error,
                 "kind": "provider" if provider else ("local" if url.startswith("/") else "url"),
             }
             statuses.append(info)
@@ -305,7 +402,10 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 opts=opts, out_path=self.epg_path, gz_path=self.gz_path, report_path=self.report_path,
                 categories=list(self.categories), progress=self._progress_threadsafe,
             ))
+        except BuildCancelled:
+            raise UpdateFailed("EPG-Build abgebrochen") from None
         except Exception as err:  # noqa: BLE001
+            _LOGGER.error("EPG-Build fehlgeschlagen: %s", describe_error(err))
             raise UpdateFailed(f"EPG-Build fehlgeschlagen: {describe_error(err)}") from None
         built = {s["order"]: s for s in stats["sources"]}
         stats["sources"] = [

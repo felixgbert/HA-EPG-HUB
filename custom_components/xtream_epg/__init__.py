@@ -110,6 +110,9 @@ async def _reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    coord = hass.data.get(DOMAIN, {}).get("coordinators", {}).get(entry.entry_id)
+    if coord is not None:
+        coord.cancel()  # laufenden Build im Executor stoppen, sonst laeuft er nach dem Reload parallel weiter
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
         hass.data[DOMAIN]["coordinators"].pop(entry.entry_id, None)

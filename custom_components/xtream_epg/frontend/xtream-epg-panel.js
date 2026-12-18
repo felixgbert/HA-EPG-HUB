@@ -5,7 +5,9 @@ const STAGE = {
   playlist: "Kanalliste laden",
   download: "Quellen herunterladen",
   index: "Quellen indexieren",
-  match: "Kanäle zuordnen",
+  match: "Kandidaten suchen",
+  probe: "Programme vergleichen",
+  decide: "Mehrheitsentscheid",
   build: "EPG erstellen",
   compress: "Komprimieren",
 };
@@ -16,7 +18,19 @@ const FILTERS = [
   ["noprog", "Treffer ohne Programme"],
   ["none", "Kein Treffer"],
   ["multi", "Mehrfachtreffer"],
+  ["conflict", "Konflikte"],
+  ["empty", "Leere Treffer"],
 ];
+const CONF = {
+  consensus: ["ok", "Konsens"],
+  single: ["", "Einzelquelle"],
+  conflict: ["warn", "Konflikt"],
+  override: ["run", "Manuell"],
+  empty: ["warn", "Leer"],
+  none: ["bad", "Kein Treffer"],
+};
+const REASON = { empty: "Leer", disagree: "Abweichend", duplicate: "Doppelt", override: "Überstimmt (manuell)" };
+const hhmm = (sec) => new Date(sec * 1000).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const MAX_ROWS = 1500;
 
 const esc = (v) =>
@@ -103,6 +117,20 @@ td.num, th.num { text-align:right; white-space:nowrap; }
 .detail table { font-size:13px; } .detail td, .detail th { padding:4px 6px; }
 .empty { padding:24px; text-align:center; color:var(--secondary-text-color,#727272); }
 .methods { display:flex; gap:8px; flex-wrap:wrap; }
+.src-row td { vertical-align:middle; }
+.src-row.off { opacity:.5; }
+.src-actions { white-space:nowrap; text-align:right; }
+.icon-btn { background:transparent; color:var(--primary-text-color,#212121); border:1px solid var(--divider-color,#e0e0e0); padding:2px 8px; margin-left:2px; }
+.icon-btn.del { color:var(--bad); }
+.add { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+.add input { flex:1; min-width:240px; font:inherit; padding:8px 10px; border-radius:6px; border:1px solid var(--divider-color,#e0e0e0); background:var(--card-background-color,#fff); color:var(--primary-text-color,#212121); }
+.hint { font-size:12px; color:var(--secondary-text-color,#727272); margin-top:8px; }
+.notice { margin-top:8px; padding:8px 12px; border-radius:6px; background:var(--secondary-background-color,#f0f0f0); font-size:13px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+.next { color:var(--secondary-text-color,#727272); }
+.next li { margin:0; } .next ul { margin:0; padding-left:16px; }
+tr.rej td { color:var(--secondary-text-color,#727272); }
+.override-row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center; }
+.override-row input { font:inherit; padding:4px 8px; border-radius:6px; border:1px solid var(--divider-color,#e0e0e0); background:var(--card-background-color,#fff); color:var(--primary-text-color,#212121); min-width:200px; }
 @media (max-width:700px) {
   .row { grid-template-columns:14px 1fr 70px; } .row .c-epg, .row .c-src { display:none; }
   .cat-h .bar { display:none; } .content { padding:8px; }
@@ -198,6 +226,7 @@ class XtreamEpgPanel extends HTMLElement {
     const wasRunning = this._status?.progress?.running;
     const prevUpdate = this._status?.stats?.last_update;
     this._status = s;
+    if (wasRunning && !s.progress.running) this._sourcesDirty = false;
     this._renderStatus();
     this._renderTiles();
     this._renderSources();
@@ -227,21 +256,23 @@ class XtreamEpgPanel extends HTMLElement {
 
   _buildRows() {
     const r = this._report;
-    if (!r || !Array.isArray(r.channels)) {
+    if (!r || !Array.isArray(r.channels) || r.format !== 2) {
       this._rows = null;
       return;
     }
     const names = r.source_names || [];
     this._rows = r.channels.map((c, i) => {
-      const e = (r.epg || {})[c.out] || { m: [], p: {} };
+      const e = (r.epg || {})[c.out] || { m: [], r: [], p: {}, c: "none", v: [0, 0] };
       const prog = Object.values(e.p || {}).reduce((a, b) => a + b, 0);
       const matched = e.m.length > 0;
-      const multi = e.m.length > 1 || e.m.some((m) => m[3] > 0);
       const state = !matched ? "none" : prog > 0 ? "ok" : "noprog";
+      const multi = e.m.length + e.r.length > 1;
+      const hasEmpty = e.r.some((x) => x[5] === "empty");
       const srcText = e.m.map((m) => `${names[m[0]] ?? "#" + m[0]} · ${METHOD[m[2]] || m[2]}`).join(", ");
+      const next = (e.m.find((m) => m[4] && m[4].length) || [])[4]?.[0] || null;
       return {
-        i, ...c, e, prog, matched, multi, state, srcText,
-        key: `${c.name} ${c.epg} ${c.out} ${e.m.map((m) => m[1]).join(" ")}`.toLowerCase(),
+        i, ...c, e, prog, matched, multi, hasEmpty, state, srcText, next,
+        key: `${c.name} ${c.epg} ${c.out} ${[...e.m, ...e.r].map((m) => m[1]).join(" ")}`.toLowerCase(),
       };
     });
     const known = new Map((r.categories || []).map(([id, name]) => [String(id), name]));
@@ -256,18 +287,26 @@ class XtreamEpgPanel extends HTMLElement {
   }
 
   _counts() {
-    const c = { all: 0, ok: 0, noprog: 0, none: 0, multi: 0 };
+    const c = { all: 0, ok: 0, noprog: 0, none: 0, multi: 0, conflict: 0, empty: 0 };
     for (const r of this._rows || []) {
       c.all++;
       c[r.state]++;
       if (r.multi) c.multi++;
+      if (r.e.c === "conflict") c.conflict++;
+      if (r.hasEmpty) c.empty++;
     }
     return c;
   }
 
   _match(row) {
-    if (this._filter === "multi" ? !row.multi : this._filter !== "all" && row.state !== this._filter) return false;
-    return !this._search || row.key.includes(this._search);
+    const f = this._filter;
+    const ok =
+      f === "all" ? true
+      : f === "multi" ? row.multi
+      : f === "conflict" ? row.e.c === "conflict"
+      : f === "empty" ? row.hasEmpty
+      : row.state === f;
+    return ok && (!this._search || row.key.includes(this._search));
   }
 
   // ---------- Rendering ----------
@@ -293,6 +332,7 @@ class XtreamEpgPanel extends HTMLElement {
             <button class="flat" id="collapse">Alle zuklappen</button>
           </div>
           <div class="controls" id="filters"></div>
+          <div id="list-notice"></div>
           <div id="list"></div>
         </div>
       </div>`;
@@ -327,7 +367,39 @@ class XtreamEpgPanel extends HTMLElement {
       this._renderFilters();
       this._renderList();
     });
+    root.getElementById("list-notice").addEventListener("click", (ev) => {
+      if (ev.target.id === "list-apply") {
+        root.getElementById("list-notice").innerHTML = "";
+        this._refresh();
+      }
+    });
+    root.getElementById("sources").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-act]");
+      if (b) {
+        const id = b.closest("[data-id]")?.dataset.id;
+        if (id) this._sourceAction(b.dataset.act, id);
+      } else if (ev.target.id === "src-add") this._addSource();
+      else if (ev.target.id === "src-apply") {
+        this._sourcesDirty = false;
+        this._refresh();
+        this._renderSources();
+      }
+    });
+    root.getElementById("sources").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && ev.target.id === "src-url") this._addSource();
+    });
     root.getElementById("list").addEventListener("click", (ev) => {
+      const act = ev.target.closest(".detail [data-act]");
+      if (act) {
+        const row = this._rows[Number(act.closest(".row").dataset.i)];
+        const key = row.epg || row.name;
+        if (act.dataset.act === "use") this._override(key, act.dataset.id);
+        else if (act.dataset.act === "set") {
+          const v = act.parentElement.querySelector("[data-role=ovid]").value.trim();
+          if (v) this._override(key, v);
+        } else if (act.dataset.act === "clear") this._override(key, null);
+        return;
+      }
       if (ev.target.closest(".detail")) return;
       const h = ev.target.closest(".cat-h");
       if (h) {
@@ -421,7 +493,7 @@ class XtreamEpgPanel extends HTMLElement {
     if (!el) return;
     const st = this._status?.stats || {};
     const c = this._rows ? this._counts() : null;
-    const srcs = st.sources || [];
+    const srcs = (st.sources || []).filter((x) => x.status);
     const srcOk = srcs.filter((s) => s.status === "ok").length;
     const srcBad = srcs.length - srcOk;
     const tiles = [
@@ -432,6 +504,8 @@ class XtreamEpgPanel extends HTMLElement {
       ["warn", c ? fmt(c.noprog) : "–", "Treffer ohne Programme"],
       ["bad", c ? fmt(c.none) : fmt(st.unmatched_count), "Kein Treffer"],
       ["", c ? fmt(c.multi) : "–", "Mehrfachtreffer"],
+      [c && c.conflict ? "warn" : "", c ? fmt(c.conflict) : "–", "Konflikte (Gleichstand)"],
+      ["", c ? fmt(c.empty) : "–", "Leere Treffer verworfen"],
       ["", st.coverage != null ? `${st.coverage} %` : "–", "Abdeckung"],
       ["", fmt(st.programmes), "Programme (EPGs)"],
       [srcBad ? "warn" : "", srcs.length ? `${srcOk} / ${srcs.length}` : "–", srcBad ? `Quellen OK (${srcBad} mit Problem)` : "Quellen OK"],
@@ -439,42 +513,112 @@ class XtreamEpgPanel extends HTMLElement {
     el.innerHTML = tiles.map(([cls, v, l]) => `<div class="tile ${cls}"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
   }
 
-  _renderSources() {
+  _renderSources(force = false) {
     const el = this.shadowRoot?.getElementById("sources");
     if (!el) return;
-    const st = this._status?.stats || {};
-    const srcs = st.sources || [];
+    const s = this._status || {};
+    const sig = JSON.stringify([s.source_config, s.stats?.sources, s.stats?.by_method, s.stats?.confidence, this._sourcesDirty]);
+    if (!force && sig === this._srcSig) return; // Fortschritts-Updates nicht neu zeichnen (Eingabefeld bleibt)
+    this._srcSig = sig;
+    const old = this.shadowRoot.getElementById("src-url");
+    const typed = old ? old.value : "";
+    const hadFocus = old && this.shadowRoot.activeElement === old;
+    const st = s.stats || {};
+    const cfg = s.source_config || [];
+    const runStats = new Map((st.sources || []).map((x) => [x.id ?? x.source, x]));
     const bm = st.by_method || {};
-    if (!srcs.length) {
-      el.innerHTML = `<h2>Quellen</h2><div class="muted">Noch keine Daten – nach dem ersten Lauf erscheinen hier alle Quellen.</div>`;
-      return;
-    }
-    const rows = srcs
-      .map((s, i) => {
-        const cls = s.status === "ok" ? "ok" : s.status === "cached" ? "warn" : "bad";
-        return `<tr>
+    const cf = st.confidence || {};
+    const rows = cfg
+      .map((c, i) => {
+        const r = c.enabled ? runStats.get(c.id) ?? runStats.get(c.display) : null;
+        const cls = !r ? "" : r.status === "ok" ? "ok" : r.status === "cached" ? "warn" : "bad";
+        const label = !c.enabled ? "Aus" : r ? SRC_STATUS[r.status] || r.status : "Noch nicht geladen";
+        return `<tr class="src-row ${c.enabled ? "" : "off"}" data-id="${esc(c.id)}">
           <td class="num muted">${i + 1}</td>
-          <td><b>${esc(s.name || s.source)}</b><div class="small muted">${esc(s.source || "")}</div>
-            ${s.error ? `<div class="small ${s.status === "failed" ? "err" : "c-warn"}">${esc(s.error)}</div>` : ""}</td>
-          <td><span class="pill ${cls}">${esc(SRC_STATUS[s.status] || s.status || "OK")}</span></td>
-          <td class="num">${fmt(s.channels)}</td>
-          <td class="num">${fmt(s.matched)}</td>
-          <td class="num">${fmt(s.programmes_used)}</td>
+          <td><input type="checkbox" data-act="toggle" ${c.enabled ? "checked" : ""} title="Quelle verwenden" /></td>
+          <td><b>${esc(c.name)}</b><div class="small muted">${esc(c.display)}</div>
+            ${r && r.error ? `<div class="small ${r.status === "failed" ? "err" : "c-warn"}">${esc(r.error)}</div>` : ""}</td>
+          <td><span class="pill ${cls}">${esc(label)}</span></td>
+          <td class="num">${r ? fmt(r.channels) : "–"}</td>
+          <td class="num">${r ? fmt(r.matched) : "–"}</td>
+          <td class="num" title="Kanal gefunden, aber kein Programm im Zeitraum">${r ? fmt(r.empty_hits ?? 0) : "–"}</td>
+          <td class="num">${r ? fmt(r.programmes_used) : "–"}</td>
+          <td class="src-actions">
+            <button class="icon-btn" data-act="up" ${i === 0 ? "disabled" : ""} title="Nach oben (höhere Priorität)">▲</button>
+            <button class="icon-btn" data-act="down" ${i === cfg.length - 1 ? "disabled" : ""} title="Nach unten">▼</button>
+            ${c.kind === "provider" ? "" : `<button class="icon-btn del" data-act="del" title="Entfernen">✕</button>`}
+          </td>
         </tr>`;
       })
       .join("");
     const methods = Object.entries(METHOD)
       .map(([k, l]) => `<span class="chip">${l}<span class="n">${fmt(bm[k] || 0)}</span></span>`)
       .join("");
+    const confs = Object.entries(CONF)
+      .map(([k, [, l]]) => `<span class="chip">${l}<span class="n">${fmt(cf[k] || 0)}</span></span>`)
+      .join("");
     el.innerHTML = `
-      <h2>Quellen <span class="small muted">(Reihenfolge = Priorität)</span></h2>
+      <h2>Quellen <span class="small muted">(oben = höchste Priorität, untere füllen Lücken)</span></h2>
       <table>
-        <thead><tr><th class="num">#</th><th>Quelle</th><th>Status</th><th class="num">Kanäle in Quelle</th>
-          <th class="num">Zugeordnet</th><th class="num">Programme genutzt</th></tr></thead>
-        <tbody>${rows}</tbody>
+        <thead><tr><th class="num">#</th><th></th><th>Quelle</th><th>Status</th><th class="num">Kanäle</th>
+          <th class="num">Zugeordnet</th><th class="num">Leer</th><th class="num">Programme</th><th></th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="9" class="muted">Keine Quellen</td></tr>`}</tbody>
       </table>
-      <div class="small muted" style="margin:14px 0 6px">Zuordnung nach Methode (EPG-Kanäle):</div>
-      <div class="methods">${methods}</div>`;
+      <div class="add">
+        <input id="src-url" placeholder="https://…/epg.xml.gz  oder  /config/xtream_epg/local/datei.xml" />
+        <button id="src-add">Quelle hinzufügen</button>
+      </div>
+      <div id="src-msg"></div>
+      ${this._sourcesDirty ? `<div class="notice">Quellen geändert – wirksam ab dem nächsten Lauf. <button id="src-apply">Jetzt neu bauen</button></div>` : ""}
+      <div class="hint">Unterstützt: XMLTV als <code>.xml</code> oder <code>.xml.gz</code>. Bei mehreren Treffern entscheidet die Mehrheit der Quellen anhand der nächsten Sendungen.</div>
+      <div class="small muted" style="margin:14px 0 6px">Gewählte Zuordnung nach Methode / Sicherheit:</div>
+      <div class="methods">${methods}</div>
+      <div class="methods" style="margin-top:6px">${confs}</div>`;
+    const input = this.shadowRoot.getElementById("src-url");
+    input.value = typed;
+    if (hadFocus) input.focus();
+  }
+
+  async _sourceAction(act, id) {
+    const cfg = (this._status?.source_config || []).map((c) => ({ id: c.id, enabled: c.enabled }));
+    const i = cfg.findIndex((c) => c.id === id);
+    if (i < 0) return;
+    if (act === "up" && i > 0) [cfg[i - 1], cfg[i]] = [cfg[i], cfg[i - 1]];
+    else if (act === "down" && i < cfg.length - 1) [cfg[i + 1], cfg[i]] = [cfg[i], cfg[i + 1]];
+    else if (act === "toggle") cfg[i].enabled = !cfg[i].enabled;
+    else if (act === "del") {
+      const c = this._status.source_config[i];
+      if (!confirm(`Quelle „${c.name}“ entfernen?`)) return;
+      cfg.splice(i, 1);
+    } else return;
+    try {
+      const list = await this._hass.callWS({ type: "xtream_epg/sources/save", entry_id: this._entryId, sources: cfg });
+      this._sourcesDirty = true;
+      this._status = { ...this._status, source_config: list };
+      this._renderSources();
+    } catch (e) {
+      this._srcMsg(e.message || e, true);
+    }
+  }
+
+  async _addSource() {
+    const input = this.shadowRoot.getElementById("src-url");
+    const url = input.value.trim();
+    if (!url) return;
+    try {
+      const list = await this._hass.callWS({ type: "xtream_epg/sources/add", entry_id: this._entryId, url });
+      input.value = "";
+      this._sourcesDirty = true;
+      this._status = { ...this._status, source_config: list };
+      this._renderSources();
+    } catch (e) {
+      this._srcMsg(e.message || e, true);
+    }
+  }
+
+  _srcMsg(msg, isErr) {
+    const el = this.shadowRoot.getElementById("src-msg");
+    if (el) el.innerHTML = `<div class="small ${isErr ? "err" : "muted"}" style="margin-top:6px">${esc(msg)}</div>`;
   }
 
   _renderFilters() {
@@ -535,18 +679,21 @@ class XtreamEpgPanel extends HTMLElement {
   }
 
   _rowHtml(r) {
-    const nSrc = r.e.m.length;
-    const alts = r.e.m.reduce((a, m) => a + (m[3] || 0), 0);
+    const n = r.e.m.length + r.e.r.length;
+    const [ccls, clabel] = CONF[r.e.c] || ["", esc(r.e.c)];
+    const votes = r.e.c === "consensus" || r.e.c === "conflict" ? ` ${r.e.v[0]}/${r.e.v[1]}` : "";
     const tags = [
-      nSrc > 1 ? `<span class="tag multi">${nSrc} Quellen</span>` : "",
-      alts ? `<span class="tag multi" title="Weitere passende IDs in derselben Quelle">+${alts} Alternativen</span>` : "",
+      r.matched ? `<span class="tag ${ccls === "ok" ? "multi" : ""}" title="Sicherheit der Zuordnung">${clabel}${votes}</span>` : "",
+      n > 1 ? `<span class="tag" title="Kandidaten in allen Quellen">${n} Kandidaten</span>` : "",
+      r.hasEmpty ? `<span class="tag" title="Mindestens eine Quelle kennt den Kanal, hat aber kein Programm">leer</span>` : "",
     ].join("");
     const state = r.state === "ok" ? "" : r.state === "noprog" ? `<span class="c-warn">keine Programme</span>` : `<span class="c-bad">kein Treffer</span>`;
+    const next = r.next ? `<span class="next" title="Nächste Sendung">▶ ${hhmm(r.next[0])} ${esc(r.next[1])}</span>` : "";
     let html = `<div class="row" data-i="${r.i}">
       <span class="dot ${r.state === "none" ? "" : r.state}"></span>
       <span title="${esc(r.name)}">${esc(r.name)}${tags}</span>
       <span class="c-epg muted small" title="EPG-ID vom Anbieter">${esc(r.epg || "–")}</span>
-      <span class="c-src small" title="${esc(r.srcText)}">${r.matched ? esc(r.srcText) : state}</span>
+      <span class="c-src small" title="${esc(r.srcText)}">${r.matched ? `${esc(r.srcText)}<br>${next}` : state}</span>
       <span class="num small" style="text-align:right">${r.matched ? (r.prog ? `${fmt(r.prog)} Progr.` : state) : ""}</span>`;
     if (this._detail.has(r.i)) html += `<div class="detail">${this._detailHtml(r)}</div>`;
     return html + `</div>`;
@@ -554,21 +701,47 @@ class XtreamEpgPanel extends HTMLElement {
 
   _detailHtml(r) {
     const names = this._report.source_names || [];
-    const info = `<div class="small muted">Stream-ID ${esc(r.sid)} · EPG-ID Anbieter: <code>${esc(r.epg || "–")}</code> · Ausgabe-ID im EPG: <code>${esc(r.out)}</code></div>`;
-    if (!r.e.m.length) {
-      return `${info}<div style="margin-top:6px">In keiner Quelle gefunden. Manuell zuordnen: Dienst <code>xtream_epg.set_override</code>
-        mit <code>provider_key</code> = <code>${esc(r.epg || r.name)}</code> und <code>source_channel_id</code> = ID aus einer Quelle.</div>`;
+    const key = r.epg || r.name;
+    const info = `<div class="small muted">Stream-ID ${esc(r.sid)} · EPG-ID Anbieter: <code>${esc(r.epg || "–")}</code> · Ausgabe-ID im EPG: <code>${esc(r.out)}</code>
+      ${r.e.ov ? ` · <b>Manuelle Zuordnung:</b> <code>${esc(r.e.ov)}</code>` : ""}</div>`;
+    const cand = (m, role, rejected) => {
+      const nxt = (m[4] || []).map(([t, title]) => `<li>${hhmm(t)} – ${esc(title || "(ohne Titel)")}</li>`).join("");
+      const prog = (r.e.p || {})[m[0]] || 0;
+      return `<tr class="${rejected ? "rej" : ""}"><td>${role}</td><td>${esc(names[m[0]] ?? "#" + m[0])}</td>
+        <td><code>${esc(m[1])}</code></td><td>${esc(METHOD[m[2]] || m[2])}</td>
+        <td class="num" title="im Zeitfenster gefunden / ins EPG übernommen">${fmt(m[3])}${rejected ? "" : ` / ${fmt(prog)}`}</td>
+        <td class="next">${nxt ? `<ul>${nxt}</ul>` : "–"}</td>
+        <td><button class="flat" data-act="use" data-id="${esc(m[1])}" title="Diesen Kandidaten fest zuordnen">Verwenden</button></td></tr>`;
+    };
+    const rows = [
+      ...r.e.m.map((m, k) => cand(m, k === 0 ? "✓ Primär" : "✓ Lückenfüller", false)),
+      ...r.e.r.map((m) => cand(m, `✗ ${REASON[m[5]] || esc(m[5])}`, true)),
+    ].join("");
+    const table = rows
+      ? `<table style="margin-top:6px"><thead><tr><th>Ergebnis</th><th>Quelle</th><th>Kanal-ID</th><th>Methode</th>
+          <th class="num">Programme</th><th>Nächste Sendungen</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<div style="margin-top:6px">In keiner Quelle gefunden.</div>`;
+    return `${info}${table}
+      <div class="override-row" data-key="${esc(key)}">
+        <span class="small muted">Manuell zuordnen:</span>
+        <input data-role="ovid" placeholder="Kanal-ID aus einer Quelle" />
+        <button class="flat" data-act="set">Speichern</button>
+        ${r.e.ov ? `<button class="flat" data-act="clear">Manuelle Zuordnung entfernen</button>` : ""}
+      </div>`;
+  }
+
+  async _override(key, id) {
+    try {
+      await this._hass.callWS({ type: "xtream_epg/override", entry_id: this._entryId, provider_key: key, source_channel_id: id || null });
+      this._listNotice(id ? `„${key}“ → ${id} gespeichert. Wirksam nach dem nächsten Lauf.` : `Manuelle Zuordnung für „${key}“ entfernt.`);
+    } catch (e) {
+      alert(`Speichern fehlgeschlagen: ${e.message || e}`);
     }
-    const rows = r.e.m
-      .map((m, k) => {
-        const prog = (r.e.p || {})[m[0]] || 0;
-        const alt = m[4] && m[4].length ? `${m[4].map((a) => `<code>${esc(a)}</code>`).join(", ")}${m[3] > m[4].length ? ` (+${m[3] - m[4].length})` : ""}` : "–";
-        return `<tr><td>${k === 0 ? "Primär" : "Lückenfüller"}</td><td>${esc(names[m[0]] ?? "#" + m[0])}</td>
-          <td><code>${esc(m[1])}</code></td><td>${esc(METHOD[m[2]] || m[2])}</td><td class="num">${fmt(prog)}</td><td>${alt}</td></tr>`;
-      })
-      .join("");
-    return `${info}<table style="margin-top:6px"><thead><tr><th>Rolle</th><th>Quelle</th><th>Kanal-ID in Quelle</th><th>Methode</th>
-      <th class="num">Programme</th><th>Alternativen (gleiche Quelle)</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  _listNotice(msg) {
+    const el = this.shadowRoot.getElementById("list-notice");
+    el.innerHTML = `<div class="notice">${esc(msg)} <button id="list-apply">Jetzt neu bauen</button></div>`;
   }
 
   // ---------- Aktionen ----------

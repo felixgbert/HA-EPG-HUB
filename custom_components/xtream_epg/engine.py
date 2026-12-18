@@ -1,14 +1,18 @@
-"""Orchestrierung: indexieren -> zuordnen -> XMLTV bauen -> Report (blockierend, im Executor ausfuehren)."""
+"""Orchestrierung (blockierend, im Executor ausfuehren):
+indexieren -> Kandidaten suchen -> Programme proben -> Mehrheitsentscheid -> XMLTV bauen -> Report.
+"""
 from __future__ import annotations
 
 import json
 import os
+import uuid
 from collections import Counter
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .matcher import ProviderChannel, match_channels
+from .consensus import Decision, decide, probe_sources
+from .matcher import OutChannel, ProviderChannel, find_candidates
 from .xmltv import build_xmltv, index_source
 
 Progress = Callable[[str, float, str], None]
@@ -30,6 +34,12 @@ def run_build(
     """`sources`: Dicts mit mindestens `path` und `name`; alle weiteren Schluessel landen in den Quellen-Statistiken."""
     now = now or datetime.now(timezone.utc)
     prog: Progress = progress or (lambda *a: None)
+    lo = now - timedelta(days=int(opts.get("days_past", 1)))
+    hi = now + timedelta(days=int(opts.get("days_ahead", 7)))
+    files = {i: s["path"] for i, s in enumerate(sources)}
+    labels = {i: s["name"] for i, s in enumerate(sources)}
+
+    # 1. Kanallisten der Quellen
     indexes, src_stats = [], []
     for i, src in enumerate(sources):
         prog("index", i / len(sources), src["name"])
@@ -37,68 +47,118 @@ def run_build(
         indexes.append(idx)
         src_stats.append({**{k: v for k, v in src.items() if k != "path"}, "channels": len(idx.ids)})
 
+    # 2. Kandidaten in jeder Quelle
     prog("match", 0, f"{len(channels)} Kanäle")
     provider = [
         ProviderChannel(c.get("id"), c.get("name") or "", c.get("epg") or "", c.get("icon") or "")
         for c in channels
     ]
-    out_channels, mstats = match_channels(
+    groups, assign = find_candidates(
         provider, indexes, overrides, bool(opts.get("fuzzy", True)), float(opts.get("fuzzy_threshold", 0.9))
     )
 
+    # 3. Programme aller Kandidaten proben (Anzahl + naechste 3 Sendungen)
+    probe_ids: dict[int, set[str]] = {}
+    for g in groups:
+        for si, lid in g.cands:
+            probe_ids.setdefault(si, set()).add(lid)
+    probes = probe_sources(files, probe_ids, now, lo, hi, prog, labels)
+
+    # 4. Entscheidung je Gruppe; Gruppen mit gleicher Ziel-ID werden zusammengefuehrt
+    prog("decide", 0, f"{len(groups)} EPG-Kanäle")
+    decisions: list[Decision] = [decide(g, probes) for g in groups]
+    out_by_id: dict[str, OutChannel] = {}
+    group_out: list[str] = []
+    for g, d in zip(groups, decisions):
+        out_id = g.epg_id or (d.chosen[0].src_id if d.chosen else f"xtream.{g.stream_ids[0]}")
+        oc = out_by_id.get(out_id.lower())
+        if oc is None:
+            oc = out_by_id[out_id.lower()] = OutChannel(id=out_id)
+        for n in g.names:
+            if n not in oc.names:
+                oc.names.append(n)
+        known = {c.key for c in oc.cands}
+        oc.cands = sorted(oc.cands + [c for c in d.chosen if c.key not in known], key=lambda c: c.source_idx)
+        if not oc.icon:
+            oc.icon = g.icon
+        group_out.append(oc.id)
+    out_channels = list(out_by_id.values())
+    for oc in out_channels:
+        if oc.cands:
+            first = oc.cands[0]
+            disp = indexes[first.source_idx].display.get(first.src_id)
+            if disp and disp not in oc.names:
+                oc.names.append(disp)
+            if not oc.icon:
+                oc.icon = next((ic for c in oc.cands if (ic := indexes[c.source_idx].icons.get(c.src_id))), "")
+
+    # 5. XMLTV bauen (nur gewaehlte Kandidaten; Folgequellen fuellen Luecken)
     wanted: dict[int, dict[str, list[str]]] = {}
     for oc in out_channels:
         for c in oc.cands:
             wanted.setdefault(c.source_idx, {}).setdefault(c.src_id.lower(), []).append(oc.id)
+    build = build_xmltv(out_path, gz_path, out_channels, files, wanted, now,
+                        int(opts.get("days_past", 1)), int(opts.get("days_ahead", 7)),
+                        progress=prog, labels=labels)
 
-    build = build_xmltv(
-        out_path, gz_path, out_channels,
-        {i: s["path"] for i, s in enumerate(sources)}, wanted, now,
-        int(opts.get("days_past", 1)), int(opts.get("days_ahead", 7)),
-        progress=prog, labels={i: s["name"] for i, s in enumerate(sources)},
-    )
+    # 6. Statistik + Report
     matched_per_source = Counter(c.source_idx for oc in out_channels for c in oc.cands)
     for i, st in enumerate(src_stats):
         st["programmes_used"] = build["per_source"].get(i, 0)
         st["matched"] = matched_per_source.get(i, 0)
+        st["empty_hits"] = sum(1 for d in decisions for c, why in d.rejected if c.source_idx == i and why == "empty")
 
     with_epg = build["with_epg"]
+    unmatched = [{"id": oc.id, "name": oc.names[0] if oc.names else ""} for oc in out_channels if not oc.cands]
     no_prog = [{"id": oc.id, "name": oc.names[0] if oc.names else ""}
                for oc in out_channels if oc.cands and oc.id not in with_epg]
     total = len(out_channels)
     summary = {
         "provider_channels": len(provider),
         "unique_channels": total,
-        "matched": total - len(mstats["unmatched"]),
+        "matched": total - len(unmatched),
         "with_epg": len(with_epg),
         "coverage": round(100 * len(with_epg) / total, 1) if total else 0.0,
-        "by_method": mstats["by_method"],
+        "by_method": dict(Counter(oc.cands[0].method for oc in out_channels if oc.cands)),
+        "confidence": dict(Counter(d.confidence for d in decisions)),
         "programmes": build["programmes"],
         "sources": src_stats,
-        "unmatched_count": len(mstats["unmatched"]),
-        "unmatched_sample": [u["name"] or u["id"] for u in mstats["unmatched"][:40]],
+        "unmatched_count": len(unmatched),
+        "unmatched_sample": [u["name"] or u["id"] for u in unmatched[:40]],
         "report_file": report_path,
     }
 
-    # Detail-Report fuer das Panel: jede Provider-Zeile + Treffer je Ausgabe-Kanal
+    def cand_row(c, reason: str | None = None) -> list:
+        p = probes.get(c.key)
+        nxt = [[ts, title[:60]] for ts, title in p.upcoming()] if p else []
+        return [c.source_idx, c.src_id, c.method, p.count if p else 0, nxt, reason or ""]
+
+    epg_detail: dict[str, dict[str, Any]] = {}
+    for g, d, out_id in zip(groups, decisions, group_out):
+        e = epg_detail.setdefault(out_id, {"m": [], "r": [], "c": d.confidence, "v": list(d.votes),
+                                           "ov": g.override or "", "p": build["per_channel"].get(out_id, {})})
+        seen = {(r[0], r[1].lower()) for r in e["m"] + e["r"]}
+        e["m"] += [cand_row(c) for c in d.chosen if c.key not in seen]
+        e["r"] += [cand_row(c, why) for c, why in d.rejected if c.key not in seen]
+
     detail = {
         "source_names": [s["name"] for s in sources],
         "categories": categories or [],
         "channels": [
             {"sid": c.get("id"), "name": c.get("name") or "", "cat": str(c.get("cat") or ""),
-             "epg": c.get("epg") or "", "out": out_id}
-            for c, out_id in zip(channels, mstats["assign"])
+             "epg": c.get("epg") or "", "out": group_out[gi]}
+            for c, gi in zip(channels, assign)
         ],
-        "epg": {
-            oc.id: {
-                "m": [[c.source_idx, c.src_id, c.method, c.alt_count, list(c.alts)] for c in oc.cands],
-                "p": build["per_channel"].get(oc.id, {}),
-            }
-            for oc in out_channels
-        },
+        "epg": epg_detail,
+        "format": 2,
     }
-    with open(report_path + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump({**summary, "unmatched": mstats["unmatched"], "matched_without_programmes": no_prog, **detail},
-                  fh, ensure_ascii=False, separators=(",", ":"))
-    os.replace(report_path + ".tmp", report_path)
+    tmp = f"{report_path}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({**summary, "unmatched": unmatched, "matched_without_programmes": no_prog, **detail},
+                      fh, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, report_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     return summary

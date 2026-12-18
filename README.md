@@ -1,60 +1,112 @@
-# Xtream EPG Hub (Home Assistant / HACS)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/felixgbert/HA-EPG-HUB/main/assets/logo.png" alt="EPG Hub" width="520">
+</p>
 
-Liest deine Xtream-Playlist(s) (Server, Benutzername, Passwort), gleicht **alle Live-Kanäle** mit beliebig vielen XMLTV-Quellen ab
-und stellt daraus **eine einzige EPG-URL** bereit. Die Kanal-IDs im erzeugten EPG sind die `epg_channel_id`s deines Providers –
-dein IPTV-Player ordnet dadurch automatisch zu, ohne manuelles Mapping.
+<p align="center">
+  <b>Ein einziges, sauberes EPG für deine Xtream-Playlist – direkt aus Home Assistant.</b><br>
+  <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
+  <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
+  <img src="https://img.shields.io/badge/version-0.3.0-blue" alt="Version">
+</p>
 
-## Installation
-1. HACS → ⋮ → *Benutzerdefinierte Repositories* → URL dieses Repos, Kategorie **Integration**.
-2. Integration installieren, Home Assistant neu starten.
+---
+
+## ✨ Was macht EPG Hub?
+
+📺 Liest **alle Live-Kanäle** deiner Xtream-Playlist (Server, Benutzername, Passwort),
+🔎 sucht jeden Kanal in **jeder** deiner XMLTV-Quellen,
+🗳️ entscheidet bei mehreren Treffern **per Mehrheit anhand der echten Programmdaten**
+und 🔗 stellt daraus **eine einzige EPG-URL** für deinen IPTV-Player bereit.
+
+Die Kanal-IDs im erzeugten EPG sind die `epg_channel_id`s deines Providers – dein Player ordnet also automatisch zu, ganz ohne manuelles Mapping.
+
+## 🚀 Installation
+
+1. **HACS** → ⋮ → *Benutzerdefinierte Repositories* → `https://github.com/felixgbert/HA-EPG-HUB`, Kategorie **Integration**.
+2. *Xtream EPG Hub* installieren und Home Assistant **neu starten**.
 3. *Einstellungen → Geräte & Dienste → Integration hinzufügen → Xtream EPG Hub* → Server-URL, Benutzername, Passwort.
-4. Nach dem ersten Lauf (je nach Quellen einige Minuten) findest du die Adresse im Panel **EPG Hub** (Seitenleiste) oder in den **Attributen** des Sensors „EPG-Stand“, z. B.
-   `http://homeassistant.local:8123/api/xtream_epg/<geheimer-token>/epg.xml` (auch `epg.xml.gz`). Diese URL im IPTV-Player als EPG eintragen.
+4. Links in der Seitenleiste erscheint **📺 EPG Hub**. Nach dem ersten Lauf (je nach Quellen ein paar Minuten) findest du dort die **EPG-URL** zum Kopieren, z. B.
+   `http://homeassistant.local:8123/api/xtream_epg/<geheimer-token>/epg.xml` (auch als `epg.xml.gz`).
+5. Diese URL im IPTV-Player als EPG eintragen – fertig! 🎉
 
-## Panel „EPG Hub“ in der Seitenleiste
-Nach der Einrichtung erscheint links im Menü **EPG Hub** (nur für Administratoren). Dort siehst du:
-* **Live-Status** des aktuellen Laufs mit Fortschrittsbalken (Kanalliste → Download je Quelle mit MB → Indexieren → Zuordnen → EPG bauen), letzte/nächste Aktualisierung, Fehler, Button **Jetzt aktualisieren**.
-* **Kennzahlen**: Kanäle, Kategorien, EPG-Kanäle, mit EPG / Treffer ohne Programme / kein Treffer, Mehrfachtreffer, Abdeckung, Anzahl Programme, Quellen OK.
-* **Quellen** (in Prioritätsreihenfolge): Status (OK / Cache / fehlgeschlagen inkl. Fehler), Kanäle in der Quelle, zugeordnete Kanäle, genutzte Programme; Verteilung nach Methode.
-* **Alle Kategorien und Kanäle** des Anbieters mit Suche und Filtern. Pro Kanal: Treffer ja/nein, aus welcher Quelle und mit welcher Methode, Programmanzahl, Mehrfachtreffer (mehrere Quellen bzw. mehrere passende IDs in einer Quelle). Ein Klick auf einen Kanal zeigt alle Treffer im Detail.
-* Die **EPG-URL** zum Kopieren.
+## 🖥️ Das Panel „EPG Hub“
 
-Nach einem Update auf diese Version einmal **Jetzt aktualisieren** drücken, damit der Report die Kanaldetails enthält.
+Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
 
-## So funktioniert die Zuordnung (pro Kanal, in dieser Reihenfolge)
-1. **Manuelle Zuordnung** (Service `xtream_epg.set_override`) – hat immer Vorrang.
-2. **ID-Match**: `epg_channel_id` des Providers == Kanal-ID in einer Quelle.
-3. **Namens-Match**: normalisierter Name (ohne `DE:`/`|DE|`-Präfix, ohne HD/FHD/4K/RAW…, Umlaute/Sonderzeichen vereinheitlicht). Bei mehreren Ländern wird anhand Präfix/ID-Endung (`.de`) gewählt.
-4. **Unscharfer Match** (nur wenn nichts anderes gefunden wurde): Ähnlichkeit ≥ Schwellwert (Standard 0.90) **und** identische Ziffern (damit „Sky Sport 1“ nie auf „Sky Sport 2“ matcht).
+| Bereich | Inhalt |
+| --- | --- |
+| ⏳ **Live-Fortschritt** | Kanalliste → Download (mit MB) → Indexieren → Kandidaten → Programme vergleichen → Mehrheitsentscheid → EPG bauen |
+| 📊 **Kennzahlen** | Kanäle, Kategorien, EPG-Kanäle, mit EPG / ohne Programme / kein Treffer, Mehrfachtreffer, Konflikte, leere Treffer, Abdeckung, Programme |
+| 🗂️ **Quellenverwaltung** | Quellen **hinzufügen**, **entfernen**, **an/aus** schalten und per ▲▼ **umsortieren** (oben = höchste Priorität). Pro Quelle: Status, Kanäle, Zuordnungen, leere Treffer, genutzte Programme |
+| 📋 **Alle Kategorien & Kanäle** | Suche + Filter. Pro Kanal: Treffer ja/nein, Quelle, Methode, Sicherheit (Konsens 2/3, Einzelquelle, Konflikt, Manuell) und die **nächste Sendung** zur schnellen Kontrolle |
+| 🔍 **Detailansicht** | Klick auf einen Kanal zeigt **alle Kandidaten aller Quellen** mit ihren nächsten 3 Sendungen und warum sie gewählt oder verworfen wurden (abweichend / leer / doppelt) |
+| ✋ **Manuell zuordnen** | „Verwenden“ neben einem Kandidaten oder eine eigene Kanal-ID eintragen – gilt ab dem nächsten Lauf |
 
-Mehrere Quellen werden **zusammengeführt**: Die Quelle mit höchster Priorität liefert zuerst, Folgequellen füllen nur **Lücken** (kein Überlappen).
-Kanäle ohne `epg_channel_id` bekommen die ID der gefundenen Quelle; alle Namensvarianten stehen als `<display-name>` im EPG (für Player, die per Name matchen).
+## 🧠 So funktioniert die Zuordnung
 
-## Einstellungen (Konfigurieren-Button der Integration)
-Aktualisierungsintervall, Tage zurück/voraus, Provider-EPG an/aus, Fuzzy-Matching, **Quellenliste** (eine URL pro Zeile, oben = höchste Priorität,
-`#` = auskommentiert, lokale Dateien nur aus `/config/xtream_epg/local/` (z. B. `/config/xtream_epg/local/mein_epg.xml`); `.xml` und `.xml.gz` werden unterstützt).
+### 1️⃣ Kandidaten suchen – in jeder Quelle einzeln
 
-## Diagnose
-* Sensor **EPG-Abdeckung** (%) mit Attributen: Anzahl gematcht, Methoden, Quellen, Beispiel-Kanäle ohne Treffer.
-* Vollständiger Report: `/config/xtream_epg/<entry_id>_report.json` (alle unzugeordneten Kanäle).
-* Unzugeordnete Kanäle fixen: Service `xtream_epg.set_override` (`provider_key` = EPG-ID oder Name, `source_channel_id` = ID aus einer Quelle), dann `xtream_epg.refresh`.
+* ✋ **Manuell** (Panel oder Dienst `xtream_epg.set_override`) – hat immer Vorrang.
+* 🆔 **EPG-ID**: `epg_channel_id` des Providers == Kanal-ID in der Quelle.
+* 🔤 **Name**: normalisiert (ohne `DE:`/`|DE|`-Präfix, HD/FHD/4K/1080p…, Umlaute, Sonderzeichen; „RTL Germany“ = „RTL“). Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
+* 〰️ **Ähnlicher Name** (pro Quelle, wenn dort nichts Exaktes gefunden wurde): Ähnlichkeit ≥ Schwellwert (Standard 0.90) **und** gleiche Ziffern – „Sky Sport 1“ wird nie zu „Sky Sport 2“.
 
-## Sicherheit
-**Geschützt / abgesichert**
-* Zugangsdaten stehen nie in Logs, Fehlermeldungen, Sensoren, Reports oder Diagnose-Downloads (zentrale Schwärzung, getestet inkl. Tracebacks).
-* Das Passwort geht nur an *deinen* Provider: Weiterleitungen auf andere Hosts, auf `file://` oder von https auf http werden bei Anfragen mit Zugangsdaten blockiert.
-* EPG-URL: 192-Bit-Zufallstoken, zeitkonstanter Vergleich, feste Dateinamen (kein Path-Traversal), `no-store`/`nosniff`-Header. Token erneuern: Service `xtream_epg.rotate_token`.
-* Das Token landet nicht in der Recorder-Datenbank (nur als nicht aufgezeichnetes Attribut).
-* XML wird mit `defusedxml` gelesen (Entity-/XXE-Angriffe blockiert); Limits: 1 GiB Download, 3 GiB entpackt, 256 MB Playlist-JSON.
-* Quellen nur `http(s)`; lokale Dateien nur aus `/config/xtream_epg/local/` (Symlinks aufgelöst).
-* Beim Entfernen der Integration werden EPG, Cache, Report und Kanalliste gelöscht.
+### 2️⃣ Programme vergleichen
 
-**Bleibt (systembedingt)**
-* Das Xtream-Protokoll übergibt Benutzername/Passwort in der URL. Bei `http://` ist das im Netz **lesbar** – nutze `https://`, wenn dein Provider es anbietet.
-* Home Assistant speichert Zugangsdaten jeder Integration unverschlüsselt in `/config/.storage`. Backups daher verschlüsseln und nicht teilen.
-* Die EPG-URL ist per Token, nicht per HA-Login geschützt. Nur im LAN nutzen oder über HTTPS freigeben; URL nicht teilen.
-* Programmdaten fremder Quellen werden unverändert durchgereicht (Titel, Beschreibungen, Bild-URLs). Nutze nur Quellen, denen du vertraust.
+Für jeden Kandidaten werden die Sendungen im Zeitfenster gezählt und die **nächsten 3 Sendungen** gelesen.
 
-## Hinweise
-* Läuft im Hintergrund; der Raspberry Pi wird beim Bauen kurz stärker belastet (Streaming-Parser, wenig RAM). Intervall nicht zu klein wählen (Standard 12 h).
-* Die Standard-Quellen (epgshare01) sind Beispiele – URLs/Verfügbarkeit bitte prüfen und eigene ergänzen.
+* 🕳️ Findet eine Quelle den Kanal, hat aber **kein Programm** → Kandidat wird verworfen („leer“).
+
+### 3️⃣ Mehrheitsentscheid 🗳️
+
+Kandidaten, deren nächste Sendungen übereinstimmen (Startzeit ± 5 min und ähnlicher Titel), zeigen auf denselben Sender.
+Die Gruppe mit den **meisten Quellen** gewinnt – sagen 2 Quellen „X“ und 1 Quelle „Y“, wird **X** genommen, auch wenn „Y“ aus der Quelle mit höchster Priorität stammt.
+Bei Gleichstand entscheiden Methode (ID > Name > ähnlich) und Quellen-Priorität; das Panel markiert solche Kanäle als **Konflikt**.
+
+### 4️⃣ EPG bauen 🧩
+
+Die gewinnenden Quellen werden **zusammengeführt**: Die Quelle mit höchster Priorität liefert zuerst, die anderen füllen nur **Lücken**.
+Alle Namensvarianten landen als `<display-name>` im EPG (für Player, die per Name zuordnen).
+
+## ⚙️ Einstellungen
+
+* **Panel → Quellen**: Liste, Reihenfolge, an/aus. Unterstützt `.xml` und `.xml.gz` per `http(s)` oder lokal aus `/config/xtream_epg/local/`.
+* **Integration → Konfigurieren**: Aktualisierungsintervall, Tage zurück/voraus, unscharfe Suche und Schwellwert.
+
+> 💡 Die vorgeschlagenen Quellen (epgshare01) sind Beispiele – bitte Verfügbarkeit prüfen und eigene ergänzen. Mehr Quellen = bessere Mehrheitsentscheidungen.
+
+## 🛠️ Dienste
+
+| Dienst | Zweck |
+| --- | --- |
+| `xtream_epg.refresh` | EPG sofort neu bauen |
+| `xtream_epg.set_override` / `clear_override` | Manuelle Zuordnung setzen / löschen (`provider_key` = EPG-ID oder Name, `source_channel_id` = ID aus einer Quelle) |
+| `xtream_epg.rotate_token` | Neue geheime EPG-URL erzeugen (alte wird ungültig) |
+
+Dazu gibt es Sensoren für **EPG-Stand**, **Abdeckung** und **Sendungen** sowie einen Button **EPG jetzt aktualisieren**.
+
+## 🔒 Sicherheit
+
+### ✅ Abgesichert
+
+* 🙈 Zugangsdaten stehen nie in Logs, Fehlermeldungen, Sensoren, Reports, Diagnose-Downloads oder im Panel (zentrale Schwärzung).
+* 🎯 Das Passwort geht nur an *deinen* Provider: Weiterleitungen auf andere Hosts, andere Schemata oder von https auf http werden blockiert.
+* 🔑 EPG-URL: 192-Bit-Zufallstoken, zeitkonstanter Vergleich, feste Dateinamen, `no-store`/`nosniff`. Das Token landet nicht in der Recorder-Datenbank.
+* 🛡️ Panel und alle Panel-Befehle nur für **Administratoren**; alle Texte aus fremden Quellen werden escaped angezeigt.
+* 🧱 XML wird mit `defusedxml` gelesen (XXE/Entity-Angriffe blockiert); Limits: 1 GiB Download, 3 GiB entpackt, 256 MB Playlist-JSON; ungültige Zeichen werden aus dem Ausgabe-XML entfernt.
+* 📁 Lokale Dateien nur aus `/config/xtream_epg/local/` (Symlinks aufgelöst).
+* 🧹 Beim Entfernen der Integration werden EPG, Cache, Report und Kanalliste gelöscht.
+
+### ⚠️ Systembedingt
+
+* Das Xtream-Protokoll überträgt Benutzername/Passwort in der URL. Bei `http://` ist das im Netz **lesbar** – nutze `https://`, wenn dein Provider es kann.
+* Home Assistant speichert Zugangsdaten unverschlüsselt in `/config/.storage` – Backups verschlüsseln.
+* Die EPG-URL ist per Token, nicht per HA-Login geschützt: im LAN nutzen oder nur über HTTPS freigeben, nicht teilen.
+* Geheimnisse im **Pfad** einer eigenen Quell-URL (z. B. `https://host/<token>/epg.xml`) werden nicht geschwärzt – lieber Query-Parameter verwenden.
+* Programmdaten fremder Quellen werden unverändert durchgereicht. Nutze nur Quellen, denen du vertraust.
+
+## 💡 Hinweise
+
+* 🐢 Jede Quelle wird pro Lauf zweimal gelesen (Vergleich + Bau). Auf einem Raspberry Pi kann ein Lauf mit großen Quellen einige Minuten dauern – Intervall nicht zu klein wählen (Standard 12 h).
+* 🔄 Nach einem Update einmal **Jetzt aktualisieren** drücken, damit das Panel die neuen Details anzeigt.
+* 🐞 Probleme? → [Issue öffnen](https://github.com/felixgbert/HA-EPG-HUB/issues) (Diagnose-Download der Integration anhängen – er ist bereits geschwärzt).

@@ -1,7 +1,9 @@
 {
   "domain": "xtream_epg",
   "name": "Xtream EPG Hub",
-  "codeowners": [],
+  "codeowners": [
+    "@felixgbert"
+  ],
   "config_flow": true,
   "dependencies": [
     "frontend",
@@ -9,12 +11,12 @@
     "panel_custom",
     "websocket_api"
   ],
-  "documentation": "https://github.com/DEIN_USER/ha-xtream-epg",
+  "documentation": "https://github.com/felixgbert/HA-EPG-HUB",
   "integration_type": "service",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/DEIN_USER/ha-xtream-epg/issues",
+  "issue_tracker": "https://github.com/felixgbert/HA-EPG-HUB/issues",
   "requirements": [
     "defusedxml==0.7.1"
   ],
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

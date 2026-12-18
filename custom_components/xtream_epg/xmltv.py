@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import shutil
+import uuid
+from functools import lru_cache
 import xml.etree.ElementTree as ET  # nur fuer Serialisierung/ParseError; Parsen laeuft ueber defusedxml
 from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import escape, quoteattr
@@ -13,14 +15,15 @@ from xml.sax.saxutils import escape, quoteattr
 from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import iterparse as safe_iterparse
 
-from .matcher import OutChannel, SourceIndex, normalize
+from .matcher import OutChannel, SourceIndex, name_keys
 
 _LOGGER = logging.getLogger(__name__)
 MAX_XML_BYTES = 3 * 1024**3  # Schutz vor Dekompressionsbomben
-_READ_ERRORS = (ET.ParseError, DefusedXmlException, EOFError, OSError, gzip.BadGzipFile)
+READ_ERRORS = (ET.ParseError, DefusedXmlException, EOFError, OSError, gzip.BadGzipFile)
 _TS = re.compile(r"^\s*(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?\s*([+-]\d{4})?")
 
 
+@lru_cache(maxsize=1 << 16)  # Zeitstempel wiederholen sich im Programmraster sehr oft
 def parse_time(value: str | None) -> datetime | None:
     m = _TS.match(value or "")
     if not m:
@@ -92,8 +95,7 @@ def _read_channels(path: str, index: SourceIndex, stop_at_programme: bool) -> No
                         index.display[cid] = names[0]
                     extra = [cid.rsplit(".", 1)[0]] if "." in cid else [cid]
                     for n in names + extra:
-                        k = normalize(n)
-                        if k:
+                        for k in name_keys(n):
                             lst = index.names.setdefault(k, [])
                             if cid not in lst:
                                 lst.append(cid)
@@ -114,19 +116,27 @@ def index_source(path: str, idx: int, label: str) -> SourceIndex:
         index = SourceIndex(idx=idx, label=label)
         try:
             _read_channels(path, index, stop)
-        except _READ_ERRORS as err:
+        except READ_ERRORS as err:
             _LOGGER.warning("Quelle %s: Lesefehler (%s) - nutze %d Kanaele", label, err, len(index.ids))
         if index.ids:
             break
     return index
 
 
+_INVALID_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def xml_text(value: str) -> str:
+    """In XML 1.0 verbotene Zeichen entfernen (Provider-Namen enthalten manchmal Steuerzeichen)."""
+    return _INVALID_XML.sub("", str(value))
+
+
 def _write_channel(out, oc: OutChannel) -> None:
-    out.write(f"<channel id={quoteattr(oc.id)}>")
+    out.write(f"<channel id={quoteattr(xml_text(oc.id))}>")
     for n in oc.names or [oc.id]:
-        out.write(f"<display-name>{escape(n)}</display-name>")
+        out.write(f"<display-name>{escape(xml_text(n))}</display-name>")
     if oc.icon and oc.icon.lower().startswith(("http://", "https://")):
-        out.write(f"<icon src={quoteattr(oc.icon)}/>")
+        out.write(f"<icon src={quoteattr(xml_text(oc.icon))}/>")
     out.write("</channel>\n")
 
 
@@ -148,10 +158,31 @@ def build_xmltv(
     covered: dict[str, datetime] = {}
     per_source: dict[int, int] = {}
     per_channel: dict[str, dict[int, int]] = {}  # Kanal -> {Quelle: Anzahl Programme}
-    total = 0
     prog = progress or (lambda *a: None)
     todo = [si for si in sorted(source_files) if wanted.get(si)]
-    tmp = out_path + ".tmp"
+    # eindeutige Temp-Namen: ein noch laufender alter Build (z. B. nach Reload) kann nicht dazwischenfunken
+    suffix = f".{uuid.uuid4().hex[:8]}.tmp"
+    tmp, gz_tmp = out_path + suffix, gz_path + suffix
+    try:
+        total = _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, prog, labels,
+                                  covered, per_source, per_channel)
+        os.replace(tmp, out_path)
+        prog("compress", 0, "epg.xml.gz")
+        with open(out_path, "rb") as src, gzip.open(gz_tmp, "wb", compresslevel=6) as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+        os.replace(gz_tmp, gz_path)
+    finally:
+        for leftover in (tmp, gz_tmp):
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
+    return {"programmes": total, "per_source": per_source, "per_channel": per_channel, "with_epg": set(covered)}
+
+
+def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, prog, labels,
+                      covered, per_source, per_channel) -> int:
+    total = 0
     with open(tmp, "w", encoding="utf-8") as out:
         out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub">\n')
         for oc in out_channels:
@@ -196,14 +227,9 @@ def build_xmltv(
                                         covered[oid] = end
                         elem.clear()
                         root.clear()
-            except _READ_ERRORS as err:
+            except READ_ERRORS as err:
                 _LOGGER.warning("Quelle #%s abgebrochen (%s) - bisherige Programme bleiben erhalten", si, err)
             per_source[si] = written
             total += written
         out.write("</tv>\n")
-    os.replace(tmp, out_path)
-    prog("compress", 0, "epg.xml.gz")
-    with open(out_path, "rb") as src, gzip.open(gz_path + ".tmp", "wb", compresslevel=6) as dst:
-        shutil.copyfileobj(src, dst, 1 << 20)
-    os.replace(gz_path + ".tmp", gz_path)
-    return {"programmes": total, "per_source": per_source, "per_channel": per_channel, "with_epg": set(covered)}
+    return total

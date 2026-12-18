@@ -36,15 +36,11 @@
           "interval_hours": "Aktualisierung alle X Stunden",
           "days_past": "Tage in der Vergangenheit",
           "days_ahead": "Tage in die Zukunft",
-          "use_provider_epg": "EPG des Providers (xmltv.php) verwenden",
           "fuzzy": "Unscharfe Namenssuche aktivieren",
-          "fuzzy_threshold": "Schwellwert unscharfe Suche (0.80–1.00)",
-          "sources": "Weitere XMLTV-Quellen (eine pro Zeile, oben = höchste Priorität)"
-        }
+          "fuzzy_threshold": "Schwellwert unscharfe Suche (0.80–1.00)"
+        },
+        "description": "Die EPG-Quellen (Reihenfolge, hinzufügen, an/aus) verwaltest du im Panel „EPG Hub“ in der Seitenleiste."
       }
-    },
-    "error": {
-      "invalid_source": "Nur http(s)-URLs oder Pfade (max. 30 Zeilen) erlaubt"
     }
   },
   "entity": {
