@@ -126,3 +126,50 @@ def test_redaction_and_token_compare():
     assert "geheim" not in describe_error(ValueError(f"kaputt: {url}"))
     assert token_matches("abc", "abc") and not token_matches("abc", "abd")
     assert not token_matches("abc", "äöü")  # Nicht-ASCII crasht nicht
+
+
+def test_redirect_from_internet_into_local_network_is_blocked():
+    """SSRF-Schutz: eine Quelle im Internet darf nicht auf Router/NAS/HA umleiten, lokale Quellen schon intern."""
+    from xtream_epg.net import is_internal_host
+
+    for h in ("127.0.0.1", "localhost", "192.168.1.10", "10.0.0.1", "172.16.5.5", "169.254.169.254", "::1",
+              "[fe80::1]", "homeassistant.local", "nas.lan", "0.0.0.0"):
+        assert is_internal_host(h), h
+    for h in ("epg.example.org", "8.8.8.8", "2001:4860:4860::8888"):
+        assert not is_internal_host(h), h
+
+    class Resp:
+        def __init__(self, status, location=None):
+            self.status, self.headers = status, ({"Location": location} if location else {})
+
+        def release(self):
+            pass
+
+    class Session:
+        def __init__(self, routes):
+            self.routes = routes
+
+        async def get(self, url, **_kw):
+            return self.routes[str(url)]
+
+    async def run():
+        public = Session({"https://epg.example.org/a.xml": Resp(302, "https://192.168.1.1/admin")})
+        with pytest.raises(BlockedRedirect, match="lokale Netz"):
+            await get_safe(public, "https://epg.example.org/a.xml", same_host_only=False)
+        meta = Session({"http://epg.example.org/a.xml": Resp(302, "http://169.254.169.254/latest")})
+        with pytest.raises(BlockedRedirect, match="lokale Netz"):
+            await get_safe(meta, "http://epg.example.org/a.xml", same_host_only=False)
+        local = Session({"http://192.168.1.5/epg.xml": Resp(302, "http://192.168.1.6/epg.xml"),
+                         "http://192.168.1.6/epg.xml": Resp(200)})
+        assert (await get_safe(local, "http://192.168.1.5/epg.xml", same_host_only=False)).status == 200
+
+    asyncio.run(run())
+
+
+def test_check_xmltv_rejects_gzip_bomb(tmp_path):
+    """Die Pruefung vor dem Cache-Ersatz entpackt nur bis zum Limit (sonst Stunden CPU bei einer gz-Bombe)."""
+    p = tmp_path / "bomb.xml.gz"
+    p.write_bytes(gzip.compress(b"<tv>" + b" " * 3_000_000 + b"</tv>"))
+    check_xmltv(str(p))  # unter dem Standard-Limit: in Ordnung
+    with pytest.raises(InvalidDownload, match="zu groß"):
+        check_xmltv(str(p), max_unpacked=1_000_000)

@@ -160,8 +160,13 @@ def _is_junk(seg: str) -> bool:
     return not words or all(w in _JUNK_WORDS or _JUNK_RE.match(w) for w in words)
 
 
+MAX_NAME = 400  # echte Event-Namen sind < 250 Zeichen; laengere wuerden die Datums-Suche quadratisch verlangsamen
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
 def _prepare(name: str) -> tuple[str, str]:
-    """-> (Name ohne Sender am Ende, Sender)."""
+    """-> (Name ohne Sender am Ende, Sender). Steuerzeichen raus (sonst ungueltiges XML im EPG), Laenge begrenzt."""
+    name = _CTRL.sub(" ", str(name or ""))[:MAX_NAME]
     channel = ""
     tail = _TAIL_CHANNEL.search(name)  # "SC: Top 50 Saves @ Dec 18 07:30 :TSN+ 03"
     if tail:

@@ -30,8 +30,15 @@ Erste stabile Version: zuverlässiger im Dauerbetrieb, übersichtlicheres Panel,
 - Sensoren bleiben verfügbar, wenn ein Lauf fehlschlägt – das zuletzt gebaute EPG wird ja weiter ausgeliefert.
 - Kennzahlen aufgeteilt in die sechs wichtigsten und „Weitere Kennzahlen“.
 
+### Sicherheit
+- Weiterleitungen einer Internet-Quelle ins lokale Netz (Router, NAS, Home Assistant, 169.254.x) werden blockiert (SSRF); selbst eingetragene lokale Quellen funktionieren weiter.
+- Die XMLTV-Prüfung vor dem Cache-Ersatz entpackt höchstens 3 GB (Schutz vor gz-Bomben).
+
 ### Behoben
 - Tab *Quellen* zeigte immer ein Badge „0“ (CSS überstimmte das `hidden`-Attribut).
+- Steuerzeichen in Kanalnamen konnten über das Event-EPG das gesamte EPG-XML ungültig machen – werden jetzt entfernt.
+- Extrem lange Kanalnamen konnten die Event-Erkennung minutenlang blockieren (Auswertung jetzt auf 400 Zeichen begrenzt).
+- Panel: verstrichene Zeit und Restzeit laufen sekündlich weiter; Events ohne Termin zeigen „Zeit unbekannt“ statt einer Blockzeit.
 - Kanäle, die in allen Quellen nur „Sendepause“ (mit verschobenen Zeiten) zeigen, werden nicht mehr als **Konflikt** gezählt.
 - hassfest: `defusedxml` wird als Mindestversion verlangt statt fest gepinnt; Manifest mit Kategorie, GitHub-Actions auf Node-24-Versionen.
 - Kategorien ließen sich im Panel nicht per Klick aufklappen (JavaScript-Fehler durch eine verdeckte Browser-Funktion).

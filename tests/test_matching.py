@@ -930,3 +930,26 @@ def test_undated_event_ignores_past_fixture():
     assert _nearest_fixture(dels, text, NOW, lo, hi)  # Spiel heute Abend
     assert _nearest_fixture(dels, text, NOW + timedelta(days=1), lo, hi + timedelta(days=1)) is None  # schon vorbei
     assert _nearest_fixture({}, text, NOW, lo, hi) is None
+
+
+def test_hostile_event_names(tmp_path):
+    """Riesige Namen bremsen den Lauf nicht aus; Steuerzeichen machen das EPG nicht ungueltig."""
+    import time as _time
+
+    from xtream_epg.engine import run_build
+    from xtream_epg.events import parse_event, parse_undated
+    t = _time.monotonic()
+    for n in ("a" * 50000, "Fri 18 Dec " * 5000, "LIVE |" + " " * 50000 + "x"):
+        parse_event(n, NOW)
+        parse_undated(n)
+    assert _time.monotonic() - t < 2
+    src = tmp_path / "s.xml"
+    src.write_bytes(xmltv({"x.de": "X"}, {"x.de": SPORT}))
+    run_build(channels=[{"id": 1, "name": "LIVE | A\x01Team - B\x0bTeam | Fri 18 Dec 18:00 CET | DE: PPV 1", "epg": "",
+                         "cat": "9"},
+                        {"id": 2, "name": "LIVE | C\x02Team - D\x1fTeam | DE: PPV 2", "epg": "", "cat": "9"}],
+              sources=[{"name": "s", "path": str(src), "order": 0}], overrides={}, opts={},
+              out_path=str(tmp_path / "o.xml"), gz_path=str(tmp_path / "o.gz"), report_path=str(tmp_path / "r.json"),
+              categories=[["9", "DE| PPV EVENTS"]], now=NOW)
+    titles = [p.findtext("title") for p in ET.parse(tmp_path / "o.xml").getroot().iter("programme")]  # parsebar
+    assert "A Team - B Team" in titles and "C Team - D Team" in titles

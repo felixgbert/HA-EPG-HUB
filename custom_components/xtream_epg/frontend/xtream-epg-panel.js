@@ -67,6 +67,19 @@ const mb = (b) => (b == null ? "–" : `${(b / 1048576).toLocaleString("de-DE", 
 const SRC_ICON = { ok: "✓", unchanged: "✓", cached: "⟳", failed: "✗" };
 const SRC_CLS = { ok: "ok", unchanged: "ok", cached: "warn", failed: "bad" };
 
+// Event ohne Termin im Namen: alle erzeugten Bloecke tragen "Sendezeit unbekannt"
+const undated = (g) => Array.isArray(g) && g.length > 0 && g.every((x) => String(x[3] || "").includes("Sendezeit unbekannt"));
+const etaText = (eta) => (eta == null ? "Restzeit wird ermittelt …" : eta <= 0 ? "gleich fertig …" : `noch ca. ${dur(eta)}`);
+
+// Sekundengenaue Zeiten zwischen zwei Server-Meldungen: Serverwert + seit Empfang vergangene Zeit
+function liveTimes(root, p, since) {
+  const drift = Math.max(0, (Date.now() - since) / 1000);
+  const el = root.querySelector('[data-live="elapsed"]');
+  const eta = root.querySelector('[data-live="eta"]');
+  if (el && p.elapsed != null) el.textContent = dur(p.elapsed + drift);
+  if (eta) eta.textContent = etaText(p.eta == null ? null : Math.max(0, p.eta - drift));
+}
+
 // Live-Kacheln waehrend eines Laufs (Werte aus progress.run = ganzer Lauf, progress.now = aktuelle Phase)
 function liveHtml(p) {
   const r = p.run || {};
@@ -74,7 +87,9 @@ function liveHtml(p) {
   const tiles = [];
   const tile = (label, value, sub) =>
     tiles.push(`<div class="lt"><div class="lv">${value}</div><div class="ll">${esc(label)}</div>${sub ? `<div class="ls">${sub}</div>` : ""}</div>`);
-  tile("Verstrichen", esc(dur(p.elapsed)), p.eta != null ? `noch ca. ${esc(dur(p.eta))}` : "Restzeit wird ermittelt …");
+  // Zeiten laufen im Browser sekündlich weiter (liveTimes), ohne den Block neu aufzubauen
+  tile("Verstrichen", `<span data-live="elapsed">${esc(dur(p.elapsed))}</span>`,
+    `<span data-live="eta">${esc(etaText(p.eta))}</span>`);
   if (r.channels != null)
     tile("Kanäle (Playlist)", esc(fmt(r.channels)), r.categories ? `${esc(fmt(r.categories))} Kategorien${r.included != null ? ` · ${esc(fmt(r.included))} aktiv` : ""}` : "");
   if (r.sources_total != null)
@@ -89,10 +104,8 @@ function liveHtml(p) {
   if (n.scanned != null) tile(p.stage === "build" ? "Sendungen gelesen" : "Sendungen geprüft", esc(fmt(n.scanned)), "");
   if (n.written != null) tile("Sendungen geschrieben", esc(fmt(n.written)), n.out_channels != null ? `${esc(fmt(n.out_channels))} Kanäle im EPG` : "");
   if (r.programmes != null) tile("Sendungen im EPG", esc(fmt(r.programmes)), n.xml_mb != null ? `XML ${esc(fmt(n.xml_mb))} MB` : "");
-  let step = "";
-  if (n.step) step = `Schritt ${esc(fmt(n.step[0]))} / ${esc(fmt(n.step[1]))}`;
-  if (p.stage === "download" && n.file_bytes != null)
-    step += `${step ? " · " : ""}${esc(n.file || "")}: ${esc(mb(n.file_bytes))}${n.file_total ? ` / ${esc(mb(n.file_total))}` : ""}`;
+  // Datei und MB stehen schon in der Statuszeile darueber - hier nur der Schritt
+  const step = n.step ? `Schritt ${esc(fmt(n.step[0]))} / ${esc(fmt(n.step[1]))}` : "";
   const srcs = (r.sources || [])
     .map((x) => `<span class="sc ${SRC_CLS[x.status] || ""}" title="${esc(SRC_STATUS[x.status] || x.status)} · ${esc(x.mb)} MB · ${esc(x.s)} s">${SRC_ICON[x.status] || "•"} ${esc(x.name)}</span>`)
     .join("");
@@ -315,7 +328,12 @@ class XtreamEpgPanel extends HTMLElement {
 
   connectedCallback() {
     if (this._hass && this._entryId && !this._unsubP) this._subscribe();
-    this._tick = setInterval(() => this._renderStatus(), 30000);
+    let n = 0;
+    this._tick = setInterval(() => {
+      const p = this._status?.progress;
+      if (p?.running && this.shadowRoot) liveTimes(this.shadowRoot, p, this._statusAt || Date.now());
+      if (++n % 30 === 0) this._renderStatus(); // "vor x min" aktuell halten
+    }, 1000);
   }
   disconnectedCallback() {
     this._unsubscribe();
@@ -374,6 +392,7 @@ class XtreamEpgPanel extends HTMLElement {
     const wasRunning = this._status?.progress?.running;
     const prevUpdate = this._status?.stats?.last_update;
     this._status = s;
+    this._statusAt = Date.now();
     if (wasRunning && !s.progress.running) this._sourcesDirty = false;
     this._renderStatus();
     this._renderTiles();
@@ -745,6 +764,7 @@ class XtreamEpgPanel extends HTMLElement {
         .join("");
     }
     el.innerHTML = html;
+    if (p.running) liveTimes(el, p, this._statusAt || Date.now());
   }
 
   _renderTiles() {
@@ -1105,7 +1125,7 @@ class XtreamEpgPanel extends HTMLElement {
       r.hasEmpty ? `<span class="tag" title="Mindestens eine Quelle kennt den Kanal, hat aber kein Programm">leer</span>` : "",
     ].join("");
     const state = r.state === "ok" ? "" : r.state === "noprog" ? `<span class="c-warn">keine Programme</span>`
-      : r.state === "gen" ? `<span class="c-gen" title="EPG aus dem Kanalnamen erzeugt">📅 ${hhmm(r.gen[0])} ${esc(r.gen[2])}</span>`
+      : r.state === "gen" ? `<span class="c-gen" title="EPG aus dem Kanalnamen erzeugt">📅 ${undated(r.e.g) ? "Zeit unbekannt ·" : hhmm(r.gen[0])} ${esc(r.gen[2])}</span>`
       : r.state === "event" ? `<span class="c-mut" title="Events/PPV haben oft kein EPG – falls doch: Kanal öffnen und manuell zuordnen">Event – kein Treffer</span>`
       : r.state === "excluded" ? `<span class="c-mut">Kategorie ausgeschlossen</span>` : `<span class="c-bad">kein Treffer</span>`;
     const next = r.next ? `<span class="next" title="Nächste Sendung">▶ ${hhmm(r.next[0])} ${esc(r.next[1])}</span>` : "";
@@ -1150,9 +1170,11 @@ class XtreamEpgPanel extends HTMLElement {
       ? `<div class="small" style="margin-top:8px"><b>⚽ Im EPG um Paarungen ergänzt</b> <span class="muted">(die Tabelle oben zeigt die Originaltitel der Quellen)</span></div>
         <ul class="next" style="margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere">${sp.map(([t, title]) => `<li>${esc(hhmm(t))} – ${esc(title)}</li>`).join("")}</ul>` : "";
     const genHtml = (r.e.g || []).length
-      ? `<div class="small" style="margin-top:8px"><b>📅 EPG aus dem Kanalnamen erzeugt</b> <span class="muted">(kein Sender-EPG gefunden – Termin und Titel stammen aus dem Namen)</span></div>
-        <ul class="next" style="margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere">${r.e.g.map(([t, t2, title, sub]) =>
-          `<li>${esc(hhmm(t))} – ${esc(hhmm(t2))}: <b>${esc(title)}</b>${sub ? ` · ${esc(sub)}` : ""}</li>`).join("")}</ul>`
+      ? `<div class="small" style="margin-top:8px"><b>📅 EPG aus dem Kanalnamen erzeugt</b> <span class="muted">(kein Sender-EPG gefunden – ${undated(r.e.g) ? "der Titel stammt" : "Termin und Titel stammen"} aus dem Namen)</span></div>
+        ${undated(r.e.g)
+          ? `<div class="small" style="margin-top:4px">Kein Termin im Namen – <b>${esc(r.e.g[0][2])}</b>${r.e.g[0][3] ? ` · ${esc(r.e.g[0][3])}` : ""}<br><span class="muted">${esc(hhmm(r.e.g[0][0]))} – ${esc(hhmm(r.e.g[r.e.g.length - 1][1]))} als „Sendezeit unbekannt“ im EPG; der nächste Lauf erneuert es.</span></div>`
+          : `<ul class="next" style="margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere">${r.e.g.map(([t, t2, title, sub]) =>
+          `<li>${esc(hhmm(t))} – ${esc(hhmm(t2))}: <b>${esc(title)}</b>${sub ? ` · ${esc(sub)}` : ""}</li>`).join("")}</ul>`}`
       : r.e.x ? `<div class="small muted" style="margin-top:6px">EPG aus dem Kanalnamen: nicht möglich – ${esc(r.e.x)}.</div>` : "";
     const sugg = (r.e.s || []).length
       ? `<div class="small" style="margin-top:8px"><b>Ähnliche Kanäle in deinen Quellen</b> – passt einer? Dann „Verwenden“:</div>

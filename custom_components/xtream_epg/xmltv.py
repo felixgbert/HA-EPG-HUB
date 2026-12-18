@@ -293,7 +293,9 @@ def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, pro
                                             lst.append([int(start.timestamp()), str(shown)[:120]])
                                     for piece in pieces:  # Darts-Session: eine Sendung je Partie
                                         piece.set("channel", oid)
-                                        out.write(ET.tostring(piece, encoding="unicode"))
+                                        text = ET.tostring(piece, encoding="unicode")
+                                        # angereicherte Titel (Spielplan-API) koennen verbotene Zeichen enthalten
+                                        out.write(xml_text(text) if transformed else text)
                                         out.write("\n")
                                     written += len(pieces)
                                     pc = per_channel.setdefault(oid, {})
@@ -318,7 +320,7 @@ def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, pro
                     ET.SubElement(elem, "desc", lang="de").text = desc
                 if rest and rest[0]:
                     ET.SubElement(elem, "category", lang="de").text = rest[0]  # Sportart
-                out.write(ET.tostring(elem, encoding="unicode"))
+                out.write(xml_text(ET.tostring(elem, encoding="unicode")))  # Texte stammen aus Kanalnamen
                 out.write("\n")
                 total += 1
                 if covered.get(oid, stop) <= stop:

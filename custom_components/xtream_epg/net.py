@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import ipaddress
 
 import aiohttp
 from yarl import URL
@@ -14,6 +15,18 @@ class BlockedRedirect(aiohttp.ClientError):
 
 class ResponseTooLarge(aiohttp.ClientError):
     """Antwort groesser als erlaubt."""
+
+
+def is_internal_host(host: str | None) -> bool:
+    """localhost oder IP-Literal aus Loopback/privaten/Link-Local-Netzen (Router, NAS, HA selbst)."""
+    h = (host or "").strip("[]").lower().rstrip(".")
+    if not h or h == "localhost" or h.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa")):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified or ip.is_multicast
 
 
 async def get_safe(
@@ -47,6 +60,10 @@ async def get_safe(
             raise BlockedRedirect("Weiterleitung auf unverschluesseltes http blockiert")
         if same_host_only and (new.host or "").lower() != (current.host or "").lower():
             raise BlockedRedirect("Weiterleitung auf anderen Host blockiert")
+        # Eine Quelle im Internet darf nicht ins Heimnetz umleiten (SSRF: Router, NAS, HA-API ...);
+        # selbst eingetragene lokale Quellen (http://192.168.x.x/epg.xml) duerfen intern weiterleiten.
+        if is_internal_host(new.host) and not is_internal_host(current.host):
+            raise BlockedRedirect("Weiterleitung ins lokale Netz blockiert")
         current = new
     raise BlockedRedirect("Zu viele Weiterleitungen")
 
@@ -72,7 +89,10 @@ def is_transient(err: BaseException) -> bool:
     return isinstance(err, (asyncio.TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError))
 
 
-def check_xmltv(path: str) -> None:
+MAX_UNPACKED = 3 * 1024**3  # wie xmltv.MAX_XML_BYTES: groesser entpackt = Dekompressionsbombe
+
+
+def check_xmltv(path: str, max_unpacked: int = MAX_UNPACKED) -> None:
     """Pruefen, ob die Datei vollstaendiges XMLTV ist - eine Fehlerseite (HTML), eine leere Antwort oder ein
     abgebrochener Download darf die funktionierende Version im Cache nicht ersetzen.
     gzip wird dafuer einmal komplett entpackt (Stream, kein Speicherbedarf), das Ende muss </tv> sein."""
@@ -80,9 +100,12 @@ def check_xmltv(path: str) -> None:
         with open(path, "rb") as fh:
             magic = fh.read(2)
         if magic == b"\x1f\x8b":
-            head, tail = b"", b""
+            head, tail, total = b"", b"", 0
             with gzip.open(path, "rb") as gz:
                 while chunk := gz.read(1 << 20):
+                    total += len(chunk)
+                    if total > max_unpacked:
+                        raise InvalidDownload("Datei entpackt zu groß (über 3 GB) – abgelehnt")
                     if len(head) < 4096:
                         head += chunk[: 4096 - len(head)]
                     tail = (tail + chunk)[-256:]
@@ -92,6 +115,8 @@ def check_xmltv(path: str) -> None:
                 fh.seek(0, 2)
                 fh.seek(max(0, fh.tell() - 256))
                 tail = fh.read()
+    except InvalidDownload:
+        raise
     except (OSError, EOFError, ValueError):
         raise InvalidDownload("Datei beschädigt (gzip unvollständig)") from None
     text = head.lstrip(b"\xef\xbb\xbf \t\r\n").lower()
