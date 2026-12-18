@@ -340,3 +340,42 @@ def test_extra_entries_do_not_break_agreement():
          (5100, "Una casa de locos"), (6900, "Peppa")]
     b = [(1500, "Bob Esponja T13 E15"), (3300, "Una casa de locos T5"), (5100, "Una casa de locos T4")]
     assert agree(a, b) and agree(b, a)
+
+
+# ---------- v0.6 Runde 2: Regionalfenster, Sendepause, PPV ----------
+def test_family_and_variants():
+    from xtream_epg.matcher import family
+    assert family("WDR Bonn") == family("DE - WDR Dortmund") == "wdr"
+    assert family("PLUTO - NBC News Now") == "nbc"
+    assert family("US: CBS (WCBS) NEW YORK") == "cbs"
+    assert "swrbw" in name_keys("JOYN: SWR BADEN-WÜRTTEMBERG ᴿᴬᵂ")
+    assert "magentasport1" in name_keys("DE: MAGENTA SPORT PPV 1")
+
+
+def test_regional_variants_are_not_copies(tmp_path):
+    """WDR-Regionalfenster senden meist dasselbe - das ist kein Fuellmaterial."""
+    same = ["Watzmann ermittelt", "WDR aktuell", "Lokalzeit"]
+    s0 = xmltv({"wdrbonn.de": "WDR Bonn", "wdrdo.de": "WDR Dortmund", "wdrdu.de": "WDR Duisburg"},
+               {"wdrbonn.de": same, "wdrdo.de": same, "wdrdu.de": same})
+    _, rep = build(tmp_path, [s0], [chan(1, "DE: WDR Bonn"), chan(2, "DE: WDR Dortmund"), chan(3, "DE: WDR Duisburg")])
+    assert all(rep["epg"][r["out"]]["m"] for r in rep["channels"])
+
+
+def test_sendepause_does_not_merge_channels():
+    from xtream_epg.consensus import agree
+    a = [(0, "Sendepause"), (14400, "Sendepause"), (28800, "Sendepause")]
+    assert not agree(a, list(a))  # nur Sendepausen sind kein Beleg fuer denselben Sender
+
+
+def test_real_programme_wins_tie_against_sendepause(tmp_path):
+    s0 = xmltv({"bl3.a": "Sky Sport Bundesliga 3"}, {"bl3.a": ["Sendepause", "Sendepause", "Sendepause"]})
+    s1 = xmltv({"bl3.b": "Sky Sport Bundesliga 3"}, {"bl3.b": ["Es folgt", "Live 2. BL", "Bundesliga Highlights"]})
+    _, rep = build(tmp_path, [s0, s1], [chan(1, "WOW: SKY SPORT BUNDESLIGA 3")])
+    assert rep["epg"][rep["channels"][0]["out"]]["m"][0][1] == "bl3.b"
+
+
+def test_event_gets_suggestions(tmp_path):
+    s0 = xmltv({"magenta1.de": "MagentaSport Bundesliga Event"}, {"magenta1.de": SPORT})
+    _, rep = build(tmp_path, [s0], [chan(1, "DE: MAGENTA PPV 01 BUNDESLIGA")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert rep["channels"][0]["k"] == "event" and (e["m"] or e["s"])

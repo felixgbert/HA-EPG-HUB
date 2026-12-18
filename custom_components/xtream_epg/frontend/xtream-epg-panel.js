@@ -847,7 +847,7 @@ class XtreamEpgPanel extends HTMLElement {
       r.hasEmpty ? `<span class="tag" title="Mindestens eine Quelle kennt den Kanal, hat aber kein Programm">leer</span>` : "",
     ].join("");
     const state = r.state === "ok" ? "" : r.state === "noprog" ? `<span class="c-warn">keine Programme</span>`
-      : r.state === "event" ? `<span class="c-mut">Event – meist kein EPG</span>`
+      : r.state === "event" ? `<span class="c-mut" title="Events/PPV haben oft kein EPG – falls doch: Kanal öffnen und manuell zuordnen">Event – kein Treffer</span>`
       : r.state === "excluded" ? `<span class="c-mut">Kategorie ausgeschlossen</span>` : `<span class="c-bad">kein Treffer</span>`;
     const next = r.next ? `<span class="next" title="Nächste Sendung">▶ ${hhmm(r.next[0])} ${esc(r.next[1])}</span>` : "";
     const isOpen = this._detail.has(r.i);
@@ -891,7 +891,9 @@ class XtreamEpgPanel extends HTMLElement {
         ${r.e.s.map(([si, id, disp, score]) => `<tr><td>${esc(names[si] ?? "#" + si)}</td><td><code>${esc(id)}</code></td><td>${esc(disp || "–")}</td>
           <td class="num">${Math.round(score * 100)} %</td><td><button class="flat" data-act="use" data-id="${esc(id)}">Verwenden</button></td></tr>`).join("")}
         </tbody></table></div>`
-      : !rows && r.state !== "excluded" && r.state !== "event"
+      : !rows && r.state === "event"
+        ? `<div class="small muted" style="margin-top:6px">Events/PPV haben oft kein eigenes EPG. Kennst du die passende Kanal-ID aus einer deiner Quellen (z. B. aus deiner IPTV-App), trag sie unten bei „Manuell zuordnen“ ein.</div>`
+      : !rows && r.state !== "excluded"
         ? `<div class="small muted" style="margin-top:6px">Auch nichts Ähnliches gefunden – vermutlich führt keine deiner Quellen diesen Sender. Eine Quelle für dieses Land hinzufügen oder die Kategorie ausschließen.</div>` : "";
     return `${info}${terms}${table}${sugg}
       <div class="override-row" data-key="${esc(key)}">

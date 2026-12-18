@@ -36,7 +36,16 @@ PLACEHOLDER_RE = re.compile(
     r"time ?shift(?: ?\d+)?|tba|tbc|tbd|to be (?:announced|confirmed)|n/?a|dummy|epg|closedown|"
     r"keine (?:daten|informationen|sendung|programminformationen?)|programm|programme?|"
     r"sin (?:datos|informaci[oó]n|programaci[oó]n)|informaci[oó]n no disponible|pas de programme|"
-    r"aucun programme|nessun programma|geen (?:informatie|programma))\W*$", re.I)
+    r"aucun programme|nessun programma|geen (?:informatie|programma)|no events?(?: today| scheduled)?|"
+    r"no (?:live )?broadcast|coming soon|stay tuned)\W*$", re.I)
+# Echte, aber nichtssagende Titel: zaehlen beim Abgleich nur halb (sonst "stimmen" alle Sky-Kanaele in der
+# Sendepause ueberein) und verlieren bei Stimmengleichstand gegen echtes Programm
+WEAK_RE = re.compile(r"^\W*(?:sendepause|programmpause|pause|off air|end of transmission|fin des programmes|"
+                     r"cierre de emisi[oó]n|es folgt.*|in k[uü]rze.*|up next.*)\W*$", re.I)
+
+
+def is_weak(title: str) -> bool:
+    return bool(WEAK_RE.match((title or "").strip()))
 
 
 def is_placeholder(title: str) -> bool:
@@ -117,11 +126,14 @@ def probe_sources(
 
 def mark_copies(probes: dict[tuple[int, str], Probe], display_key: Callable[[int, str], str]) -> int:
     """Markiert Kandidaten, deren naechste Sendungen in derselben Quelle bei >= 3 verschiedenen Sendern
-    identisch sind (Fuellmaterial/kaputte Quelle). Sendepausen o. ae. (nur ein Titel) bleiben unberuehrt."""
+    identisch sind (Fuellmaterial/kaputte Quelle). Sendepausen o. ae. (nur ein Titel) bleiben unberuehrt.
+
+    `display_key` liefert die Senderfamilie ('wdr', 'mdr', 'cbs'): Regionalfenster und US-Network-Affiliates
+    senden legitim dasselbe Programm und sind damit KEINE Kopie - nur >= 3 verschiedene Familien zaehlen."""
     by_fp: dict[tuple, list[tuple[int, str]]] = {}
     for key, p in probes.items():
         fp = p.fingerprint()
-        if len(fp) >= 2 and len({_norm_title(t) for _, t in fp}) >= 2:
+        if len(fp) >= 2 and len({_norm_title(t) for _, t in fp if not is_weak(t)}) >= 2:
             by_fp.setdefault((key[0], fp), []).append(key)
     marked = 0
     for keys in by_fp.values():
@@ -159,7 +171,10 @@ def agreement(a: list[tuple[int, str]], b: list[tuple[int, str]], titles_only: b
         for j, (ts2, title2) in enumerate(b):
             if j in used or abs(ts - ts2) > TIME_TOLERANCE:
                 continue
-            s = 1.0 if titles_match(title, title2) else (0.0 if titles_only else 0.5)
+            if titles_match(title, title2):
+                s = 0.5 if is_weak(title) else 1.0
+            else:
+                s = 0.0 if titles_only else 0.5
             if s > best:
                 best, best_j = s, j
         if best_j >= 0:
@@ -268,11 +283,15 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     for i, c in enumerate(live):
         clusters.setdefault(find(i), []).append(c)
 
+    def informative(members: list[Cand]) -> bool:
+        return any(not is_weak(t) for c in members for _, t in probes[c.key].upcoming())
+
     def score(members: list[Cand]) -> tuple:
         b = best_of(members)
         return (
             any(c.method == "override" for c in members),
             vote_count(members, probes),  # unabhaengige Quellen = Stimmen
+            informative(members),  # Gleichstand: echtes Programm vor "Sendepause"
             -RANK[b.method], b.hint, b.score,
             -min(c.source_idx for c in members),  # Gleichstand: hoechste Quellen-Prioritaet
         )

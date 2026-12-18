@@ -15,7 +15,7 @@ from typing import Any
 
 from .consensus import Decision, decide, mark_copies, probe_sources
 from .debug import write_debug
-from .matcher import (OutChannel, ProviderChannel, Suggester, classify, find_candidates, name_keys, normalize,
+from .matcher import (OutChannel, ProviderChannel, Suggester, classify, family, find_candidates, name_keys,
                       split_prefix, shared_junk_ids)
 from .xmltv import build_xmltv, index_source
 
@@ -96,7 +96,7 @@ def run_build(
     def display_key(si: int, lid: str) -> str:
         idx = indexes[si]
         cid = idx.ids.get(lid, lid)
-        return normalize(idx.display.get(cid) or cid.rsplit(".", 1)[0])
+        return family(idx.display.get(cid) or cid.rsplit(".", 1)[0]) or cid.lower()
 
     copies = mark_copies(probes, display_key)
     lap("probe")
@@ -107,7 +107,9 @@ def run_build(
 
     # Vorschlaege ("aehnliche Kanaele") fuer echte Kanaele ohne jeden Treffer - nur Anzeige im Panel
     suggestions: dict[int, list] = {}
+    # Echte Kanaele zuerst, danach Events/PPV (haben manchmal doch EPG, z. B. Magenta Sport PPV)
     todo = [gi for gi, (g, d) in enumerate(zip(groups, decisions)) if g.kind == "channel" and not d.chosen]
+    todo += [gi for gi, (g, d) in enumerate(zip(groups, decisions)) if g.kind == "event" and not d.chosen]
     if todo:
         prog("decide", 0.3, f"Vorschläge für {len(todo)} Kanäle")
         sug = Suggester(indexes)

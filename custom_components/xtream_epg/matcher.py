@@ -60,6 +60,12 @@ _COLON_TAG_RE = re.compile(r"^\s*(?P<tag>[^\s:][^:]{0,9}?)\s*:\s+(?=\S)")
 # Quellen-Schreibweise "PLUTO - 48 Hours", "AHL - Team" -> zusaetzlicher Schluessel ohne Kuerzel
 _DASH_TAG_RE = re.compile(r"^\s*[A-Z][A-Z0-9]{1,5}\s+[-–]\s+(?=\S)")
 _BRACKETS_RE = re.compile(r"\([^)]*\)|\[[^\]]*\]")
+# Regionalfenster: "SWR Baden-Wuerttemberg" heisst in Quellen oft "SWR BW" (Schluessel nach Umlaut-Ersetzung)
+_REGION_ABBR = {
+    "badenwuerttemberg": "bw", "rheinlandpfalz": "rp", "nordrheinwestfalen": "nrw", "niedersachsen": "nds",
+    "schleswigholstein": "sh", "mecklenburgvorpommern": "mv", "sachsenanhalt": "sa", "thueringen": "th",
+}
+_EVENT_WORDS = frozenset({"ppv", "payperview", "event", "events"})
 # Hochgestellte/kleine Zusatz-Tags der Anbieter (ᴿᴬᵂ, ᴴᴰ, ⁶⁰ᶠᵖˢ, ⱽᴵᴾ, ᶜᶦᵗʸ) - nie Teil des Sendernamens
 _SUP_RANGES = ((0x02B0, 0x02FF), (0x1D2C, 0x1D6A), (0x1D78, 0x1D78), (0x1D9B, 0x1DBF), (0x2070, 0x209F),
                (0x2C7C, 0x2C7D), (0xA770, 0xA770), (0xA7F8, 0xA7F9), (0x00B2, 0x00B3), (0x00B9, 0x00B9))
@@ -199,11 +205,31 @@ def name_keys(name: str) -> list[str]:
             keys.append("".join(t)[:150])
         if len(toks) > 1 and toks[-1] == "plus" and len("".join(toks[:-1])) >= 3:
             keys.append("".join(toks[:-1])[:150])
+    for k in list(keys):
+        for long_, short in _REGION_ABBR.items():
+            if long_ in k:
+                keys.append(k.replace(long_, short))
+    toks = _rest_tokens(rest)
+    if len(toks) > 1 and any(t in _EVENT_WORDS for t in toks):  # "MAGENTA SPORT PPV 1" -> "magentasport1"
+        rest_toks = [t for t in toks if t not in _EVENT_WORDS]
+        if any(not t.isdigit() for t in rest_toks):
+            keys.append("".join(rest_toks)[:150])
     out: list[str] = []
     for k in keys:
         if k and k not in out:
             out.append(k)
     return out
+
+
+def family(name: str) -> str:
+    """Senderfamilie = erstes Wort ohne Kuerzel: 'WDR Bonn' / 'WDR Dortmund' -> 'wdr',
+    'PLUTO - NBC News Now' -> 'nbc', 'US: CBS (WCBS) NEW YORK' -> 'cbs'."""
+    _, rest = split_prefix((name or "")[:300])
+    m = _DASH_TAG_RE.match(rest)
+    if m:
+        rest = rest[m.end():]
+    toks = [t for t in _rest_tokens(rest) if not t.isdigit()]
+    return toks[0] if toks else ""
 
 
 def clean_name(name: str) -> str:
@@ -335,12 +361,15 @@ def shared_junk_ids(channels: list[ProviderChannel], kinds: list[str] | None = N
     diese mindestens die Haelfte der Kanaele ausmachen.
     """
     by_id: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    fam: dict[str, str] = {}
     for ci, ch in enumerate(channels):
         if kinds and kinds[ci] == "header":
             continue
         e = clean_epg_id(ch.epg_id).lower()
         if e:
-            by_id[e][normalize(ch.name)] += 1
+            k = normalize(ch.name)
+            by_id[e][k] += 1
+            fam.setdefault(k, family(ch.name))
     junk: set[str] = set()
     for e, cnt in by_id.items():
         if len(cnt) < 3:
@@ -350,7 +379,7 @@ def shared_junk_ids(channels: list[ProviderChannel], kinds: list[str] | None = N
         sm.set_seq2(top)
         odd_keys = odd_n = 0
         for k, n in cnt.items():
-            if k == top or (top and (top in k or k in top)):
+            if k == top or (top and (top in k or k in top)) or (fam.get(k) and fam.get(k) == fam.get(top)):
                 continue
             sm.set_seq1(k)
             if sm.ratio() < 0.6:
