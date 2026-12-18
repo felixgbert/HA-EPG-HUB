@@ -37,7 +37,7 @@ https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz
 # https://epgshare01.online/epgshare01/epg_ripper_ALL_SOURCES1.xml.gz
 """
 
-HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (HomeAssistant XtreamEPGHub/0.1)"}
+HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (HomeAssistant XtreamEPGHub/1.0)"}
 
 # Dispatcher-Signal fuer Status-/Fortschrittsaenderungen (Panel); .format(entry_id)
 SIGNAL_STATUS = "xtream_epg_status_{}"

@@ -86,6 +86,16 @@ def test_majority_wins_over_priority(tmp_path):
     assert "Fussball Live" in out and "Kochen" not in out
 
 
+def test_only_top_five_sources_vote(tmp_path):
+    """7 Quellen finden den Kanal: abgestimmt wird nur von den 5 mit hoechster Prioritaet (3:2 statt 3:4)."""
+    srcs = [xmltv({f"s{i}.x": "Sport Eins"}, {f"s{i}.x": SPORT if i < 3 else COOKING}) for i in range(7)]
+    _, rep = build(tmp_path, srcs, [chan(1, "DE: Sport Eins")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[1] for m in e["m"]] == ["s0.x", "s1.x", "s2.x"]
+    assert e["c"] == "consensus" and e["v"] == [3, 5]
+    assert {r[1] for r in e["r"] if r[5] == "disagree"} == {"s3.x", "s4.x", "s5.x", "s6.x"}
+
+
 def test_empty_source_is_skipped(tmp_path):
     s0 = xmltv({"ard.de": "Das Erste"}, {})  # Kanal vorhanden, Programm leer
     s1 = xmltv({"daserste.x": "Das Erste"}, {"daserste.x": ["Tagesschau", "Wetter", "Krimi"]})
@@ -638,6 +648,15 @@ def test_openligadb_darts_session_and_merge():
     en = Enricher({"ol/darts": darts})
     e, start, stop = _prog("Darts: WM", 0.75, 3.5)  # Session 12:45-16:15 -> zwei Partien, Abendpartie nicht
     assert en(e, start, stop) and e.findtext("sub-title") == "Peter Wright vs. Henry Coates · Ryan Joyce vs. Leon Weber"
+    # Session wird je Partie zerlegt: Paarung im Titel (TV-Apps zeigen oft nur den Titel)
+    # Vorbericht 12:45-13:00 behaelt den Originaltitel
+    assert [p.findtext("title") for p in en.pieces] == ["Darts: WM", "Peter Wright vs. Henry Coates – PDC Darts WM",
+                                                        "Ryan Joyce vs. Leon Weber – PDC Darts WM"]
+    pre, first, second = en.pieces
+    assert pre.get("stop") == first.get("start") == (NOW + timedelta(hours=1)).strftime("%Y%m%d%H%M%S +0000")
+    assert first.get("stop") == second.get("start")
+    assert second.get("stop") == stop.strftime("%Y%m%d%H%M%S +0000")
+    assert first.findtext("sub-title") == "Darts: WM · Partie 1/2"
     e, start, stop = _prog("Darts Features", 0.75, 2)
     assert en(e, start, stop) is None
     # OpenLigaDB vor ESPN; doppelte Spiele (zwei Turnierlisten) nur einmal
@@ -653,3 +672,67 @@ def test_other_sport_words():
     en = Enricher({"soccer/ger.1": parse_scoreboard(SCOREBOARD)[1:]})
     e, start, stop = _prog("Handball-Bundesliga", 7.5, 2)
     assert en(e, start, stop) is None and en.skipped["Highlights/Magazin/andere Sportart"] == 1
+
+
+def test_sport_of_events_and_rewrites():
+    from xtream_epg.events import parse_event, programmes
+    from xtream_epg.sports import Enricher, find_fixture, guess_sport, parse_openligadb
+    assert guess_sport("BBC COBURG VS. BASKETBALL LÖWEN ERFURT") == "Basketball"
+    assert guess_sport("TUG WEIHNACHTSSCHAUTURNEN 2026") == "Turnen"
+    assert guess_sport("UFC 300") == "Kampfsport (MMA)" and guess_sport("Kochshow") == ""
+    dels = {"ol/del": parse_openligadb(DEL_DAY)}
+    fx = find_fixture(dels, "STRAUBING TIGERS - PINGUINS BREMERHAVEN", NOW + timedelta(hours=7))
+    assert fx and fx[1] == "DEL" and fx[2] == "Eishockey"
+    assert find_fixture(dels, "STRAUBING TIGERS - KÖLNER HAIE", NOW + timedelta(hours=7)) is None  # andere Paarung
+    ev, _ = parse_event("LIVE | STRAUBING TIGERS - PINGUINS BREMERHAVEN | Fri 18 Dec 20:30 CET | DE: DYN PPV 1",
+                        NOW, "Europe/Berlin")
+    items = programmes(ev, NOW - timedelta(days=1), NOW + timedelta(days=7), "Europe/Berlin", fx[2], fx[1])
+    assert items[-1][3] == "Eishockey · DEL" and items[-1][5] == "Eishockey"
+    # Umschreiben setzt die Sportart als <category>
+    en = Enricher(dels)
+    e, start, stop = _prog("Eishockey: PENNY DEL", 7.25, 3)
+    ET.SubElement(e, "desc").text = "Aus dem Eisstadion am Pulverturm in Straubing"
+    assert en(e, start, stop) and e.findtext("category") == "Eishockey"
+
+
+def test_callsigns_interleaved_sources_and_duplicates(tmp_path):
+    from xtream_epg.matcher import ProviderChannel, callsign_keys, display_country, find_candidates, is_foreign
+    from xtream_epg.xmltv import index_source
+    assert callsign_keys("US: NBC 4 (WNBC) NEW YORK (A)") == ["cs:wnbc"]
+    assert callsign_keys("TV: CHICAGO, IL WBBM CBS 2 A3 HD") == ["cs:wbbm"]
+    assert callsign_keys("US: NBC 12 (KBMT-DT2) BEAUMONT") == ["cs:kbmt#2"]
+    assert callsign_keys("WNBC-DT.us_locals1") == ["cs:wnbc"] and callsign_keys("WKEF-DT2.us_locals1") == ["cs:wkef#2"]
+    assert callsign_keys("US: NBC BRAVO (WEST)") == [] and callsign_keys("RK: KIDS TV") == []
+    assert display_country("Relax [CZ]") == "cz" and display_country("MX - Azteca 7") == "mx"
+    assert is_foreign("ch", "589106", "cz") and not is_foreign("cz", "589106", "cz")
+    # Verschachtelte Datei (Kanal, Programme, Kanal, ...) wie bei i.mjh.nz: alle Kanaele finden
+    body = "".join(f'<channel id="c{i}"><display-name>Sender {i}</display-name></channel>'
+                   f'<programme channel="c{i}" start="20261218120000 +0000" stop="20261218130000 +0000">'
+                   f'<title>T</title></programme>' for i in range(3))
+    f = tmp_path / "i.xml"
+    f.write_text(f'<?xml version="1.0"?><tv>{body}<channel id="WNBC-DT.us_locals1"/></tv>', encoding="utf-8")
+    idx = index_source(str(f), 0, "i")
+    assert {"c0", "c1", "c2", "wnbc-dt.us_locals1"} <= set(idx.ids)
+    groups, assign = find_candidates([ProviderChannel(1, "US: NBC 4 (WNBC) NEW YORK (H)", hint="us")], [idx])
+    assert [c.src_id for c in groups[assign[0]].cands.values()] == ["WNBC-DT.us_locals1"]
+
+
+def test_foreign_member_of_winning_cluster_not_written_and_duplicates_skipped():
+    from xtream_epg.consensus import Probe, decide
+    from xtream_epg.matcher import Cand, Group
+    from xtream_epg.xmltv import _is_duplicate, _title_key
+    g = Group(epg_id="")
+    ts = int(NOW.timestamp())
+    probes = {}
+    for si, cid, foreign in ((0, "Cartoonito.hu", True), (1, "Cartoonito.de", False)):
+        c = Cand(si, cid, "name", foreign=foreign)
+        g.add(c)
+        p = probes[c.key] = Probe(count=3, real=3)
+        p.heap = [(-(ts + i * 1800), f"Folge {i}") for i in range(3)]
+    d = decide(g, probes)
+    assert [c.src_id for c in d.chosen] == ["Cartoonito.de"]  # gleiches Programm, aber deutsche Quelle schreibt
+    assert any(c.src_id == "Cartoonito.hu" and why == "foreign" for c, why in d.rejected)
+    seen = {100: _title_key("The Iris Affair")}
+    assert _is_duplicate(seen, 100, _title_key("Anything"))  # gleiche Startminute
+    assert _is_duplicate(seen, 101, _title_key("The Iris Affair"))  # 14:29 / 14:30 gleicher Titel
+    assert not _is_duplicate(seen, 101, _title_key("Nachrichten"))

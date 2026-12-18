@@ -33,7 +33,7 @@ class EpgView(HomeAssistantView):
         if coordinator is None or filename not in ("epg.xml", "epg.xml.gz"):
             return web.Response(status=404, headers=_HEADERS)
         path = coordinator.epg_path if filename == "epg.xml" else coordinator.gz_path
-        if not os.path.isfile(path):
+        if not await self.hass.async_add_executor_job(os.path.isfile, path):  # kein Datei-I/O im Event-Loop
             return web.Response(status=503, text="EPG wird noch erstellt.", headers=_HEADERS)
         ctype = "application/xml; charset=utf-8" if filename == "epg.xml" else "application/gzip"
         return web.FileResponse(path, headers={**_HEADERS, "Content-Type": ctype})

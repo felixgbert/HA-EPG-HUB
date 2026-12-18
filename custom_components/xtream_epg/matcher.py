@@ -230,6 +230,42 @@ def name_keys(name: str) -> list[str]:
     return out
 
 
+# US-Rufzeichen ("NBC 4 (WNBC) NEW YORK", "CHICAGO, IL WBBM CBS 2", "KBMT-DT2") <-> Quellen-IDs ("WNBC-DT.us_locals1")
+_NETWORKS = frozenset({"nbc", "cbs", "abc", "fox", "pbs", "cw", "ind", "mnt", "my", "telemundo", "univision",
+                       "unimas", "telefutura", "estrella", "azteca", "ion", "metv", "mynetwork"})
+_CALLSIGN_STOP = frozenset({"west", "kids", "wild", "world", "wow", "wwe", "kiss", "work", "wine", "wise", "wish",
+                            "kool", "kent", "wave_", "whiz_"})
+_CALLSIGN_TOKEN_RE = re.compile(r"^([kw][a-z]{2,3})(?:-(?:dt|tv|cd|ld|d|hd)(\d?))?$")
+_CALLSIGN_ID_RE = re.compile(r"^([kw][a-z]{2,3})-(?:dt|tv|cd|ld|d|hd)(\d?)_?\.", re.I)
+CALLSIGN_PREFIX = "cs:"
+
+
+def callsign_keys(text: str) -> list[str]:
+    """Rufzeichen-Schluessel ("cs:wnbc", Unterkanal "cs:kbmt#2"). Ein Wort zaehlt nur als Rufzeichen, wenn es in
+    Klammern steht, ein -DT/-TV/-CD/-LD-Suffix hat oder direkt neben einem Network-Namen steht - so wird
+    "KIDS" oder "WEST" nicht zum Sender."""
+    if not text:
+        return []
+    low = text.lower()
+    m = _CALLSIGN_ID_RE.match(low)
+    if m:  # Quellen-ID "WNBC-DT.us_locals1" / "WKEF-DT2.us_locals1"
+        return [CALLSIGN_PREFIX + m.group(1) + (f"#{m.group(2)}" if m.group(2) and m.group(2) != "1" else "")]
+    bracketed = {t for grp in re.findall(r"[(\[]([^)\]]*)[)\]]", low) for t in re.findall(r"[a-z0-9-]+", grp)}
+    toks = re.findall(r"[a-z0-9]+(?:-[a-z]+\d?)?", low)
+    out: list[str] = []
+    for i, tok in enumerate(toks):
+        m = _CALLSIGN_TOKEN_RE.match(tok)
+        if not m or m.group(1) in _CALLSIGN_STOP or m.group(1) in _NETWORKS:
+            continue
+        near = {t.split("-")[0] for t in toks[max(0, i - 2):i + 3]}
+        if not ("-" in tok or tok in bracketed or near & _NETWORKS):
+            continue
+        key = CALLSIGN_PREFIX + m.group(1) + (f"#{m.group(2)}" if m.group(2) and m.group(2) != "1" else "")
+        if key not in out:
+            out.append(key)
+    return out
+
+
 def plain_text(s: str) -> str:
     """Ohne hochgestellte Anbieter-Tags, klein geschrieben - fuer Stichwortsuche in Kategorien."""
     return unicodedata.normalize("NFKC", _strip_tags(s or "")).lower()
@@ -272,15 +308,31 @@ def country_hint(name: str, epg_id: str, fallback: str = "") -> str | None:
 # Laender, die sich EPG-IDs sinnvoll teilen (deutschsprachig, britisch/irisch, arabisch, Balkan)
 _REGIONS = [{"de", "at", "ch"}, {"uk", "gb", "ie"}, {"us", "ca"},
             {"ar", "sa", "ae", "eg", "kw", "qa", "iq", "jo", "lb", "ma", "dz", "tn", "sy"},
-            {"ex", "rs", "hr", "ba", "si", "mk", "me"}, {"afr", "za", "ng", "ke"}]
+            {"ex", "rs", "hr", "ba", "si", "mk", "me"}, {"afr", "za", "ng", "ke"},
+            {"asia", "in", "pk", "bd", "lk", "np"}, {"asia", "ph", "th", "my", "id", "sg", "vn", "hk", "tw", "cn"},
+            {"latam", "mx", "co", "cl", "pe", "ve", "ec", "uy", "cr", "do", "sv", "pa"}, {"ku", "iq"}]
 
 
-def is_foreign(hint: str | None, cid: str) -> bool:
-    """Kanal-ID endet auf ein ANDERES Land als der Provider-Kanal ("DE: DAZN 2" vs "DAZN2.es")."""
-    if not hint or "." not in cid:
+_DISPLAY_CC_RE = re.compile(r"\[([A-Za-z]{2,3})\]\s*$|^([A-Z]{2,3})\s+[-|]\s+\S")
+
+
+def display_country(display: str) -> str:
+    """Land aus dem Anzeigenamen einer Quelle: "Relax [CZ]" (epg.pw), "MX - Azteca 7" (iptv-epg.org)."""
+    m = _DISPLAY_CC_RE.search(display or "")
+    if not m:
+        return ""
+    return _CC.get((m.group(1) or m.group(2)).lower(), "")
+
+
+def is_foreign(hint: str | None, cid: str, cc: str = "") -> bool:
+    """Kanal-ID endet auf ein ANDERES Land als der Provider-Kanal ("DE: DAZN 2" vs "DAZN2.es").
+    `cc`: Land aus dem Anzeigenamen, wenn die ID keins verraet (epg.pw: "12345" = "Relax [CZ]")."""
+    if not hint:
         return False
-    sfx = cid.rsplit(".", 1)[1].lower()
-    code = _CC.get(sfx)
+    sfx = cid.rsplit(".", 1)[1].lower() if "." in cid else ""
+    code = _CC.get(sfx) if sfx else None
+    if code is None and cc:
+        sfx, code = cc, cc
     if code is None or code == hint:
         return False
     return not any(hint in r and (code in r or sfx in r) for r in _REGIONS)
@@ -303,6 +355,7 @@ class SourceIndex:
     names: dict[str, list[str]] = field(default_factory=dict)  # name key -> ids
     display: dict[str, str] = field(default_factory=dict)      # id -> first display-name
     icons: dict[str, str] = field(default_factory=dict)        # id -> icon url
+    countries: dict[str, str] = field(default_factory=dict)    # id -> Land aus dem Anzeigenamen ("[CZ]")
 
 
 @dataclass
@@ -453,6 +506,7 @@ def find_candidates(
         key = keys[0] if keys else ""
         if "." in epg_l:
             keys += [k for k in name_keys(epg_l.rsplit(".", 1)[0]) if k not in keys]
+        keys += [k for k in callsign_keys(ch.name) if k not in keys]  # US-Lokalsender
         hint = country_hint(ch.name, epg_l, ch.hint)
 
         if kind == "header":
@@ -486,8 +540,8 @@ def find_candidates(
             found: list[Cand] = []
 
             def add(cid: str, method: str, score: float = 1.0) -> None:
-                found.append(Cand(s.idx, cid, method, score, bool(hint) and cid.lower().endswith("." + hint),
-                                  method not in ("override", "id") and is_foreign(hint, cid)))
+                found.append(Cand(s.idx, cid, method, score, bool(hint) and (cid.lower().endswith("." + hint) or s.countries.get(cid) == hint),
+                                  method not in ("override", "id") and is_foreign(hint, cid, s.countries.get(cid, ""))))
 
             if ov and ov.lower() in s.ids:
                 add(s.ids[ov.lower()], "override")

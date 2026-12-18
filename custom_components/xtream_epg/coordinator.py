@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import os
 import secrets
@@ -16,11 +17,14 @@ from urllib.parse import urlparse
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.network import NoURLAvailableError, get_url
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -33,7 +37,7 @@ from .const import (
 )
 from .engine import run_build
 from .matcher import normalize
-from .net import ResponseTooLarge, get_safe
+from .net import InvalidDownload, ResponseTooLarge, check_xmltv, get_safe, is_transient
 from .sports import fetch_fixtures
 from .util import describe_error, is_valid_source, redact_url
 from .xtream import XtreamAuthError, XtreamClient, XtreamError
@@ -48,6 +52,9 @@ STAGES = {
 MAX_SOURCES = 30
 MAX_URL_LEN = 2048
 PROVIDER_ID = "provider"
+RETRY_DELAYS = (5, 30)  # Sekunden vor dem 2. und 3. Download-Versuch (nur bei voruebergehenden Fehlern)
+FAILURES_FOR_ISSUE = 3  # so viele fehlgeschlagene Laeufe in Folge -> Hinweis unter Einstellungen -> Reparaturen
+STALE_TEMP_SECONDS = 3600  # verwaiste Temp-Dateien (Absturz waehrend eines Laufs) nach 1 h loeschen
 
 
 class BuildCancelled(Exception):
@@ -105,10 +112,15 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.report_path = os.path.join(base, f"{entry.entry_id}_report.json")
         self.debug_path = os.path.join(base, f"{entry.entry_id}_debug.md")
         self._statuses: list[dict[str, Any]] = []
+        self._failures = 0  # fehlgeschlagene Laeufe in Folge (fuer den Reparatur-Hinweis)
+        self._unsub_start: CALLBACK_TYPE | None = None
+        self._have_output = False  # EPG-Dateien beim Laden vorhanden (fuer async_start, ohne I/O im Event-Loop)
 
     # ---------- Persistenz ----------
     async def async_load(self) -> None:
         await self.hass.async_add_executor_job(_make_dirs, self.cache_dir, self.local_dir)
+        await self.hass.async_add_executor_job(
+            _remove_stale_temp, (os.path.dirname(self.epg_path), self.cache_dir), self.config_entry.entry_id)
         stored = await self._store.async_load() or {}
         self.channels = stored.get("channels", [])
         self.categories = stored.get("categories", [])
@@ -116,6 +128,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.sources = stored.get("sources") or self._sources_from_options()
         self.excluded_categories = set(stored.get("excluded_categories", []))
         self.data = stored.get("stats") or {}
+        self._have_output = await self.hass.async_add_executor_job(
+            lambda: os.path.isfile(self.epg_path) and os.path.isfile(self.gz_path))
 
     def _sources_from_options(self) -> list[dict[str, Any]]:
         """Einmalige Uebernahme aus den alten Optionen (Textfeld); auskommentierte Zeilen -> deaktiviert."""
@@ -130,12 +144,18 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 result.append({"id": secrets.token_hex(6), "url": url, "enabled": enabled})
         return result
 
+    def _snapshot(self) -> dict[str, Any]:
+        return {"channels": self.channels, "categories": self.categories, "overrides": self.overrides,
+                "sources": self.sources, "excluded_categories": sorted(self.excluded_categories),
+                "stats": self.data}
+
     def _save(self) -> None:
-        self._store.async_delay_save(
-            lambda: {"channels": self.channels, "categories": self.categories, "overrides": self.overrides,
-                     "sources": self.sources, "excluded_categories": sorted(self.excluded_categories),
-                     "stats": self.data}, 5
-        )
+        self._store.async_delay_save(self._snapshot, 5)
+
+    async def async_flush(self) -> None:
+        """Ausstehende Aenderungen sofort schreiben (beim Entladen) - sonst liest ein Reload kurz nach einem
+        Lauf den alten Stand und baut unnoetig alles neu."""
+        await self._store.async_save(self._snapshot())
 
     # ---------- Quellenverwaltung (Panel) ----------
     def _source_names(self) -> dict[str, str]:
@@ -229,6 +249,50 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def cancel(self) -> None:
         """Laufenden Build beim Entladen abbrechen (der Executor-Thread prueft das Flag regelmaessig)."""
         self._cancel.set()
+        if self._unsub_start:
+            self._unsub_start()
+            self._unsub_start = None
+
+    def resume(self) -> None:
+        """Entladen ist fehlgeschlagen - Coordinator bleibt aktiv."""
+        self._cancel.clear()
+
+    def config_signature(self) -> str:
+        """Fingerabdruck aller Einstellungen, die das Ergebnis beeinflussen (nicht der URL-Token)."""
+        data = self.config_entry.data
+        raw = json.dumps([dict(self.config_entry.options), data.get(CONF_SERVER), data.get(CONF_USERNAME)],
+                         sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+    @callback
+    def async_start(self) -> None:
+        """Erster Lauf nach dem Laden: nicht bei jedem HA-Neustart alles neu herunterladen.
+        Ist das gespeicherte EPG noch frisch und mit denselben Einstellungen gebaut, wird der Lauf erst
+        faellig, wenn das Intervall abgelaeuft; sonst startet er, sobald Home Assistant hochgefahren ist."""
+        last = dt_util.parse_datetime(str((self.data or {}).get("last_update") or ""))
+        fresh = (
+            last is not None
+            and (self.data or {}).get("config_sig") == self.config_signature()
+            and self._have_output
+        )
+        due = 0.0
+        if fresh and self.update_interval:
+            due = (last + self.update_interval - dt_util.utcnow()).total_seconds()
+
+        @callback
+        def _go(_now: Any = None) -> None:
+            self._unsub_start = None
+            self.trigger_refresh()
+
+        if due > 60:
+            _LOGGER.debug("EPG noch aktuell - naechster Lauf in %.0f min", due / 60)
+            self._unsub_start = async_call_later(self.hass, due, _go)
+        else:
+            @callback
+            def _started(_hass: HomeAssistant) -> None:  # @callback: laeuft im Event-Loop, nicht im Executor
+                _go()
+
+            self._unsub_start = async_at_started(self.hass, _started)
 
     # ---------- Status / Fortschritt (Panel) ----------
     @callback
@@ -243,6 +307,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if changed or now - self._last_push >= 0.5:  # max. 2 Updates/s an die Oberflaeche
             self._last_push = now
             async_dispatcher_send(self.hass, self.signal)
+        if changed:
+            self.async_update_listeners()  # Status-Sensor: "laeuft" + aktuelle Phase
 
     def _progress_threadsafe(self, stage: str, frac: float, detail: str = "") -> None:
         if self._cancel.is_set():
@@ -309,7 +375,11 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _fetch_source(
         self, url: str, credentialed: bool, keep: set[str], name: str, pos: int, count: int,
     ) -> tuple[str | None, str, str | None]:
-        """Quelle laden -> (Pfad oder None, Status ok/cached/failed, Fehlertext)."""
+        """Quelle laden -> (Pfad oder None, Status ok/unchanged/cached/failed, Fehlertext).
+
+        Zuverlaessigkeit: bis zu 3 Versuche bei voruebergehenden Fehlern, bedingte Abfrage (ETag /
+        Last-Modified -> unveraenderte Dateien werden nicht erneut geladen), Pruefung auf echtes XMLTV,
+        bevor die zwischengespeicherte Version ersetzt wird."""
         label = redact_url(url)
         self._set_progress("download", pos / count, name)
         if url.startswith("/"):
@@ -321,48 +391,93 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         key = str(self.config_entry.data.get(CONF_TOKEN, "")).encode()
         digest = hmac.new(key, url.encode(), hashlib.sha256).hexdigest()[:16]
         dest = os.path.join(self.cache_dir, f"{self.config_entry.entry_id}_{digest}.dat")
-        keep.add(dest)
-        tmp = f"{dest}.{secrets.token_hex(4)}.part"
-        try:
-            # credentialed=True (Provider-URL mit Passwort): Redirects nur auf denselben Host
-            resp = await get_safe(
-                self._session, url, same_host_only=credentialed, headers=HTTP_HEADERS,
-                timeout=aiohttp.ClientTimeout(total=1800, sock_read=120),
-            )
-            async with resp:
-                resp.raise_for_status()
-                length = resp.content_length or 0
-                fh = await self.hass.async_add_executor_job(open, tmp, "wb")
-                size = 0
+        meta_path = f"{dest}.meta"
+        keep.update((dest, meta_path))
+        have = await self.hass.async_add_executor_job(os.path.isfile, dest)
+        cond: dict[str, str] = {}
+        if have:
+            meta = await self.hass.async_add_executor_job(_read_json, meta_path)
+            if meta.get("etag"):
+                cond["If-None-Match"] = str(meta["etag"])
+            if meta.get("last_modified"):
+                cond["If-Modified-Since"] = str(meta["last_modified"])
+        last_err: BaseException | None = None
+        attempts = len(RETRY_DELAYS) + 1
+        for attempt in range(attempts):
+            if attempt:
+                self._set_progress("download", pos / count, f"{name} – neuer Versuch {attempt + 1}/{attempts}")
                 try:
-                    async for chunk in resp.content.iter_chunked(512 * 1024):
-                        if self._cancel.is_set():
-                            raise BuildCancelled
-                        size += len(chunk)
-                        if size > MAX_DOWNLOAD_BYTES:
-                            raise ResponseTooLarge("Quelle ueberschreitet 1 GiB")
-                        await self.hass.async_add_executor_job(fh.write, chunk)
-                        mb = size / 1048576
-                        if length:
-                            self._set_progress("download", (pos + min(size / length, 1.0)) / count,
-                                               f"{name} – {mb:.1f} / {length / 1048576:.1f} MB")
-                        else:
-                            self._set_progress("download", pos / count, f"{name} – {mb:.1f} MB")
-                finally:
-                    await self.hass.async_add_executor_job(fh.close)
-            await self.hass.async_add_executor_job(os.replace, tmp, dest)
-            return dest, "ok", None
-        except BuildCancelled:
-            await self.hass.async_add_executor_job(_silent_remove, tmp)
-            raise UpdateFailed("EPG-Build abgebrochen") from None
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
-            error = describe_error(err)
-            _LOGGER.warning("Download fehlgeschlagen (%s): %s", label, error)
-            await self.hass.async_add_executor_job(_silent_remove, tmp)
-            if await self.hass.async_add_executor_job(os.path.isfile, dest):
-                _LOGGER.info("Nutze zwischengespeicherte Version von %s", label)
-                return dest, "cached", error
-            return None, "failed", error
+                    await self._sleep(RETRY_DELAYS[attempt - 1])
+                except BuildCancelled:
+                    raise UpdateFailed("EPG-Build abgebrochen") from None
+            tmp = f"{dest}.{secrets.token_hex(4)}.part"
+            try:
+                state = await self._download(url, credentialed, dest, meta_path, tmp, cond, name, pos, count)
+                return dest, state, None
+            except BuildCancelled:
+                await self.hass.async_add_executor_job(_silent_remove, tmp)
+                raise UpdateFailed("EPG-Build abgebrochen") from None
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, InvalidDownload) as err:
+                await self.hass.async_add_executor_job(_silent_remove, tmp)
+                last_err = err
+                if not is_transient(err) or attempt == attempts - 1:
+                    break
+                _LOGGER.info("Download von %s fehlgeschlagen (%s) - neuer Versuch", label, describe_error(err))
+        error = describe_error(last_err) if last_err else "Unbekannter Fehler"
+        _LOGGER.warning("Download fehlgeschlagen (%s): %s", label, error)
+        if have:
+            _LOGGER.info("Nutze zwischengespeicherte Version von %s", label)
+            return dest, "cached", error
+        return None, "failed", error
+
+    async def _sleep(self, seconds: float) -> None:
+        """Warten, aber sofort abbrechen, wenn die Integration entladen wird."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self._cancel.is_set():
+                raise BuildCancelled
+            await asyncio.sleep(min(1.0, end - time.monotonic()))
+
+    async def _download(
+        self, url: str, credentialed: bool, dest: str, meta_path: str, tmp: str, cond: dict[str, str],
+        name: str, pos: int, count: int,
+    ) -> str:
+        """Ein Download-Versuch -> "ok" (neu geladen) oder "unchanged" (HTTP 304, Cache ist aktuell)."""
+        # credentialed=True (Provider-URL mit Passwort): Redirects nur auf denselben Host
+        resp = await get_safe(
+            self._session, url, same_host_only=credentialed, headers={**HTTP_HEADERS, **cond},
+            timeout=aiohttp.ClientTimeout(total=1800, sock_read=120),
+        )
+        async with resp:
+            if resp.status == 304 and cond:
+                await self.hass.async_add_executor_job(_touch, dest)
+                return "unchanged"
+            resp.raise_for_status()
+            length = getattr(resp, "content_length", None) or 0
+            etag, modified = resp.headers.get("ETag"), resp.headers.get("Last-Modified")
+            fh = await self.hass.async_add_executor_job(open, tmp, "wb")
+            size = 0
+            try:
+                async for chunk in resp.content.iter_chunked(512 * 1024):
+                    if self._cancel.is_set():
+                        raise BuildCancelled
+                    size += len(chunk)
+                    if size > MAX_DOWNLOAD_BYTES:
+                        raise ResponseTooLarge("Quelle ueberschreitet 1 GiB")
+                    await self.hass.async_add_executor_job(fh.write, chunk)
+                    mb = size / 1048576
+                    if length:
+                        self._set_progress("download", (pos + min(size / length, 1.0)) / count,
+                                           f"{name} – {mb:.1f} / {length / 1048576:.1f} MB")
+                    else:
+                        self._set_progress("download", pos / count, f"{name} – {mb:.1f} MB")
+            finally:
+                await self.hass.async_add_executor_job(fh.close)
+        await self.hass.async_add_executor_job(check_xmltv, tmp)
+        await self.hass.async_add_executor_job(os.replace, tmp, dest)
+        await self.hass.async_add_executor_job(
+            _write_json, meta_path, {"etag": etag, "last_modified": modified} if (etag or modified) else {})
+        return "ok"
 
     def _scrub(self, text: str | None) -> str | None:
         """Host des Anbieters aus Fehlertexten entfernen (landen im Panel und im Debug-Report)."""
@@ -386,21 +501,46 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._started = dt_util.utcnow().isoformat()
             self._statuses = []
             try:
-                return await self._build()
+                result = await self._build()
             except (UpdateFailed, ConfigEntryAuthFailed) as err:
                 if not self._cancel.is_set():  # Abbruch durch Reload: letzten echten Report behalten
                     await self.hass.async_add_executor_job(self._write_failure_debug, str(err) or type(err).__name__)
+                    self._note_failure(str(err) or type(err).__name__)
                 raise
             except Exception as err:  # noqa: BLE001 - unerwarteter Fehler: trotzdem Debug-Report schreiben
                 _LOGGER.exception("EPG-Lauf mit unerwartetem Fehler abgebrochen")
                 msg = f"Interner Fehler: {type(err).__name__}: {describe_error(err)}"
                 if not self._cancel.is_set():
                     await self.hass.async_add_executor_job(self._write_failure_debug, msg)
+                    self._note_failure(msg)
                 raise UpdateFailed(msg) from err
+            else:
+                self._failures = 0
+                ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
+                return result
             finally:
                 self.progress = {"running": False}
                 # erst nach dem Coordinator-Bookkeeping (last_update_success/last_exception) melden
                 self.hass.loop.call_soon(async_dispatcher_send, self.hass, self.signal)
+                # Entitaeten (Status-Sensor) immer aktualisieren - HA tut das bei Fehler-auf-Fehler nicht selbst,
+                # sonst bliebe der Status nach dem 2. Fehlschlag auf "laeuft" stehen
+                self.hass.loop.call_soon(self.async_update_listeners)
+
+    @property
+    def issue_id(self) -> str:
+        return f"build_failed_{self.config_entry.entry_id}"
+
+    @callback
+    def _note_failure(self, error: str) -> None:
+        """Nach mehreren Fehlschlaegen in Folge einen Hinweis unter Einstellungen -> Reparaturen anlegen."""
+        self._failures += 1
+        if self._failures >= FAILURES_FOR_ISSUE:
+            ir.async_create_issue(
+                self.hass, DOMAIN, self.issue_id, is_fixable=False, severity=ir.IssueSeverity.ERROR,
+                translation_key="build_failed",
+                translation_placeholders={"title": self.config_entry.title, "count": str(self._failures),
+                                          "error": self._scrub(error) or "?"},
+            )
 
     def _write_failure_debug(self, error: str) -> None:
         """Auch bei einem fehlgeschlagenen Lauf einen (kurzen) Debug-Report hinterlassen."""
@@ -459,10 +599,14 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             path, state, error = await self._fetch_source(url, provider, keep, name, i, len(urls))
             error = self._scrub(error)
             info = {
-                "order": i, "id": sid, "name": name, "source": redact_url(url), "status": state, "error": error,
+                "order": i, "id": sid, "name": name, "status": state, "error": error,
+                # Anbieter: nie den Host speichern (die Statistik steht in Sensor-Attributen fuer alle Benutzer)
+                "source": "<anbieter>" if provider else redact_url(url),
                 "kind": "provider" if provider else ("local" if url.startswith("/") else "url"),
                 "seconds": round(time.monotonic() - t_dl, 1),
             }
+            if state == "cached" and path:
+                info["cache_age_h"] = await self.hass.async_add_executor_job(_age_hours, path)
             statuses.append(info)
             self._statuses = statuses
             if path:
@@ -510,6 +654,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         stats["categories"] = len(self.categories)
         stats["duration"] = round(time.monotonic() - t0)
         stats["last_update"] = dt_util.utcnow().isoformat()
+        stats["config_sig"] = self.config_signature()
         self.data = stats
         self._save()
         _LOGGER.info("EPG fertig: %s%% Abdeckung (%s Kanaele, %s Programme)",
@@ -538,3 +683,52 @@ def _silent_remove(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+def _remove_stale_temp(folders: tuple[str, ...], prefix: str) -> None:
+    """Temp-Dateien eines abgebrochenen Laufs (HA-Absturz, Stromausfall) aufraeumen - sie koennen GB gross sein."""
+    cutoff = time.time() - STALE_TEMP_SECONDS
+    for folder in folders:
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            if name.startswith(prefix) and name.endswith((".tmp", ".part")):
+                full = os.path.join(folder, name)
+                try:
+                    if os.path.getmtime(full) < cutoff:
+                        os.remove(full)
+                except OSError:
+                    pass
+
+
+def _read_json(path: str) -> dict[str, Any]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path: str, data: dict[str, Any]) -> None:
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+    except OSError:
+        pass
+
+
+def _touch(path: str) -> None:
+    try:
+        os.utime(path)
+    except OSError:
+        pass
+
+
+def _age_hours(path: str) -> float | None:
+    try:
+        return round((time.time() - os.path.getmtime(path)) / 3600, 1)
+    except OSError:
+        return None

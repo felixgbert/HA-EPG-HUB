@@ -1,0 +1,44 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests und Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Abhängigkeiten
+        run: pip install -r requirements_test.txt
+      - name: Lint (pyflakes)
+        run: python -m pyflakes custom_components/xtream_epg tests
+      - name: Panel-Syntax
+        run: node --check custom_components/xtream_epg/frontend/xtream-epg-panel.js
+      - name: Tests
+        run: python -m pytest -q
+
+  homeassistant:
+    name: Integrationstests (Home Assistant)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Abhängigkeiten
+        run: pip install -r requirements_test_ha.txt
+      - name: Tests
+        run: python -m pytest -q tests_ha -o asyncio_mode=auto
+

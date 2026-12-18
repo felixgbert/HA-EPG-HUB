@@ -12,7 +12,9 @@ const STAGE = {
   build: "EPG erstellen",
   compress: "Komprimieren",
 };
-const SRC_STATUS = { ok: "OK", cached: "Cache (Download fehlgeschlagen)", failed: "Fehlgeschlagen" };
+const STAGE_ORDER = ["playlist", "download", "sports", "index", "match", "probe", "decide", "build", "compress"];
+const SRC_STATUS = { ok: "OK", unchanged: "OK (unverändert)", cached: "Cache (Download fehlgeschlagen)", failed: "Fehlgeschlagen" };
+const TABS = [["overview", "Übersicht"], ["sources", "Quellen"], ["channels", "Kanäle"], ["debug", "Debug"]];
 const FILTERS = [
   ["all", "Alle"],
   ["ok", "Mit EPG"],
@@ -36,7 +38,7 @@ const CONF = {
 };
 const REASON = {
   empty: "Leer", disagree: "Abweichend", duplicate: "Doppelt", override: "Überstimmt (manuell)",
-  placeholder: "Nur Platzhalter", copy: "Kopiertes Programm",
+  placeholder: "Nur Platzhalter", copy: "Kopiertes Programm", foreign: "Gleiches Programm, anderes Land",
 };
 const hhmm = (sec) => new Date(sec * 1000).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const MAX_ROWS = 1500;
@@ -61,7 +63,7 @@ function dur(sec) {
   return sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)} min ${sec % 60} s`;
 }
 
-const CSS = `
+const STYLES = `
 :host { display:block; height:100%; background:var(--primary-background-color,#fafafa); color:var(--primary-text-color,#212121);
   font-family:var(--paper-font-body1_-_font-family, Roboto, sans-serif); --ok:var(--success-color,#43a047);
   --bad:var(--error-color,#db4437); --warn:var(--warning-color,#ffa600); }
@@ -71,6 +73,24 @@ const CSS = `
 .toolbar .title { font-size:20px; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .toolbar select { background:transparent; color:inherit; border:1px solid currentColor; border-radius:6px; padding:4px 8px; font:inherit; }
 .toolbar select option { color:#000; }
+.tabs { display:flex; gap:4px; padding:0 8px; overflow-x:auto; position:sticky; top:56px; z-index:2;
+  background:var(--app-header-background-color, var(--primary-color,#03a9f4)); color:var(--app-header-text-color,#fff); }
+.tabs button { background:transparent; color:inherit; border-radius:0; padding:10px 14px; opacity:.75; border-bottom:2px solid transparent; white-space:nowrap; }
+.tabs button[aria-selected=true] { opacity:1; border-bottom-color:currentColor; font-weight:500; }
+.tabs .badge { display:inline-block; min-width:18px; margin-left:6px; padding:0 5px; border-radius:9px; font-size:11px; line-height:18px;
+  background:var(--warn); color:#fff; text-align:center; }
+section { display:flex; flex-direction:column; gap:16px; min-width:0; }
+section[hidden] { display:none; }
+section > * { min-width:0; }
+.hints { display:flex; flex-direction:column; gap:8px; }
+.hint-item { display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:8px; background:var(--secondary-background-color,#f5f5f5); flex-wrap:wrap; }
+.hint-item .ico { font-size:18px; }
+.hint-item .txt { flex:1; min-width:180px; }
+.hint-item.bad { border-left:4px solid var(--bad); } .hint-item.warn { border-left:4px solid var(--warn); } .hint-item.ok { border-left:4px solid var(--ok); }
+details.more > summary { cursor:pointer; color:var(--secondary-text-color,#727272); padding:4px 0 10px; }
+.stages { display:flex; gap:4px; flex-wrap:wrap; font-size:11px; }
+.stages span { padding:1px 6px; border-radius:4px; background:var(--secondary-background-color,#eee); color:var(--secondary-text-color,#727272); }
+.stages span.done { background:var(--ok); color:#fff; } .stages span.now { background:var(--primary-color,#03a9f4); color:#fff; }
 .content { padding:16px; max-width:1400px; margin:0 auto; display:flex; flex-direction:column; gap:16px; box-sizing:border-box; }
 .card { background:var(--card-background-color,#fff); border-radius:var(--ha-card-border-radius,12px);
   box-shadow:var(--ha-card-box-shadow,none); border:1px solid var(--divider-color,#e0e0e0); padding:16px; }
@@ -162,6 +182,12 @@ tr.rej td { color:var(--secondary-text-color,#727272); }
 .row:focus-visible, .cat-h:focus-visible { outline:2px solid var(--primary-color,#03a9f4); outline-offset:-2px; }
 .row.open { background:var(--secondary-background-color,#f5f5f5); }
 @media (max-width:700px) {
+  .tabs { padding:0; gap:0; } .tabs button { padding:10px 4px; flex:1 1 auto; font-size:14px; }
+  .tabs .badge { margin-left:3px; }
+  .src-table .pill { white-space:normal; }
+  .hint-item { align-items:flex-start; }
+  .hint-item .txt { flex:1 1 220px; min-width:0; }
+  .hint-item button { margin-left:auto; }
   .toolbar { gap:6px; padding:0 4px 0 0; }
   .toolbar .title { font-size:18px; }
   .toolbar .long { display:none; } .toolbar .short { display:inline; }
@@ -275,6 +301,7 @@ class XtreamEpgPanel extends HTMLElement {
     this._renderAll();
     this._subscribe();
     this._loadReport();
+    if (this._tab === "debug") this._showDebug();
   }
 
   _subscribe() {
@@ -301,7 +328,11 @@ class XtreamEpgPanel extends HTMLElement {
     this._renderTiles();
     this._renderSources();
     if (!this._rows) this._renderList();
-    if ((wasRunning && !s.progress.running) || (prevUpdate && prevUpdate !== s.stats?.last_update)) this._loadReport();
+    if ((wasRunning && !s.progress.running) || (prevUpdate && prevUpdate !== s.stats?.last_update)) {
+      this._loadReport();
+      if (this._tab === "debug") this._showDebug();
+      if (wasRunning && !s.progress.running) this._toast(s.error ? "EPG-Lauf fehlgeschlagen" : "EPG neu erstellt ✓");
+    }
   }
 
   async _loadReport() {
@@ -386,21 +417,30 @@ class XtreamEpgPanel extends HTMLElement {
   // ---------- Rendering ----------
   _skeleton() {
     this.shadowRoot.innerHTML = `
-      <style>${CSS}</style>
+      <style>${STYLES}</style>
       <div class="toolbar">
         <span id="menu"></span>
         <div class="title">EPG Hub</div>
-        <select id="entry" hidden></select>
-        <button id="debug-btn" title="Debug-Report des letzten Laufs anzeigen und kopieren (ohne Zugangsdaten)"
-          aria-label="Debug-Info"><span class="long">Debug-Info</span><span class="short">Debug</span></button>
+        <select id="entry" hidden aria-label="Playlist wählen"></select>
         <button id="refresh" disabled title="EPG jetzt neu erstellen" aria-label="Jetzt aktualisieren"><span class="long">Jetzt aktualisieren</span><span class="short">↻</span></button>
       </div>
+      <div class="tabs" role="tablist" id="tabs">${TABS.map(([k, l]) =>
+        `<button role="tab" id="tab-${k}" data-tab="${k}" aria-controls="panel-${k}" aria-selected="false">${l}<span class="badge" hidden></span></button>`).join("")}</div>
       <div class="content">
         <div id="fatal"></div>
         <div class="card status" id="status"><span class="muted">Lade …</span></div>
-        <div class="card" id="debug" hidden></div>
-        <div class="tiles" id="tiles"></div>
-        <div class="card" id="sources"></div>
+        <section id="panel-overview" data-panel="overview" role="tabpanel" aria-labelledby="tab-overview">
+          <div class="card"><h2>Hinweise</h2><div class="hints" id="hints"><span class="muted">Lade …</span></div></div>
+          <div class="tiles" id="tiles"></div>
+          <details class="more"><summary>Weitere Kennzahlen</summary><div class="tiles" id="tiles2"></div></details>
+        </section>
+        <section id="panel-sources" data-panel="sources" role="tabpanel" aria-labelledby="tab-sources" hidden>
+          <div class="card" id="sources"></div>
+        </section>
+        <section id="panel-debug" data-panel="debug" role="tabpanel" aria-labelledby="tab-debug" hidden>
+          <div class="card" id="debug"></div>
+        </section>
+        <section id="panel-channels" data-panel="channels" role="tabpanel" aria-labelledby="tab-channels" hidden>
         <div class="card">
           <h2>Kategorien &amp; Kanäle</h2>
           <div class="controls">
@@ -423,6 +463,7 @@ class XtreamEpgPanel extends HTMLElement {
           <div id="list-notice"></div>
           <div id="list"></div>
         </div>
+        </section>
       </div>`;
     const root = this.shadowRoot;
     this._menu = document.createElement("ha-menu-button");
@@ -431,11 +472,32 @@ class XtreamEpgPanel extends HTMLElement {
     root.getElementById("menu").appendChild(this._menu);
 
     root.getElementById("refresh").addEventListener("click", () => this._refresh());
-    root.getElementById("debug-btn").addEventListener("click", () => this._showDebug());
+    root.getElementById("tabs").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-tab]");
+      if (b) this._setTab(b.dataset.tab);
+    });
+    root.getElementById("tabs").addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft") return;
+      const i = TABS.findIndex(([k]) => k === this._tab);
+      const next = TABS[(i + (ev.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length][0];
+      this._setTab(next);
+      root.getElementById(`tab-${next}`).focus();
+    });
+    root.getElementById("hints").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-goto]");
+      if (!b) return;
+      if (b.dataset.filter) {
+        this._filter = b.dataset.filter;
+        this._renderFilters();
+        this._renderList();
+      }
+      this._setTab(b.dataset.goto);
+    });
     root.getElementById("debug").addEventListener("click", (ev) => {
       if (ev.target.id === "debug-copy") this._copy(root.getElementById("debug-text").value, ev.target);
-      if (ev.target.id === "debug-close") root.getElementById("debug").hidden = true;
+      if (ev.target.id === "debug-reload") this._showDebug();
     });
+    this._setTab(localStorage.getItem("xtream_epg_tab") || "overview");
     root.getElementById("entry").addEventListener("change", (ev) => this._selectEntry(ev.target.value));
     let t;
     root.getElementById("search").addEventListener("input", (ev) => {
@@ -543,6 +605,25 @@ class XtreamEpgPanel extends HTMLElement {
     });
   }
 
+  _setTab(tab) {
+    if (!TABS.some(([k]) => k === tab)) tab = "overview";
+    this._tab = tab;
+    localStorage.setItem("xtream_epg_tab", tab);
+    const root = this.shadowRoot;
+    for (const [k] of TABS) {
+      root.getElementById(`panel-${k}`).hidden = k !== tab;
+      const b = root.getElementById(`tab-${k}`);
+      b.setAttribute("aria-selected", String(k === tab));
+      b.tabIndex = k === tab ? 0 : -1;
+    }
+    if (tab === "debug" && this._entryId) this._showDebug();
+  }
+
+  _toast(message) {
+    // Home-Assistant-eigene Benachrichtigung unten am Bildschirm
+    this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
+  }
+
   _fatal(msg) {
     this.shadowRoot.getElementById("fatal").innerHTML = `<div class="card err">${esc(msg)}</div>`;
     this.shadowRoot.getElementById("status").innerHTML = "";
@@ -583,7 +664,11 @@ class XtreamEpgPanel extends HTMLElement {
         <div class="status-line"><span class="pill run">Läuft</span>
           <b>${esc(STAGE[p.stage] || p.stage)}</b><span class="muted">${esc(p.detail || "")}</span>
           <span style="margin-left:auto"><b>${p.percent ?? 0} %</b></span></div>
-        <div class="bar"><span class="fill" style="width:${p.percent ?? 0}%"></span></div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.percent ?? 0}"><span class="fill" style="width:${p.percent ?? 0}%"></span></div>
+        <div class="stages">${STAGE_ORDER.map((k, i) => {
+          const cur = STAGE_ORDER.indexOf(p.stage);
+          return `<span class="${i < cur ? "done" : i === cur ? "now" : ""}">${esc(STAGE[k])}</span>`;
+        }).join("")}</div>
         <div class="small muted">Gestartet: ${ago(p.started)}</div>`;
     } else {
       const next = st.last_update && s.interval_hours ? new Date(new Date(st.last_update).getTime() + s.interval_hours * 3600e3) : null;
@@ -616,29 +701,59 @@ class XtreamEpgPanel extends HTMLElement {
     const st = this._status?.stats || {};
     const c = this._rows ? this._counts() : null;
     const srcs = (st.sources || []).filter((x) => x.status);
-    const srcOk = srcs.filter((s) => s.status === "ok").length;
+    const srcOk = srcs.filter((s) => s.status === "ok" || s.status === "unchanged").length;
     const srcBad = srcs.length - srcOk;
     const excl = (this._status?.excluded_categories || []).length;
-    const tiles = [
+    const main = [
+      [st.coverage >= 80 ? "ok" : st.coverage >= 50 ? "warn" : "bad", st.coverage != null ? `${st.coverage} %` : "–", "Abdeckung (ohne Events)"],
+      ["ok", c ? fmt(c.ok) : fmt(st.with_epg), c ? "Kanäle mit EPG" : "EPG-Kanäle mit Programmen"],
+      ["bad", c ? fmt(c.none) : fmt(st.unmatched_count), "Kein Treffer"],
+      [c && c.conflict ? "warn" : "", c ? fmt(c.conflict) : "–", "Konflikte (Gleichstand)"],
+      ["", fmt(st.programmes), "Sendungen im EPG"],
+      [srcBad ? "warn" : "", srcs.length ? `${srcOk} / ${srcs.length}` : "–", srcBad ? `Quellen OK (${srcBad} mit Problem)` : "Quellen OK"],
+    ];
+    const more = [
       ["", fmt(st.provider_channels ?? c?.all), "Kanäle (Playlist)"],
       ["", st.categories != null ? `${fmt(st.categories - excl)} / ${fmt(st.categories)}` : "–", "Kategorien im EPG"],
       ["", c ? fmt(c.excluded) : fmt(st.excluded_channels), "Kanäle ausgeschlossen"],
       ["", fmt(st.relevant_channels ?? st.unique_channels), "EPG-Kanäle (relevant)"],
-      ["ok", c ? fmt(c.ok) : fmt(st.with_epg), c ? "Kanäle mit EPG" : "EPG-Kanäle mit Programmen"],
       ["warn", c ? fmt(c.noprog) : "–", "Treffer ohne Programme"],
-      ["bad", c ? fmt(c.none) : fmt(st.unmatched_count), "Kein Treffer"],
       ["", c ? fmt(c.multi) : "–", "Mehrfachtreffer"],
-      [c && c.conflict ? "warn" : "", c ? fmt(c.conflict) : "–", "Konflikte (Gleichstand)"],
       ["", c ? fmt(c.empty) : "–", "Leere Treffer verworfen"],
       ...(st.events_generated != null ? [["", c ? fmt(c.gen) : fmt(st.events_generated), "Events mit EPG aus Kanalname"]] : []),
       ["", c ? fmt(c.event) : fmt(st.event_channels), "Events / 24-7 ohne EPG"],
       ["", fmt(st.header_channels ?? this._headers), "Trennzeilen ignoriert"],
-      [st.coverage >= 80 ? "ok" : st.coverage >= 50 ? "warn" : "bad", st.coverage != null ? `${st.coverage} %` : "–", "Abdeckung (ohne Events)"],
-      ["", fmt(st.programmes), "Programme (EPGs)"],
       ...(st.sports_enriched != null ? [["", fmt(st.sports_enriched), "Sport-Paarungen ergänzt"]] : []),
-      [srcBad ? "warn" : "", srcs.length ? `${srcOk} / ${srcs.length}` : "–", srcBad ? `Quellen OK (${srcBad} mit Problem)` : "Quellen OK"],
     ];
-    el.innerHTML = tiles.map(([cls, v, l]) => `<div class="tile ${cls}"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+    const tile = ([cls, v, l]) => `<div class="tile ${cls}"><div class="v">${v}</div><div class="l">${l}</div></div>`;
+    el.innerHTML = main.map(tile).join("");
+    this.shadowRoot.getElementById("tiles2").innerHTML = more.map(tile).join("");
+    const badge = this.shadowRoot.querySelector("#tab-sources .badge");
+    badge.hidden = !srcBad;
+    badge.textContent = srcBad;
+    this._renderHints(c, srcBad);
+  }
+
+  _renderHints(c, srcBad) {
+    const el = this.shadowRoot?.getElementById("hints");
+    if (!el) return;
+    const s = this._status;
+    if (!s) return;
+    const st = s.stats || {};
+    const items = [];
+    const go = (tab, label, filter) =>
+      `<button class="flat" data-goto="${tab}"${filter ? ` data-filter="${filter}"` : ""}>${label}</button>`;
+    if (s.error) items.push(["bad", "⚠️", `Der letzte Lauf ist fehlgeschlagen: ${esc(s.error)}. Das zuletzt erstellte EPG wird weiter ausgeliefert.`, go("debug", "Debug ansehen")]);
+    if (!st.last_update && !s.progress?.running) items.push(["warn", "⏳", "Noch kein EPG erstellt.", ""]);
+    if (srcBad) items.push(["warn", "📡", `${srcBad === 1 ? "1 Quelle konnte" : `${srcBad} Quellen konnten`} nicht geladen werden – es wird, falls vorhanden, die letzte gespeicherte Version genutzt.`, go("sources", "Quellen prüfen")]);
+    const have = new Set((s.source_config || []).map((x) => String(x.display || "").toLowerCase().replace(/\.gz$/, "")));
+    const gap = (st.missing_sources || []).find((g) => (g.urls || []).some((u) => !u.configured && !have.has(String(u.url).toLowerCase().replace(/\.gz$/, ""))));
+    if (gap) items.push(["warn", "🧭", `Für <b>${esc(gap.label)}</b> fehlt bei ${fmt(gap.missing)} Kanälen das EPG – es gibt eine passende freie Quelle.`, go("sources", "Vorschlag ansehen")]);
+    if (c && c.conflict) items.push(["warn", "⚖️", `${c.conflict === 1 ? "1 Kanal" : `${fmt(c.conflict)} Kanäle`} mit Gleichstand zwischen Quellen – automatisch entschieden, kurz prüfen lohnt sich.`, go("channels", "Konflikte anzeigen", "conflict")]);
+    if (c && c.noprog) items.push(["warn", "🕳️", `${c.noprog === 1 ? "1 Kanal" : `${fmt(c.noprog)} Kanäle`} gefunden, aber ohne Sendungen im Zeitfenster.`, go("channels", "Anzeigen", "noprog")]);
+    if (!items.length && st.last_update) items.push(["ok", "✅", "Alles in Ordnung – keine offenen Hinweise.", ""]);
+    el.innerHTML = items.map(([cls, ico, txt, btn]) =>
+      `<div class="hint-item ${cls}"><span class="ico" aria-hidden="true">${ico}</span><span class="txt">${txt}</span>${btn}</div>`).join("");
   }
 
   _renderSources(force = false) {
@@ -660,8 +775,10 @@ class XtreamEpgPanel extends HTMLElement {
     const rows = cfg
       .map((c, i) => {
         const r = c.enabled ? runStats.get(c.id) ?? runStats.get(c.display) : null;
-        const cls = !r ? "" : r.status === "ok" ? "ok" : r.status === "cached" ? "warn" : "bad";
-        const label = !c.enabled ? "Aus" : r ? SRC_STATUS[r.status] || r.status : "Noch nicht geladen";
+        const cls = !r ? "" : r.status === "ok" || r.status === "unchanged" ? "ok" : r.status === "cached" ? "warn" : "bad";
+        const age = r && r.status === "cached" && r.cache_age_h != null
+          ? ` · Stand vor ${r.cache_age_h < 48 ? `${Math.round(r.cache_age_h)} h` : `${Math.round(r.cache_age_h / 24)} Tagen`}` : "";
+        const label = !c.enabled ? "Aus" : r ? (SRC_STATUS[r.status] || r.status) + age : "Noch nicht geladen";
         return `<tr class="src-row ${c.enabled ? "" : "off"}" data-id="${esc(c.id)}">
           <td class="num muted">${i + 1}</td>
           <td><input type="checkbox" data-act="toggle" ${c.enabled ? "checked" : ""} title="Quelle verwenden" aria-label="${esc(c.name)} verwenden" /></td>
@@ -744,7 +861,7 @@ class XtreamEpgPanel extends HTMLElement {
       <div class="table-wrap"><table class="gap-table">
         <thead><tr><th>Land / Dienst</th><th class="num opt">Ohne EPG</th><th>Vorschlag (Klick = hinzufügen)</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
-      <div class="hint">Vorschläge stammen aus einer eingebauten Liste freier XMLTV-Quellen (iptv-epg.org, epgshare01). Große Dateien verlängern den Lauf – neue Quellen am besten unten einsortieren.</div>`;
+      <div class="hint">Vorschläge stammen aus einer eingebauten, getesteten Liste freier XMLTV-Quellen (epgshare01, iptv-epg.org, epg.pw, i.mjh.nz). Große Dateien verlängern den Lauf – neue Quellen am besten unten einsortieren.</div>`;
   }
 
   async _sourceAction(act, id) {
@@ -886,7 +1003,7 @@ class XtreamEpgPanel extends HTMLElement {
       this._renderList();
       this._listNotice(`${ids.length} Kategorie(n) ${exclude ? "ausgeschlossen" : "aufgenommen"}. Wirksam nach dem nächsten Lauf.`);
     } catch (e) {
-      alert(`Speichern fehlgeschlagen: ${e.message || e}`);
+      this._toast(`Speichern fehlgeschlagen: ${e.message || e}`);
     }
   }
 
@@ -1010,7 +1127,7 @@ class XtreamEpgPanel extends HTMLElement {
       await this._hass.callWS({ type: "xtream_epg/override", entry_id: this._entryId, provider_key: key, source_channel_id: id || null });
       this._listNotice(id ? `„${key}“ → ${id} gespeichert. Wirksam nach dem nächsten Lauf.` : `Manuelle Zuordnung für „${key}“ entfernt.`);
     } catch (e) {
-      alert(`Speichern fehlgeschlagen: ${e.message || e}`);
+      this._toast(`Speichern fehlgeschlagen: ${e.message || e}`);
     }
   }
 
@@ -1021,7 +1138,7 @@ class XtreamEpgPanel extends HTMLElement {
 
   async _showDebug() {
     const el = this.shadowRoot.getElementById("debug");
-    el.hidden = false;
+    const id = this._entryId;
     el.innerHTML = `<span class="muted">Lade Debug-Report …</span>`;
     let res;
     try {
@@ -1030,9 +1147,10 @@ class XtreamEpgPanel extends HTMLElement {
       el.innerHTML = `<div class="err">Debug-Report nicht lesbar: ${esc(e.message || e)}</div>`;
       return;
     }
+    if (id !== this._entryId) return;
     if (!res.text) {
       el.innerHTML = `<div class="muted">Noch kein Debug-Report – er wird bei jedem Lauf erstellt. Bitte „Jetzt aktualisieren“ drücken.</div>
-        <button class="flat" id="debug-close" style="margin-top:8px">Schließen</button>`;
+        <button class="flat" id="debug-reload" style="margin-top:8px">Neu laden</button>`;
       return;
     }
     el.innerHTML = `
@@ -1041,7 +1159,7 @@ class XtreamEpgPanel extends HTMLElement {
         Einfach komplett kopieren und in den Chat einfügen.</div>
       <textarea id="debug-text" readonly style="width:100%;height:260px;margin-top:8px;font-family:monospace;font-size:12px;box-sizing:border-box;
         background:var(--secondary-background-color,#f5f5f5);color:var(--primary-text-color,#212121);border:1px solid var(--divider-color,#e0e0e0);border-radius:6px;padding:8px"></textarea>
-      <div style="display:flex;gap:8px;margin-top:8px"><button id="debug-copy">Alles kopieren</button><button class="flat" id="debug-close">Schließen</button></div>`;
+      <div style="display:flex;gap:8px;margin-top:8px"><button id="debug-copy">Alles kopieren</button><button class="flat" id="debug-reload">Neu laden</button></div>`;
     const ta = this.shadowRoot.getElementById("debug-text");
     ta.value = res.text; // als Wert setzen, nicht als HTML (Inhalt stammt teils aus fremden Quellen)
   }
@@ -1054,7 +1172,7 @@ class XtreamEpgPanel extends HTMLElement {
       await this._hass.callWS({ type: "xtream_epg/refresh", entry_id: this._entryId });
     } catch (e) {
       btn.disabled = false;
-      alert(`Aktualisierung fehlgeschlagen: ${e.message || e}`);
+      this._toast(`Aktualisierung fehlgeschlagen: ${e.message || e}`);
     }
   }
 

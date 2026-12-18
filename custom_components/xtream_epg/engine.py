@@ -19,7 +19,7 @@ from .debug import write_debug
 from .matcher import (OutChannel, ProviderChannel, Suggester, classify, clean_epg_id, country_hint, family,
                       find_candidates, name_keys, plain_text, split_prefix, shared_junk_ids)
 from .events import parse_event, programmes, when_label
-from .sports import Enricher
+from .sports import Enricher, find_fixture, guess_sport
 from .xmltv import build_xmltv, index_source
 
 _LOGGER = logging.getLogger(__name__)
@@ -157,7 +157,8 @@ def run_build(
                 oc.icon = next((ic for c in oc.cands if (ic := indexes[c.source_idx].icons.get(c.src_id))), "")
 
     # 4b. Events/PPV ohne Treffer: EPG aus dem Kanalnamen ("LIVE | A - B | Fri 18 Dec 14:50 CET | DE: DYN PPV 1")
-    extra, event_info, event_log = _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi)
+    extra, event_info, event_log = _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi,
+                                                     fixtures)
 
     # 5. XMLTV bauen (nur gewaehlte Kandidaten; Folgequellen fuellen Luecken)
     wanted: dict[int, dict[str, list[str]]] = {}
@@ -280,7 +281,7 @@ def run_build(
     return summary
 
 
-def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi):
+def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi, fixtures=None):
     """-> (Programme je Ausgabe-ID, Panel-Info je Ausgabe-ID, [(Name, Grund oder "", Titel)] fuer den Debug-Report)."""
     extra: dict[str, list[tuple]] = {}
     info: dict[str, dict] = {}
@@ -297,11 +298,15 @@ def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi
         name = g.names[0]
         ev, why = parse_event(name, now, local)
         if ev is not None:
-            items = programmes(ev, lo, hi, local)
+            # Sportart/Liga: Paarung im Spielplan (ESPN/OpenLigaDB) suchen, sonst Stichworte aus dem Namen
+            fx = find_fixture(fixtures or {}, f"{ev.title} {ev.sub}", ev.start)
+            sport, league = (fx[2], fx[1]) if fx else (guess_sport(name), "")
+            items = programmes(ev, lo, hi, local, sport, league)
             if items:
                 extra[out_id] = items
-                info[out_id] = {"g": [[int(a.timestamp()), int(b.timestamp()), t, s] for a, b, t, s, _d in items]}
-                log.append((name, "", f"{when_label(ev.start, local)} {ev.title}"))
+                info[out_id] = {"g": [[int(it[0].timestamp()), int(it[1].timestamp()), it[2], it[3]] for it in items]}
+                log.append((name, "", f"{when_label(ev.start, local)} {ev.title}"
+                                      + (f" [{' · '.join(x for x in (sport, league) if x)}]" if sport or league else "")))
                 continue
             why = "Termin vorbei" if ev.start < now else "Termin nach dem EPG-Zeitraum"
             info[out_id] = {"x": f"{why} ({when_label(ev.start, local)}) – der Anbieter hat den Namen noch nicht aktualisiert"

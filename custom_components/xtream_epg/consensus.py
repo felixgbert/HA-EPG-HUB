@@ -26,6 +26,7 @@ from .matcher import RANK, Cand, Group
 from .xmltv import READ_ERRORS, open_xml, parse_time
 
 _LOGGER = logging.getLogger(__name__)
+MAX_VOTERS = 5  # stimmberechtigte Quellen je Kanal (ungerade: kein Gleichstand zwischen zwei Lagern)
 UPCOMING = 6  # gemerkt; verglichen/angezeigt werden die ersten SHOWN (Rest faengt Doppel-Eintraege ab)
 SHOWN = 3
 TIME_TOLERANCE = 300  # Sekunden
@@ -303,6 +304,21 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     for i, c in enumerate(live):
         clusters.setdefault(find(i), []).append(c)
 
+    # Stimmberechtigt sind nur die MAX_VOTERS unabhaengigen Quellen mit hoechster Prioritaet, die den Kanal mit
+    # echtem Programm liefern - ungerade Zahl, damit zwei Lager nie gleichauf liegen. Weitere Quellen fuellen nur
+    # Luecken, wenn sie dem Gewinner zustimmen.
+    voters: set[int] = set()
+    for c in sorted((c for c in live if not c.foreign), key=lambda c: c.source_idx):
+        if c.source_idx in voters:
+            continue
+        trial = voters | {c.source_idx}
+        if vote_count([x for x in live if x.source_idx in trial], probes) > MAX_VOTERS:
+            break
+        voters = trial
+
+    def votes(members: list[Cand]) -> int:
+        return vote_count([c for c in members if c.source_idx in voters], probes)
+
     def informative(members: list[Cand]) -> bool:
         return any(not is_weak(t) for c in members for _, t in probes[c.key].upcoming())
 
@@ -310,7 +326,7 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
         b = best_of(members)
         return (
             any(c.method == "override" for c in members),
-            vote_count(members, probes),  # unabhaengige Quellen = Stimmen
+            votes(members),  # unabhaengige Quellen = Stimmen
             # Gleichstand: eigene EPG-ID bzw. passendes Land vor fremdem Land - sonst gewinnt "Sky Sport 6 NZ"
             # mit echtem Programm gegen die deutsche Sendepause
             any(c.hint or c.method == "id" for c in members),
@@ -321,15 +337,19 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
 
     ranked = sorted(clusters.values(), key=score, reverse=True)
     winner = ranked[0]
-    win_sources = {c.source_idx for c in winner}
-    win_votes = vote_count(winner, probes)
-    runner_up = vote_count(ranked[1], probes) if len(ranked) > 1 else 0
+    win_votes = votes(winner)
+    runner_up = votes(ranked[1]) if len(ranked) > 1 else 0
 
+    # Gleiches Programm aus fremdem Land ("Cartoonito.hu" neben "Cartoonito.de") bestaetigt nur - geschrieben wird
+    # es nicht, sonst stehen ungarische Titel im deutschen EPG, wenn die fremde Quelle die hoehere Prioritaet hat
+    domestic = [c for c in winner if not c.foreign]
+    usable = domestic or winner
+    rejected += [(c, "foreign") for c in winner if c not in usable]
     chosen: list[Cand] = []
-    for si in sorted(win_sources):
-        pick = best_of([c for c in winner if c.source_idx == si])
+    for si in sorted({c.source_idx for c in usable}):
+        pick = best_of([c for c in usable if c.source_idx == si])
         chosen.append(pick)
-        rejected += [(c, "duplicate") for c in winner if c.source_idx == si and c is not pick]
+        rejected += [(c, "duplicate") for c in usable if c.source_idx == si and c is not pick]
     for members in ranked[1:]:
         rejected += [(c, "disagree") for c in members]
 
@@ -342,4 +362,4 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
         confidence = "consensus" if win_votes > 1 else "single"
     else:
         confidence = "conflict"  # Gleichstand -> entschieden nach Methode/Prioritaet
-    return Decision(chosen, rejected, confidence, (win_votes, vote_count(live, probes)))
+    return Decision(chosen, rejected, confidence, (win_votes, votes(live)))

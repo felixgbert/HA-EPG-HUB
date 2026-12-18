@@ -45,6 +45,10 @@ _STATUS = re.compile(r"^(?P<s>live|next|upcoming|now|soon|coming up|replay|ended
                      r"(?:\s*[:\-–]\s*|$)", re.I)
 _CHANNEL = re.compile(r"^[A-Z]{2,4}\s*[:|]\s*\S")  # "DE: DYN PPV 1"
 _CHANNEL_THEN_TITLE = re.compile(r"^([A-Z]{2,4}\s*:\s*[^:]*?\b(?:PPV|EVENTS?)\b\s*\d*)\s*[:\-–]\s*(\S.*)$", re.I)
+_TAIL_CHANNEL = re.compile(r"\s:(?=\S)([^:|@]{1,30})$")  # Sender am Ende nach " :"
+_AT_SEP = re.compile(r"\s+@\s+(?=[A-Za-z]{3}\b|\d)")  # "Titel @ Dec 18 07:30" -> eigenes Segment
+_LEAD_TAG = re.compile(r"^[A-Z]{2}\s*:\s+(?=\S)")
+PLACEHOLDER_AFTER = timedelta(days=366)  # "(2098-12-31 08:00:01)" = Platzhalter des Anbieters
 _JUNK_WORDS = {"8k", "4k", "uhd", "fhd", "hd", "sd", "exclusive", "raw", "hevc", "multi", "audio", "de", "en",
                "ger", "eng", "ᴴᴰ", "ᵁᴴᴰ", "ᴿᴬᵂ", "only", "backup"}
 _JUNK_RE = re.compile(r"^\d+(?:fps|p|k)$", re.I)
@@ -146,11 +150,17 @@ def _is_junk(seg: str) -> bool:
 
 def parse_event(name: str, now: datetime, local: str = "Europe/Berlin") -> tuple[Event | None, str]:
     """-> (Event, "") oder (None, Grund)."""
+    status, channel, parts, maybe_title = "", "", [], ""
+    tail = _TAIL_CHANNEL.search(name)  # "SC: Top 50 Saves @ Dec 18 07:30 :TSN+ 03"
+    if tail:
+        channel, name = tail.group(1).strip(), name[:tail.start()]
+    name = _AT_SEP.sub(" | ", name)
     found = _find_date(name, now, local)
     if found is None:
         return None, "kein Termin im Namen"
     start, zone, m = found
-    status, channel, parts = "", "", []
+    if start - now > PLACEHOLDER_AFTER:
+        return None, "Platzhalter-Datum (kein echter Termin)"
     pos = 0
     for seg in _SEP.split(name):
         seg_start = name.find(seg, pos)
@@ -171,11 +181,18 @@ def parse_event(name: str, now: datetime, local: str = "Europe/Berlin") -> tuple
         if cm:  # "DE: DAZN PPV 3: FC Bayern - BVB"
             channel, seg = cm.group(1), cm.group(2)
         elif _CHANNEL.match(seg) and (re.search(r"\b(?:ppv|event|events|live)\b|\d\s*$", seg, re.I)):
-            channel = seg
+            if not re.search(r"\b(?:ppv|event|events|live)\b", seg, re.I):
+                maybe_title = maybe_title or seg  # "US: UFC 300" - Sender oder Titel? Titel, falls sonst nichts
+            channel = channel or seg
             continue
         if _is_junk(seg):
             continue
+        if not parts:
+            seg = _LEAD_TAG.sub("", seg) or seg  # "SC: Top 50 Saves" -> "Top 50 Saves"
         parts.append(_recase(seg))
+    if not parts and maybe_title:
+        parts.append(_recase(_LEAD_TAG.sub("", maybe_title) or maybe_title))
+        channel = "" if channel == maybe_title else channel
     if not parts:
         return None, "kein Titel im Namen"
     return Event(start, parts[0], " · ".join(parts[1:]), status, channel, getattr(zone, "key", "UTC")), ""
@@ -187,16 +204,21 @@ def when_label(dt: datetime, local: str = "Europe/Berlin") -> str:
     return f"{('Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So')[when.weekday()]}. {when:%d.%m. %H:%M}"
 
 
-def programmes(ev: Event, lo: datetime, hi: datetime, local: str = "Europe/Berlin") -> list[tuple]:
-    """-> [(start, stop, titel, untertitel, beschreibung)] im Zeitfenster [lo, hi)."""
+def programmes(ev: Event, lo: datetime, hi: datetime, local: str = "Europe/Berlin", sport: str = "",
+               league: str = "") -> list[tuple]:
+    """-> [(start, stop, titel, untertitel, beschreibung, kategorie)] im Zeitfenster [lo, hi).
+    `sport`/`league`: aus Spielplan-Abgleich bzw. Stichworten ("Eishockey", "DEL") - landen im Untertitel."""
     stop = ev.start + EVENT_LENGTH
     if stop <= lo or ev.start >= hi:
         return []
     label = when_label(ev.start, local)
     desc = "EPG aus dem Kanalnamen erzeugt (Xtream EPG Hub)" + (f" · {ev.channel}" if ev.channel else "")
+    kind = " · ".join(dict.fromkeys(x for x in (sport, league) if x))  # "Eishockey · DEL"
+    sub = " · ".join(x for x in (kind, ev.sub) if x)
     out = []
     pre = max(lo, ev.start - PRE_LENGTH)
     if pre < ev.start:
-        out.append((pre, ev.start, f"Demnächst: {ev.title}", " · ".join(x for x in (f"ab {label}", ev.sub) if x), desc))
-    out.append((ev.start, stop, ev.title, ev.sub, desc))
+        out.append((pre, ev.start, f"Demnächst: {ev.title}", " · ".join(x for x in (f"ab {label}", sub) if x), desc,
+                    sport))
+    out.append((ev.start, stop, ev.title, sub, desc, sport))
     return out

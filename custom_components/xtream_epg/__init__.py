@@ -12,6 +12,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
@@ -102,8 +103,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await _async_register_panel(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_reload))
-    # Erster Lauf im Hintergrund, damit der HA-Start nicht blockiert (Downloads koennen Minuten dauern)
-    coordinator.trigger_refresh()
+    # Erster Lauf im Hintergrund nach dem HA-Start - und nur, wenn das gespeicherte EPG veraltet ist
+    # oder die Einstellungen sich geaendert haben (ein Neustart laedt nicht jedes Mal alle Quellen neu)
+    coordinator.async_start()
     return True
 
 
@@ -118,6 +120,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
         hass.data[DOMAIN]["coordinators"].pop(entry.entry_id, None)
+        if coord is not None:
+            await coord.async_flush()
+    elif coord is not None:
+        coord.resume()  # Entladen gescheitert: Coordinator laeuft weiter, Builds duerfen nicht abbrechen
     return ok
 
 
@@ -137,6 +143,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Beim Entfernen alle gespeicherten Daten (EPG, Cache, Report, Kanalliste) loeschen."""
     await hass.async_add_executor_job(_purge, hass.config.path(DOMAIN), entry.entry_id)
     await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}").async_remove()
+    ir.async_delete_issue(hass, DOMAIN, f"build_failed_{entry.entry_id}")
     # Panel erst entfernen, wenn kein Eintrag mehr existiert (nicht bei jedem Reload)
     store = hass.data.get(DOMAIN, {})
     others = [e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id]

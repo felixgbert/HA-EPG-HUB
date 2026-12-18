@@ -1,0 +1,34 @@
+name: Fehler melden
+description: Etwas funktioniert nicht wie erwartet
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Danke für die Meldung! **Bitte niemals Zugangsdaten, Server-Adresse oder die EPG-URL (enthält einen geheimen Token) posten.**
+        Der Debug-Report aus dem Panel (Tab **Debug** → *Alles kopieren*) enthält davon nichts und hilft am meisten.
+  - type: input
+    id: version
+    attributes:
+      label: Version von Xtream EPG Hub
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: ha
+    attributes:
+      label: Home-Assistant-Version
+      placeholder: "2026.12.1"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Was ist passiert, was hast du erwartet?
+    validations:
+      required: true
+  - type: textarea
+    id: debug
+    attributes:
+      label: Debug-Report (Panel → Debug → Alles kopieren)
+      render: markdown

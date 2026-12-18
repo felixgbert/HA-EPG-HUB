@@ -8,12 +8,26 @@
           "username": "Username",
           "password": "Password"
         },
-        "description": "Use https:// if possible. With http:// username and password (Xtream protocol) are sent unencrypted."
+        "description": "Use https:// if possible. With http:// username and password (Xtream protocol) are sent unencrypted.",
+        "data_description": {
+          "server": "Address of your Xtream server including port, as given by your provider.",
+          "username": "Your Xtream username.",
+          "password": "Stored only in Home Assistant; never shown in the panel, logs or debug report."
+        }
       },
       "reauth_confirm": {
         "title": "Re-authenticate",
         "data": {
           "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Change playlist access",
+        "description": "Change server, username or password (e.g. when your provider moves to a new address). Sources, manual mappings and your EPG URL stay the same. Leave the password empty to keep it.",
+        "data": {
+          "server": "Server URL (e.g. http://host:port)",
+          "username": "Username",
+          "password": "New password (optional)"
         }
       }
     },
@@ -25,7 +39,8 @@
     },
     "abort": {
       "already_configured": "Playlist already configured",
-      "reauth_successful": "Re-authentication successful"
+      "reauth_successful": "Re-authentication successful",
+      "reconfigure_successful": "Playlist access updated"
     }
   },
   "options": {
@@ -41,12 +56,47 @@
           "sports_enrich": "Add match pairings to sports titles (fixtures from OpenLigaDB and ESPN)",
           "event_epg": "Build EPG for events/PPV from the channel name (e.g. “Fri 18 Dec 14:50 CET”)"
         },
-        "description": "Manage EPG sources (order, add, enable/disable) in the “EPG Hub” panel in the sidebar."
+        "description": "Manage EPG sources (order, add, enable/disable) in the “EPG Hub” panel in the sidebar.",
+        "data_description": {
+          "interval_hours": "How often the EPG is rebuilt. Unchanged sources are not downloaded again.",
+          "days_past": "Programmes from the past kept in the EPG (for catch-up).",
+          "days_ahead": "How far into the future the EPG reaches.",
+          "fuzzy": "Also match channels whose names are only similar (e.g. different spelling).",
+          "fuzzy_threshold": "Higher = stricter. 0.90 is a good default.",
+          "sports_enrich": "Only league and month/season are sent to OpenLigaDB/ESPN – no channel or account data.",
+          "event_epg": "For event/PPV channels without EPG, build programmes from the date in the channel name."
+        }
       }
     }
   },
   "entity": {
     "sensor": {
+      "status": {
+        "name": "EPG status",
+        "state": {
+          "ok": "Ready",
+          "running": "Building",
+          "error": "Error",
+          "pending": "Not built yet"
+        },
+        "state_attributes": {
+          "stage": {
+            "name": "Stage"
+          },
+          "percent": {
+            "name": "Progress"
+          },
+          "error": {
+            "name": "Error"
+          },
+          "sources_with_problems": {
+            "name": "Sources with problems"
+          },
+          "last_update": {
+            "name": "Last update"
+          }
+        }
+      },
       "epg_url": {
         "name": "EPG built (URL in attributes)"
       },
@@ -70,7 +120,7 @@
       "fields": {
         "entry_id": {
           "name": "Playlist",
-          "description": ""
+          "description": "The Xtream playlist (integration entry)."
         }
       }
     },
@@ -80,29 +130,29 @@
       "fields": {
         "entry_id": {
           "name": "Playlist",
-          "description": ""
+          "description": "The Xtream playlist (integration entry)."
         },
         "provider_key": {
           "name": "Provider channel (EPG id or name)",
-          "description": ""
+          "description": "EPG id or channel name from your provider's playlist."
         },
         "source_channel_id": {
           "name": "Source channel id",
-          "description": ""
+          "description": "Channel id in one of your XMLTV sources (see the panel → Channels → details)."
         }
       }
     },
     "clear_override": {
       "name": "Clear manual mapping",
-      "description": "",
+      "description": "Remove a manual mapping again; the automatic matching applies afterwards.",
       "fields": {
         "entry_id": {
           "name": "Playlist",
-          "description": ""
+          "description": "The Xtream playlist (integration entry)."
         },
         "provider_key": {
           "name": "Provider channel",
-          "description": ""
+          "description": "EPG id or channel name from your provider's playlist."
         }
       }
     },
@@ -112,9 +162,15 @@
       "fields": {
         "entry_id": {
           "name": "Playlist",
-          "description": ""
+          "description": "The Xtream playlist (integration entry)."
         }
       }
+    }
+  },
+  "issues": {
+    "build_failed": {
+      "title": "EPG for {title} could not be built",
+      "description": "The last {count} EPG builds failed. Your IPTV player keeps receiving the last successfully built EPG.\n\nLast error: {error}\n\nOpen the **EPG Hub** panel in the sidebar → **Debug** for details. This notice disappears automatically after the next successful build."
     }
   }
 }

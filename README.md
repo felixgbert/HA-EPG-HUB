@@ -6,7 +6,9 @@
   <b>Ein einziges, sauberes EPG für deine Xtream-Playlist – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <img src="https://img.shields.io/badge/version-0.9.0-blue" alt="Version">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version"></a>
+  <a href="https://github.com/felixgbert/HA-EPG-HUB/actions/workflows/tests.yml"><img src="https://github.com/felixgbert/HA-EPG-HUB/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <a href="https://github.com/felixgbert/HA-EPG-HUB/actions/workflows/validate.yml"><img src="https://github.com/felixgbert/HA-EPG-HUB/actions/workflows/validate.yml/badge.svg" alt="Validate"></a>
 </p>
 
 ---
@@ -20,6 +22,13 @@ und 🔗 stellt daraus **eine einzige EPG-URL** für deinen IPTV-Player bereit.
 
 Die Kanal-IDs im erzeugten EPG sind die `epg_channel_id`s deines Providers – dein Player ordnet also automatisch zu, ganz ohne manuelles Mapping.
 
+**Highlights**
+* 🗳️ Mehrheitsentscheid über bis zu 30 XMLTV-Quellen anhand der tatsächlich laufenden Sendungen – nicht nur nach Namen
+* ⚽ Sport-Titel mit echten Paarungen (OpenLigaDB, ESPN), Darts je Partie, Sportart als Kategorie
+* 📅 EPG für Event-/PPV-Kanäle direkt aus dem Kanalnamen
+* 🧭 Zeigt, wo EPG fehlt, und schlägt getestete freie Quellen vor
+* 🛡️ Robust im Dauerbetrieb: Wiederholungen, Cache, Prüfung jeder Datei, letztes gutes EPG bleibt bei Ausfällen erhalten
+
 ## 🚀 Installation
 
 1. **HACS** → ⋮ → *Benutzerdefinierte Repositories* → `https://github.com/felixgbert/HA-EPG-HUB`, Kategorie **Integration**.
@@ -31,12 +40,19 @@ Die Kanal-IDs im erzeugten EPG sind die `epg_channel_id`s deines Providers – d
 
 ## 🖥️ Das Panel „EPG Hub“
 
-Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
+Nur für Administratoren sichtbar. Oben steht immer der **Live-Status** mit Fortschritt, Phasen und der EPG-URL, darunter vier Tabs:
+
+| Tab | Inhalt |
+| --- | --- |
+| 🏠 **Übersicht** | **Hinweise** mit Direktsprung (fehlgeschlagener Lauf, Quellen mit Problemen, passende freie Quelle, Konflikte) und die wichtigsten Kennzahlen; alle weiteren unter „Weitere Kennzahlen“ |
+| 📡 **Quellen** | Quellen verwalten, Vorschläge für fehlende Länder/Dienste, Verteilung nach Methode und Sicherheit |
+| 📺 **Kanäle** | Alle Kategorien und Kanäle mit Suche, Filtern, Detailansicht und manueller Zuordnung |
+| 🧪 **Debug** | Debug-Report des letzten Laufs zum Kopieren |
 
 | Bereich | Inhalt |
 | --- | --- |
-| ⏳ **Live-Fortschritt** | Kanalliste → Download (mit MB) → Indexieren → Kandidaten → Programme vergleichen → Mehrheitsentscheid → EPG bauen |
-| 📊 **Kennzahlen** | Kanäle, Kategorien, EPG-Kanäle, mit EPG / ohne Programme / kein Treffer, Mehrfachtreffer, Konflikte, leere Treffer, Abdeckung, Programme |
+| ⏳ **Live-Fortschritt** | Kanalliste → Download (mit MB) → Spielpläne → Indexieren → Kandidaten → Programme vergleichen → Mehrheitsentscheid → EPG bauen → Komprimieren |
+| 📊 **Kennzahlen** | Abdeckung, mit EPG, kein Treffer, Konflikte, Sendungen, Quellen OK – plus Kategorien, Mehrfachtreffer, leere Treffer, Events u. v. m. |
 | 🗂️ **Quellenverwaltung** | Quellen **hinzufügen**, **entfernen**, **an/aus** schalten und per ▲▼ **umsortieren** (oben = höchste Priorität). Pro Quelle: Status, Kanäle, Zuordnungen, leere Treffer, genutzte Programme |
 | ☑️ **Kategorien wählen** | Pro Kategorie (oder alle sichtbaren auf einmal) festlegen, ob sie ins EPG kommt – z. B. nur `DE`/`AT`/`CH`. Ausgeschlossene Kategorien werden nicht gesucht, das macht Läufe schneller und die Abdeckung aussagekräftiger |
 | 📋 **Alle Kategorien & Kanäle** | Suche + Filter. Pro Kanal: Treffer ja/nein, Quelle, Methode, Sicherheit (Konsens 2/3, Einzelquelle, Konflikt, Manuell) und die **nächste Sendung** zur schnellen Kontrolle |
@@ -70,7 +86,8 @@ Für jeden Kandidaten werden die Sendungen im Zeitfenster gezählt und die **nä
 
 Kandidaten, deren nächste Sendungen übereinstimmen (Startzeit ± 5 min und ähnlicher Titel – Quellen mit falscher Zeitzone, also ±1–2 h versetzt, werden erkannt), zeigen auf denselben Sender.
 Die Gruppe mit den **meisten unabhängigen Quellen** gewinnt (gespiegelte Quellen mit gleicher ID und gleichen Daten zählen nur einmal) – sagen 2 Quellen „X“ und 1 Quelle „Y“, wird **X** genommen, auch wenn „Y“ aus der Quelle mit höchster Priorität stammt.
-Bei Gleichstand gewinnt zuerst die eigene EPG-ID bzw. das passende Land (Sky Sport 6 **DE** in der Sendepause schlägt Sky Sport 6 **NZ**), dann echtes Programm vor „Sendepause“, dann Methode (ID > Name > ähnlich) und Quellen-Priorität; das Panel markiert solche Kanäle als **Konflikt**.
+🗳️ **Abstimmen dürfen höchstens 5 Quellen** – die 5 mit höchster Priorität, die den Kanal mit echtem Programm liefern (ungerade Zahl, damit zwei Lager nie gleichauf liegen). Weitere Quellen füllen nur noch Lücken, wenn sie dem Gewinner zustimmen.
+Bei Gleichstand (z. B. 2:2:1 bei drei verschiedenen Programmen) gewinnt zuerst die eigene EPG-ID bzw. das passende Land (Sky Sport 6 **DE** in der Sendepause schlägt Sky Sport 6 **NZ**), dann echtes Programm vor „Sendepause“, dann Methode (ID > Name > ähnlich) und Quellen-Priorität; das Panel markiert solche Kanäle als **Konflikt**.
 
 ### 4️⃣ EPG bauen 🧩
 
@@ -82,7 +99,8 @@ Alle Namensvarianten landen als `<display-name>` im EPG (für Player, die per Na
 Allgemeine Sporttitel werden mit echten Spielplänen ergänzt:
 * **Fußball:** „LaLiga Spieltag“ → **„FC Barcelona vs. Real Madrid – LaLiga“** (der alte Titel wandert in den Untertitel)
 * **Eishockey:** „Live: DEL“ auf einem Magenta-Einzelspiel-Kanal → **„Live: Straubing Tigers vs. Pinguins Bremerhaven – DEL“** (erkannt am Spielort in der Beschreibung); Konferenzen listen alle Spiele im Untertitel
-* **Darts:** „Darts: WM“ → Untertitel **„Peter Wright vs. Henry Coates · Ryan Joyce vs. Leon Weber“** (alle Partien der Session)
+* **Darts:** Eine Session „Darts: WM“ wird in **einzelne Sendungen je Partie** aufgeteilt (Anwurfzeiten aus OpenLigaDB): 14:45 **„Peter Wright vs. Henry Coates – PDC Darts WM“**, 15:45 **„Ryan Joyce vs. Leon Weber – …“**
+* 🏷️ **Sportart:** Jede ergänzte Sendung und jedes Event-EPG bekommt eine `<category>` (Fußball, Eishockey, Darts …) – aus der Liga der API, sonst aus Schlüsselwörtern im Namen
 
 | Quelle | Wettbewerbe |
 |---|---|
@@ -104,7 +122,11 @@ Ohne Termin im Namen (z. B. `DE: DYN PPV 4`) wird nichts erfunden; ein vergangen
 * **Panel → Quellen**: Liste, Reihenfolge, an/aus. Unterstützt `.xml` und `.xml.gz` per `http(s)` oder lokal aus `/config/xtream_epg/local/`.
 * **Integration → Konfigurieren**: Aktualisierungsintervall, Tage zurück/voraus, unscharfe Suche und Schwellwert, Sport-Paarungen an/aus, Event-EPG aus Kanalnamen an/aus.
 
-> 💡 Die vorgeschlagenen Quellen (epgshare01) sind Beispiele – bitte Verfügbarkeit prüfen und eigene ergänzen. Mehr Quellen = bessere Mehrheitsentscheidungen.
+> 💡 Das Panel schlägt je Land/Dienst Quellen vor (epgshare01, iptv-epg.org, epg.pw, i.mjh.nz – Samsung TV Plus, Roku, Plex, Pluto), getestet an einer echten Liste mit 57.000 Kanälen. Mehr Quellen = bessere Mehrheitsentscheidungen.
+>
+> 📡 **US-Lokalsender** werden über das Rufzeichen zugeordnet („NBC 4 (WNBC) New York“ → `WNBC-DT.us_locals1`). Quellen, in denen Kanal und Sendungen abwechselnd stehen (i.mjh.nz), werden vollständig gelesen.
+>
+> 🛠️ **Eigene Quelle bauen:** Der [iptv-org/epg](https://github.com/iptv-org/epg)-Grabber (Docker) holt Programme von über 200 Anbieter-Seiten (Magenta TV, Sky, Movistar, DStv, Tata Play …) und stellt eine `guide.xml` per URL bereit – die URL einfach als Quelle eintragen.
 
 ## 🛠️ Dienste
 
@@ -114,7 +136,41 @@ Ohne Termin im Namen (z. B. `DE: DYN PPV 4`) wird nichts erfunden; ein vergangen
 | `xtream_epg.set_override` / `clear_override` | Manuelle Zuordnung setzen / löschen (`provider_key` = EPG-ID oder Name, `source_channel_id` = ID aus einer Quelle) |
 | `xtream_epg.rotate_token` | Neue geheime EPG-URL erzeugen (alte wird ungültig) |
 
-Dazu gibt es Sensoren für **EPG-Stand**, **Abdeckung** und **Sendungen** sowie einen Button **EPG jetzt aktualisieren**.
+### Entitäten
+
+| Entität | Inhalt |
+| --- | --- |
+| 🚦 **EPG-Status** | `Bereit` / `Wird erstellt` / `Fehler` / `Noch nicht erstellt`; Attribute: Phase, Fortschritt, Fehler, Quellen mit Problemen |
+| 🕒 **EPG-Stand** | Zeitpunkt des letzten erfolgreichen Laufs, EPG-URLs in den Attributen |
+| 📈 **Abdeckung** / **Sendungen** | Anteil der Kanäle mit EPG, Anzahl Sendungen |
+| 🔄 **EPG jetzt aktualisieren** | Button |
+
+Beispiel-Automation – Benachrichtigung, wenn der Lauf fehlschlägt:
+
+```yaml
+automation:
+  - alias: "EPG Hub: Fehler melden"
+    trigger:
+      - platform: state
+        entity_id: sensor.mein_anbieter_epg_status   # an deine Entität anpassen
+        to: "error"
+    action:
+      - service: notify.notify
+        data:
+          message: "EPG-Lauf fehlgeschlagen: {{ state_attr(trigger.entity_id, 'error') }}"
+```
+
+Schlagen drei Läufe in Folge fehl, erscheint zusätzlich ein Hinweis unter **Einstellungen → Reparaturen**.
+
+## 🛟 Zuverlässigkeit
+
+* ♻️ **Kein Komplett-Download bei jedem Neustart** – ist das EPG noch frisch und mit denselben Einstellungen gebaut, wartet der nächste Lauf auf das Intervall. Sonst startet er erst, wenn Home Assistant vollständig hochgefahren ist.
+* 📦 **Unveränderte Quellen werden nicht neu geladen** (ETag/Last-Modified).
+* 🔁 **Bis zu 3 Versuche** bei Zeitüberschreitung, Verbindungsabbruch oder HTTP 5xx/429.
+* 🧪 **Jede Datei wird geprüft**, bevor sie den Cache ersetzt: Fehlerseiten (HTML, Cloudflare), leere Antworten und abgebrochene Downloads werden abgelehnt – die letzte gute Version bleibt.
+* 🧷 **Letztes gutes EPG bleibt erhalten**, wenn alle Quellen ausfallen oder ein Lauf keine einzige Sendung ergibt; Sensoren bleiben verfügbar.
+* 🧹 Temp-Dateien eines abgebrochenen Laufs (Absturz, Stromausfall) werden beim Start aufgeräumt.
+* ✏️ **Neu konfigurieren** (Integration → ⋮): Server, Benutzer oder Passwort ändern, ohne Quellen, Zuordnungen und EPG-URL zu verlieren.
 
 ## 🔒 Sicherheit
 
@@ -133,6 +189,7 @@ Dazu gibt es Sensoren für **EPG-Stand**, **Abdeckung** und **Sendungen** sowie 
 * Das Xtream-Protokoll überträgt Benutzername/Passwort in der URL. Bei `http://` ist das im Netz **lesbar** – nutze `https://`, wenn dein Provider es kann.
 * Home Assistant speichert Zugangsdaten unverschlüsselt in `/config/.storage` – Backups verschlüsseln.
 * Die EPG-URL ist per Token, nicht per HA-Login geschützt: im LAN nutzen oder nur über HTTPS freigeben, nicht teilen.
+* Die EPG-URL steht in den Attributen des Sensors „EPG-Stand“ und ist damit für **alle** HA-Benutzer sichtbar (auch Nicht-Admins). Sie gibt nur EPG-Daten frei, keine Zugangsdaten. Bei Bedarf `xtream_epg.rotate_token` ausführen.
 * Geheimnisse im **Pfad** einer eigenen Quell-URL (z. B. `https://host/<token>/epg.xml`) werden nicht geschwärzt – lieber Query-Parameter verwenden.
 * Für die Sport-Paarungen werden nur Liga und Monat (ESPN) bzw. Liga und Saison (OpenLigaDB) abgefragt – keine Kanal- oder Zugangsdaten, max. 90 s pro Lauf. Abschaltbar unter **Konfigurieren**.
 * Programmdaten fremder Quellen werden (bis auf die Sport-Paarungen) unverändert durchgereicht; Event-EPG entsteht lokal aus den Kanalnamen, ohne externe Abfrage. Nutze nur Quellen, denen du vertraust.
@@ -140,6 +197,25 @@ Dazu gibt es Sensoren für **EPG-Stand**, **Abdeckung** und **Sendungen** sowie 
 ## 💡 Hinweise
 
 * 🐢 Jede Quelle wird pro Lauf zweimal gelesen (Vergleich + Bau). Auf einem Raspberry Pi kann ein Lauf mit großen Quellen einige Minuten dauern – Intervall nicht zu klein wählen (Standard 12 h).
-* 🔄 Nach einem Update einmal **Jetzt aktualisieren** drücken, damit das Panel die neuen Details anzeigt.
-* 🧪 **Debug-Report**: Bei jedem Lauf entsteht `/config/xtream_epg/<entry_id>_debug.md` (auch bei Fehlern). Im Panel oben rechts **Debug-Info** → **Alles kopieren**. Enthält Statistiken, Quellen, Kategorien, eine Musteranalyse der Kanäle ohne Treffer sowie Konflikt-Beispiele – aber keine Zugangsdaten, keinen Token und nicht den Host deines Anbieters.
+* 🔄 Nach einem Update startet der erste Lauf automatisch; im Browser einmal **Strg+F5**, damit das neue Panel geladen wird.
+* 🧪 **Debug-Report**: Bei jedem Lauf entsteht `/config/xtream_epg/<entry_id>_debug.md` (auch bei Fehlern). Im Panel Tab **Debug** → **Alles kopieren**. Enthält Statistiken, Quellen, Kategorien, eine Musteranalyse der Kanäle ohne Treffer sowie Konflikt-Beispiele – aber keine Zugangsdaten, keinen Token und nicht den Host deines Anbieters.
 * 🐞 Probleme? → [Issue öffnen](https://github.com/felixgbert/HA-EPG-HUB/issues) (Diagnose-Download der Integration anhängen – er ist bereits geschwärzt).
+
+## 📜 Versionsverlauf
+
+Alle Änderungen stehen im [CHANGELOG](CHANGELOG.md).
+
+## 🧑‍💻 Entwicklung
+
+```bash
+pip install -r requirements_test.txt
+python -m pyflakes custom_components/xtream_epg tests
+python -m pytest -q
+node --check custom_components/xtream_epg/frontend/xtream-epg-panel.js
+
+# Integrationstests gegen echtes Home Assistant (Einrichtung, Lauf, Auslieferung, Fehlerfälle)
+pip install -r requirements_test_ha.txt
+python -m pytest -q tests_ha -o asyncio_mode=auto
+```
+
+Die Logik-Module (Zuordnung, Mehrheitsentscheid, XMLTV, Sport, Events, Netzwerk) sind ohne Home Assistant testbar; GitHub Actions prüft jeden Push zusätzlich mit **hassfest** und der **HACS-Validierung**.

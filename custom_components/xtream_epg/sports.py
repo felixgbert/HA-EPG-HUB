@@ -83,7 +83,73 @@ KICKOFF_BEFORE = timedelta(minutes=20)  # Anstoss darf so lange VOR Sendungsbegi
 KICKOFF_AFTER = timedelta(minutes=60)   # ... bzw. so lange danach (Vorberichte vor dem Spiel)
 MIN_LENGTH = timedelta(minutes=75)      # kuerzere Sendungen sind keine Spieluebertragungen
 MAX_LISTED = 6
-SESSION_SPORTS = {"darts"}  # eine Sendung = mehrere Partien hintereinander -> alle Partien der Sendung auflisten
+SESSION_SPORTS = {"darts"}
+SPORT_DE = {"soccer": "Fußball", "hockey": "Eishockey", "basketball": "Basketball", "football": "American Football",
+            "baseball": "Baseball", "darts": "Darts", "handball": "Handball"}
+# Sportart aus Freitext (PPV-Kanalnamen, Sendungstitel) - Reihenfolge: Spezifisches zuerst
+_SPORT_GUESS = [(re.compile(r, re.I), sp) for r, sp in (
+    (r"\b(?:ufc|mma|bkfc|ksw|pfl|oktagon|cage warriors|bellator)\b", "Kampfsport (MMA)"),
+    (r"\b(?:boxing|boxen|boxkampf|fight night|wbc|wba|ibf|wbo|matchroom|queensberry)\b", "Boxen"),
+    (r"\b(?:wwe|aew|wrestling|tna)\b", "Wrestling"),
+    (r"\b(?:darts?|pdc)\b", "Darts"),
+    (r"\b(?:eishockey|ice hockey|hockey|nhl|ahl|khl|del2?|ice tigers|eisbären|pinguins)\b", "Eishockey"),
+    (r"\b(?:basketball|nba|wnba|bbl|euroleague|eurocup|baskets|ncaab)\b", "Basketball"),
+    (r"\b(?:handball|ehf|hbl)\b", "Handball"),
+    (r"\b(?:volleyball|volley|superlega|cev)\b", "Volleyball"),
+    (r"\b(?:tennis|atp|wta|davis cup|wimbledon|roland garros|us open)\b", "Tennis"),
+    (r"\b(?:nfl|ncaaf|super bowl|american football)\b", "American Football"),
+    (r"\b(?:mlb|baseball)\b", "Baseball"),
+    (r"\b(?:f1|f2|f3|formel|formula|motogp|moto2|moto3|nascar|indycar|dtm|rally|rallye|wrc|wec|superbike|grand prix)\b",
+     "Motorsport"),
+    (r"\b(?:golf|pga|lpga|dp world tour|ryder cup|liv golf)\b", "Golf"),
+    (r"\b(?:cycling|radsport|tour de|giro|vuelta|cyclocross|bahnrad)\b", "Radsport"),
+    (r"\b(?:ski|biathlon|skispringen|ski jumping|langlauf|rodeln|bobsport|eiskunstlauf|figure skating|snowboard|"
+     r"eisschnelllauf)\b", "Wintersport"),
+    (r"\b(?:rugby|six nations|nrl|super rugby)\b", "Rugby"),
+    (r"\b(?:cricket|ipl|t20|test match)\b", "Cricket"),
+    (r"\b(?:snooker|pool billiard|billard)\b", "Snooker/Billard"),
+    (r"\b(?:tischtennis|table tennis|ttf)\b", "Tischtennis"),
+    (r"\b(?:leichtathletik|athletics|marathon|diamond league)\b", "Leichtathletik"),
+    (r"turnen\b|\bgymnastics\b", "Turnen"),
+    (r"\b(?:fu(?:ss|ß)ball|soccer|f[uú]tbol|calcio|bundesliga|la ?liga|premier league|serie a|ligue 1|"
+     r"champions league|europa league|conference league|uefa|fifa|dfb|pokal|copa|uwcl|"
+     r"k?fc|fsv|vfl|vfb|tsv|sv|ssv|spvgg|sc|1\.\s?fc|united|athletic|atl[eé]tico|real|sporting|olympique)\b",
+     "Fußball"),
+)]
+
+
+def guess_sport(text: str) -> str:
+    """Sportart aus einem Titel oder PPV-Kanalnamen ("BBC Coburg vs. Basketball Löwen" -> Basketball)."""
+    for rx, sp in _SPORT_GUESS:
+        if rx.search(text or ""):
+            return sp
+    return ""
+
+
+def find_fixture(fixtures: dict[str, list[Match]], text: str, start: datetime,
+                 window: timedelta = timedelta(hours=6)) -> tuple[Match, str, str] | None:
+    """Paarung aus einem Freitext im Spielplan finden: beide Teams muessen vorkommen, Anstoss nahe `start`.
+    -> (Spiel, Liga-Anzeige, Sportart deutsch) oder None."""
+    norm = _norm(text or "")
+    if len(norm) < 6:
+        return None
+    for path, label, _rx, sport in LEAGUES:
+        for m in fixtures.get(path) or ():
+            if abs(m.kickoff - start) > window:
+                continue
+            if any(k in norm for k in m.home_keys) and any(k in norm for k in m.away_keys):
+                return m, (m.comp or label), SPORT_DE.get(sport, "")
+    return None
+
+
+def add_category(elem: ET.Element, sport: str, lang: str = "de") -> None:
+    """XMLTV-<category> setzen (viele TV-Apps zeigen sie als Genre/Farbe), vorhandene gleiche nicht doppelt."""
+    if not sport or any((c.text or "").strip().lower() == sport.lower() for c in elem.findall("category")):
+        return
+    cat = ET.Element("category", {"lang": lang})
+    cat.text = sport
+    anchor = [i for i, ch in enumerate(elem) if ch.tag in ("title", "sub-title", "desc", "credits", "date")]
+    elem.insert(anchor[-1] + 1 if anchor else len(elem), cat)  # eine Sendung = mehrere Partien hintereinander -> alle Partien der Sendung auflisten
 # Englische ESPN-Namen -> gebraeuchliche Schreibweise
 _TEAM_NAMES = {
     "Bayern Munich": "FC Bayern München", "FC Cologne": "1. FC Köln", "Hamburg SV": "Hamburger SV",
@@ -101,6 +167,8 @@ class Match:
     away: str
     keys: set[str] = field(default_factory=set)  # normalisierte Teamnamen zur Erkennung im Titel
     comp: str = ""  # Wettbewerb, falls genauer als die Liga ("PDC Darts-WM")
+    home_keys: set[str] = field(default_factory=set)
+    away_keys: set[str] = field(default_factory=set)
 
     @property
     def label(self) -> str:
@@ -142,7 +210,8 @@ def parse_scoreboard(data: dict) -> list[Match]:
         a = str(away.get("displayName") or "").strip()
         if not h or not a:
             continue
-        out.append(Match(ko, _TEAM_NAMES.get(h, h), _TEAM_NAMES.get(a, a), _team_keys(home) | _team_keys(away)))
+        hk, ak = _team_keys(home), _team_keys(away)
+        out.append(Match(ko, _TEAM_NAMES.get(h, h), _TEAM_NAMES.get(a, a), hk | ak, home_keys=hk, away_keys=ak))
     return out
 
 
@@ -183,7 +252,8 @@ def parse_openligadb(data: list) -> list[Match]:
             continue
         if ko.tzinfo is None:
             ko = ko.replace(tzinfo=timezone.utc)
-        out.append(Match(ko, h, a, _ol_keys(t1) | _ol_keys(t2), _ol_comp(str(m.get("leagueName") or ""))))
+        hk, ak = _ol_keys(t1), _ol_keys(t2)
+        out.append(Match(ko, h, a, hk | ak, _ol_comp(str(m.get("leagueName") or "")), hk, ak))
     return out
 
 
@@ -251,12 +321,21 @@ async def fetch_fixtures(session, lo: datetime, hi: datetime, headers: dict | No
 
     async def espn_one(path: str, month: str) -> None:
         data = await get_json(API.format(path), {"dates": month, "limit": "500"})
-        espn.setdefault(path, []).extend(
-            m for m in parse_scoreboard(data if isinstance(data, dict) else {}) if lo <= m.kickoff <= hi)
+        try:  # unerwartetes Datenformat kostet nur diese Liga, nie den ganzen Lauf
+            found = [m for m in parse_scoreboard(data if isinstance(data, dict) else {}) if lo <= m.kickoff <= hi]
+        except (AttributeError, KeyError, TypeError, ValueError) as err:
+            _LOGGER.debug("Spielplan ESPN %s: unerwartetes Format (%s)", path, type(err).__name__)
+            return
+        espn.setdefault(path, []).extend(found)
 
     async def ol_one(key: str, shortcut: str, season: int) -> None:
         data = await get_json(f"{OL_API}/getmatchdata/{shortcut}/{season}")
-        ol.setdefault(key, []).extend(m for m in parse_openligadb(data) if lo <= m.kickoff <= hi)
+        try:
+            found = [m for m in parse_openligadb(data) if lo <= m.kickoff <= hi]
+        except (AttributeError, KeyError, TypeError, ValueError) as err:
+            _LOGGER.debug("Spielplan OpenLigaDB %s: unerwartetes Format (%s)", shortcut, type(err).__name__)
+            return
+        ol.setdefault(key, []).extend(found)
 
     seasons = sorted({_season(lo), _season(hi)})
     jobs = [espn_one(p, m) for p, *_ in LEAGUES if not p.startswith("ol/") for m in _months(lo, hi)]
@@ -302,9 +381,18 @@ class Enricher:
         # Diagnose: Sendungen mit Liga im Titel, die NICHT ergaenzt wurden (Grund -> Anzahl / Beispiele)
         self.skipped: Counter = Counter()
         self.skip_samples: dict[str, list[tuple[str, str]]] = {}
+        # Nach einem Aufruf: Darts-Session in einzelne Sendungen je Partie zerlegt (sonst None) - der XMLTV-Bau
+        # schreibt dann diese Elemente statt des Originals
+        self.pieces: list[ET.Element] | None = None
+        self._session: list[Match] = []
+        self._session_label = ""
+        self._sport = ""
 
     def __call__(self, elem: ET.Element, start: datetime, stop: datetime | None) -> str | None:
         """Gibt den angezeigten Text der Ergaenzung zurueck (oder None)."""
+        self.pieces = None
+        self._session = []
+        self._sport = ""
         titles = elem.findall("title")
         if not titles or not self.fixtures:
             return None
@@ -340,6 +428,13 @@ class Enricher:
                     elem.insert(list(elem).index(sub_el) + 1, desc)
                 desc.text = f"{new_sub}\n{desc.text or ''}".strip()
         self.count += 1
+        add_category(elem, self._sport, titles[0].get("lang") or "de")  # Genre "Eishockey" fuer TV-Apps
+        if len(self._session) > 1:
+            self.pieces = _split_session(elem, title, start, stop, self._session, self._session_label)
+            shown = " · ".join(m.label for m in self._session[:MAX_LISTED])
+            if len(self.samples) < 15:
+                self.samples.append((title, f"{len(self.pieces)} Sendungen: {shown}"))
+            return shown
         shown = new_title or f"{title} | {new_sub}"
         if len(self.samples) < 15:
             self.samples.append((title, shown))
@@ -381,10 +476,63 @@ class Enricher:
                 at_home = [m for m in hits if _venue_match(m.home, desc)]
                 if len(at_home) == 1:
                     hits = at_home
+            self._sport = SPORT_DE.get(sport, "")
             if len(hits) == 1:
                 live = "Live: " if _LIVE_RE.search(title) else ""
                 comp = (hits[0].comp or label) if sport in SESSION_SPORTS else label  # "PDC Darts WM" statt "Darts"
                 return (f"{live}{hits[0].label} – {comp}", (title if not sub else "")), None
+            self._sport = SPORT_DE.get(sport, "")
             listed = " · ".join(m.label for m in hits[:MAX_LISTED]) + (" …" if len(hits) > MAX_LISTED else "")
+            if sport in SESSION_SPORTS:  # Darts: jede Partie eine eigene Sendung (Paarung im Titel)
+                self._session = sorted(hits, key=lambda m: m.kickoff)
+                self._session_label = label
             return ("", listed), None
         return None, ""
+
+
+def _xmltv_ts(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S +0000")
+
+
+def _split_session(elem: ET.Element, title: str, start: datetime, stop: datetime | None,
+                   hits: list[Match], label: str) -> list[ET.Element]:
+    """Darts-Session (19:00-23:00, 4 Partien) -> Vorlauf bis zur ersten Partie + je Partie eine Sendung bis zur
+    naechsten. Viele TV-Apps zeigen nur den Titel - so steht die Paarung dort, wo man sie sieht."""
+    end = stop or start + timedelta(hours=4)
+    live = "Live: " if _LIVE_RE.search(title) else ""
+    out: list[ET.Element] = []
+    first = max(hits[0].kickoff, start)
+    if first - start >= timedelta(minutes=10):  # Vorbericht behaelt Originaltitel (+ Paarungen im Untertitel)
+        pre = _copy(elem)
+        pre.set("stop", _xmltv_ts(first))
+        out.append(pre)
+    for i, m in enumerate(hits):
+        p_start = max(m.kickoff, start)
+        p_stop = min(hits[i + 1].kickoff, end) if i + 1 < len(hits) else end
+        if p_stop <= p_start:
+            continue
+        piece = _copy(elem)
+        piece.set("start", _xmltv_ts(p_start))
+        piece.set("stop", _xmltv_ts(p_stop))
+        for t in piece.findall("title"):
+            t.text = f"{live}{m.label} – {m.comp or label}"
+        sub_el = piece.find("sub-title")
+        if sub_el is None:
+            sub_el = ET.Element("sub-title")
+            titles = piece.findall("title")
+            if titles and titles[0].get("lang"):
+                sub_el.set("lang", titles[0].get("lang"))
+            piece.insert(list(piece).index(titles[-1]) + 1 if titles else 0, sub_el)
+        sub_el.text = f"{title} · Partie {i + 1}/{len(hits)}"
+        out.append(piece)
+    return out or [elem]
+
+
+def _copy(elem: ET.Element) -> ET.Element:
+    new = ET.Element(elem.tag, dict(elem.attrib))
+    for child in elem:
+        c = ET.SubElement(new, child.tag, dict(child.attrib))
+        c.text = child.text
+        for sub in child:  # z. B. <credits><actor/>
+            c.append(sub)
+    return new

@@ -79,6 +79,39 @@ class XtreamEpgConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Server, Benutzer oder Passwort aendern (z. B. neue Domain des Anbieters) - ohne Neuinstallation,
+        Quellen, Zuordnungen und EPG-URL bleiben erhalten."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input:
+            server = normalize_server(user_input[CONF_SERVER])
+            password = user_input.get(CONF_PASSWORD) or entry.data[CONF_PASSWORD]
+            err = None if is_valid_source(server) else "invalid_url"
+            err = err or await self._validate(server, user_input[CONF_USERNAME], password)
+            if err:
+                errors["base"] = err
+            else:
+                uid = f"{server}|{user_input[CONF_USERNAME]}".lower()
+                if uid != entry.unique_id:
+                    await self.async_set_unique_id(uid)
+                    self._abort_if_unique_id_configured()
+                # Titel nur anpassen, wenn er noch der automatisch vergebene ist (eigene Namen bleiben)
+                auto = f"{entry.data[CONF_USERNAME]}@{urlparse(entry.data[CONF_SERVER]).hostname or entry.data[CONF_SERVER]}"
+                host = urlparse(server).hostname or server
+                title = f"{user_input[CONF_USERNAME]}@{host}" if entry.title == auto else entry.title
+                return self.async_update_reload_and_abort(
+                    entry, unique_id=uid, title=title,
+                    data_updates={CONF_SERVER: server, CONF_USERNAME: user_input[CONF_USERNAME],
+                                  CONF_PASSWORD: password},
+                )
+        schema = vol.Schema({
+            vol.Required(CONF_SERVER, default=entry.data[CONF_SERVER]): str,
+            vol.Required(CONF_USERNAME, default=entry.data[CONF_USERNAME]): str,
+            vol.Optional(CONF_PASSWORD): TextSelector(TextSelectorConfig(type="password")),
+        })
+        return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:

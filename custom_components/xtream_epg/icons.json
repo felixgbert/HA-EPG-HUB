@@ -1,0 +1,42 @@
+{
+  "entity": {
+    "sensor": {
+      "status": {
+        "default": "mdi:television-guide",
+        "state": {
+          "running": "mdi:progress-download",
+          "error": "mdi:alert-circle-outline",
+          "pending": "mdi:timer-sand"
+        }
+      },
+      "epg_url": {
+        "default": "mdi:link-variant"
+      },
+      "coverage": {
+        "default": "mdi:chart-donut"
+      },
+      "programmes": {
+        "default": "mdi:format-list-bulleted"
+      }
+    },
+    "button": {
+      "refresh": {
+        "default": "mdi:refresh"
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "service": "mdi:refresh"
+    },
+    "set_override": {
+      "service": "mdi:link-plus"
+    },
+    "clear_override": {
+      "service": "mdi:link-off"
+    },
+    "rotate_token": {
+      "service": "mdi:key-change"
+    }
+  }
+}

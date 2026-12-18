@@ -28,7 +28,27 @@ def _d(c: XtreamEpgCoordinator) -> dict[str, Any]:
     return c.data or {}
 
 
+def _state(c: XtreamEpgCoordinator) -> str:
+    if c.progress.get("running"):
+        return "running"
+    if not c.last_update_success and c.last_exception is not None:
+        return "error"
+    return "ok" if _d(c).get("last_update") else "pending"
+
+
+def _state_attrs(c: XtreamEpgCoordinator) -> dict[str, Any]:
+    p = c.progress
+    err = c.status().get("error") if _state(c) == "error" else None
+    failed = [s.get("name") for s in _d(c).get("sources") or [] if s.get("status") in ("failed", "cached")]
+    return {"stage": p.get("stage"), "percent": p.get("percent"), "error": err,
+            "sources_with_problems": failed, "last_update": _d(c).get("last_update")}
+
+
 SENSORS = (
+    XtreamSensorDescription(
+        key="status", translation_key="status", device_class=SensorDeviceClass.ENUM,
+        options=["ok", "running", "error", "pending"], value_fn=_state, attrs_fn=_state_attrs,
+    ),
     XtreamSensorDescription(
         key="epg_url", translation_key="epg_url", device_class=SensorDeviceClass.TIMESTAMP,
         value_fn=lambda c: dt_util.parse_datetime(_d(c).get("last_update") or ""),
@@ -68,6 +88,13 @@ class XtreamSensor(CoordinatorEntity[XtreamEpgCoordinator], SensorEntity):
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name=entry.title,
                                             manufacturer="Xtream EPG Hub")
+
+    @property
+    def available(self) -> bool:
+        # Ein fehlgeschlagener Lauf macht das zuletzt gebaute EPG nicht ungueltig - es wird weiter ausgeliefert
+        if self.entity_description.key == "status":
+            return True
+        return bool(self.coordinator.data) or super().available
 
     @property
     def native_value(self) -> Any:
