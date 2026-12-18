@@ -49,6 +49,14 @@ class _Limited:
             raise OSError("XML-Quelle ueberschreitet das Groessenlimit")
         return data
 
+    def position(self) -> int:
+        """Position in der (ggf. komprimierten) Datei auf der Platte - fuer Fortschrittsanzeigen."""
+        raw = getattr(self._fh, "fileobj", None) or self._fh
+        try:
+            return raw.tell()
+        except (OSError, ValueError, AttributeError):
+            return 0
+
     def __enter__(self):
         return self
 
@@ -131,32 +139,42 @@ def build_xmltv(
     now: datetime,
     days_past: int,
     days_ahead: int,
+    progress=None,
+    labels: dict[int, str] | None = None,
 ) -> dict:
     """Zweiter Durchlauf: Programme streamen, Kanal-ID umschreiben, Luecken mit Folge-Quellen fuellen."""
     lo = now - timedelta(days=days_past)
     hi = now + timedelta(days=days_ahead)
     covered: dict[str, datetime] = {}
     per_source: dict[int, int] = {}
+    per_channel: dict[str, dict[int, int]] = {}  # Kanal -> {Quelle: Anzahl Programme}
     total = 0
+    prog = progress or (lambda *a: None)
+    todo = [si for si in sorted(source_files) if wanted.get(si)]
     tmp = out_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as out:
         out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub">\n')
         for oc in out_channels:
             _write_channel(out, oc)
-        for si in sorted(source_files):
-            wmap = wanted.get(si)
-            if not wmap:
-                continue
+        for step, si in enumerate(todo):
+            wmap = wanted[si]
             snapshot = dict(covered)  # Abdeckung durch hoeher priorisierte Quellen
             written = 0
+            seen = 0
             root = None
+            label = (labels or {}).get(si, f"#{si}")
+            prog("build", step / len(todo), label)
             try:
+                size = max(os.path.getsize(source_files[si]), 1)
                 with open_xml(source_files[si]) as fh:
                     for event, elem in safe_iterparse(fh, events=("start", "end")):
                         if root is None:
                             root = elem
                         if event == "start" or elem.tag != "programme":
                             continue
+                        seen += 1
+                        if seen % 20000 == 0:
+                            prog("build", (step + min(fh.position() / size, 1.0)) / len(todo), label)
                         targets = wmap.get((elem.get("channel") or "").lower())
                         if targets:
                             start = parse_time(elem.get("start"))
@@ -171,6 +189,8 @@ def build_xmltv(
                                     out.write(ET.tostring(elem, encoding="unicode"))
                                     out.write("\n")
                                     written += 1
+                                    pc = per_channel.setdefault(oid, {})
+                                    pc[si] = pc.get(si, 0) + 1
                                     end = stop or start
                                     if covered.get(oid, end) <= end:
                                         covered[oid] = end
@@ -182,7 +202,8 @@ def build_xmltv(
             total += written
         out.write("</tv>\n")
     os.replace(tmp, out_path)
+    prog("compress", 0, "epg.xml.gz")
     with open(out_path, "rb") as src, gzip.open(gz_path + ".tmp", "wb", compresslevel=6) as dst:
         shutil.copyfileobj(src, dst, 1 << 20)
     os.replace(gz_path + ".tmp", gz_path)
-    return {"programmes": total, "per_source": per_source, "with_epg": set(covered)}
+    return {"programmes": total, "per_source": per_source, "per_channel": per_channel, "with_epg": set(covered)}

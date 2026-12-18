@@ -93,6 +93,8 @@ class Cand:
     source_idx: int
     src_id: str
     method: str
+    alts: tuple[str, ...] = ()  # weitere passende IDs derselben Quelle (gekappt)
+    alt_count: int = 0
 
 
 @dataclass
@@ -109,6 +111,12 @@ def _pick(ids: list[str], hint: str | None) -> str:
             if i.lower().endswith("." + hint):
                 return i
     return ids[0]
+
+
+def _cand(source_idx: int, ids: list[str], hint: str | None, method: str) -> Cand:
+    pick = _pick(ids, hint)
+    others = [i for i in ids if i != pick]
+    return Cand(source_idx, pick, method, tuple(others[:10]), len(others))
 
 
 def _dedupe(cands: list[Cand]) -> list[Cand]:
@@ -160,6 +168,7 @@ def match_channels(
 
     out: dict[str, OutChannel] = {}
     methods: Counter = Counter()
+    assign: list[str] = []  # Ausgabe-Kanal-ID je Provider-Kanal (gleiche Reihenfolge wie `channels`)
     for ch in channels:
         epg_l = (ch.epg_id or "").strip().lower()
         key = normalize(ch.name)
@@ -183,7 +192,7 @@ def match_channels(
         for s in sources:
             for k in keys:
                 if k in s.names:
-                    cands.append(Cand(s.idx, _pick(s.names[k], hint), "name"))
+                    cands.append(_cand(s.idx, s.names[k], hint, "name"))
                     break
 
         if not cands and fuzzy and key:
@@ -191,7 +200,7 @@ def match_channels(
             if fk:
                 for s in sources:
                     if fk in s.names:
-                        cands.append(Cand(s.idx, _pick(s.names[fk], hint), "fuzzy"))
+                        cands.append(_cand(s.idx, s.names[fk], hint, "fuzzy"))
 
         cands = _dedupe(cands)
         out_id = (ch.epg_id or "").strip() or (cands[0].src_id if cands else f"xtream.{ch.stream_id}")
@@ -202,6 +211,7 @@ def match_channels(
             if n and n not in oc.names:
                 oc.names.append(n)
         oc.cands = _dedupe(oc.cands + cands)
+        assign.append(oc.id)
         if not oc.icon:
             oc.icon = ch.icon or ""
 
@@ -223,4 +233,4 @@ def match_channels(
                         break
         else:
             unmatched.append({"id": oc.id, "name": oc.names[0] if oc.names else ""})
-    return result, {"by_method": dict(methods), "unmatched": unmatched}
+    return result, {"by_method": dict(methods), "unmatched": unmatched, "assign": assign}

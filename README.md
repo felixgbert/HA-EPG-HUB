@@ -8,8 +8,18 @@ dein IPTV-Player ordnet dadurch automatisch zu, ohne manuelles Mapping.
 1. HACS → ⋮ → *Benutzerdefinierte Repositories* → URL dieses Repos, Kategorie **Integration**.
 2. Integration installieren, Home Assistant neu starten.
 3. *Einstellungen → Geräte & Dienste → Integration hinzufügen → Xtream EPG Hub* → Server-URL, Benutzername, Passwort.
-4. Nach dem ersten Lauf (je nach Quellen einige Minuten) findest du die Adresse in den **Attributen** des Sensors „EPG-Stand“ (Entwicklerwerkzeuge → Zustände), z. B.
+4. Nach dem ersten Lauf (je nach Quellen einige Minuten) findest du die Adresse im Panel **EPG Hub** (Seitenleiste) oder in den **Attributen** des Sensors „EPG-Stand“, z. B.
    `http://homeassistant.local:8123/api/xtream_epg/<geheimer-token>/epg.xml` (auch `epg.xml.gz`). Diese URL im IPTV-Player als EPG eintragen.
+
+## Panel „EPG Hub“ in der Seitenleiste
+Nach der Einrichtung erscheint links im Menü **EPG Hub** (nur für Administratoren). Dort siehst du:
+* **Live-Status** des aktuellen Laufs mit Fortschrittsbalken (Kanalliste → Download je Quelle mit MB → Indexieren → Zuordnen → EPG bauen), letzte/nächste Aktualisierung, Fehler, Button **Jetzt aktualisieren**.
+* **Kennzahlen**: Kanäle, Kategorien, EPG-Kanäle, mit EPG / Treffer ohne Programme / kein Treffer, Mehrfachtreffer, Abdeckung, Anzahl Programme, Quellen OK.
+* **Quellen** (in Prioritätsreihenfolge): Status (OK / Cache / fehlgeschlagen inkl. Fehler), Kanäle in der Quelle, zugeordnete Kanäle, genutzte Programme; Verteilung nach Methode.
+* **Alle Kategorien und Kanäle** des Anbieters mit Suche und Filtern. Pro Kanal: Treffer ja/nein, aus welcher Quelle und mit welcher Methode, Programmanzahl, Mehrfachtreffer (mehrere Quellen bzw. mehrere passende IDs in einer Quelle). Ein Klick auf einen Kanal zeigt alle Treffer im Detail.
+* Die **EPG-URL** zum Kopieren.
+
+Nach einem Update auf diese Version einmal **Jetzt aktualisieren** drücken, damit der Report die Kanaldetails enthält.
 
 ## So funktioniert die Zuordnung (pro Kanal, in dieser Reihenfolge)
 1. **Manuelle Zuordnung** (Service `xtream_epg.set_override`) – hat immer Vorrang.

@@ -75,3 +75,9 @@ class XtreamClient:
         if not isinstance(data, list):
             raise XtreamError("Unerwartete Antwort bei get_live_streams")
         return data
+
+    async def live_categories(self) -> list[dict[str, Any]]:
+        data = await self._get(action="get_live_categories")
+        if not isinstance(data, list):
+            raise XtreamError("Unerwartete Antwort bei get_live_categories")
+        return data
