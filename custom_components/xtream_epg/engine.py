@@ -18,10 +18,10 @@ from typing import Any
 from . import catalog
 from .consensus import Decision, decide, mark_copies, probe_sources
 from .debug import write_debug
-from .matcher import (OutChannel, ProviderChannel, Suggester, classify, clean_epg_id, country_hint, family,
-                      find_candidates, name_keys, plain_text, split_prefix, shared_junk_ids)
+from .matcher import (COUNTRY_CODES, OutChannel, ProviderChannel, Suggester, classify, clean_epg_id, country_hint,
+                      family, find_candidates, infer_source_countries, name_keys, plain_text, split_prefix, shared_junk_ids)
 from .events import EVENT_LENGTH, parse_event, parse_undated, programmes, undated_programmes, when_label
-from .sports import Enricher, find_fixture, guess_sport
+from .sports import Enricher, FixtureIndex, guess_sport, league_from_text
 from .xmltv import build_xmltv, index_source
 
 _LOGGER = logging.getLogger(__name__)
@@ -114,6 +114,7 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
         indexes.append(idx)
         src_stats.append({**{k: v for k, v in src.items() if k != "path"}, "channels": len(idx.ids),
                           "size_mb": round(os.path.getsize(src["path"]) / 1048576, 1)})
+    infer_source_countries(indexes)  # Quellen ohne Laenderangaben (guiaiptv) bekommen ihr Land
     lap("index")
     prog("index", 1.0, "", {"run": {"source_channels": src_channels}})
 
@@ -131,9 +132,10 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
     kinds = [classify(channels[i].get("name") or "", cat_names.get(str(channels[i].get("cat") or ""), ""))
              for i in included]
     junk_ids = shared_junk_ids(provider, kinds)
+    prefer = COUNTRY_CODES.get(str(opts.get("country") or "").lower())  # Land der HA-Installation ("DE" -> de)
     groups, assign = find_candidates(
         provider, indexes, overrides, bool(opts.get("fuzzy", True)), float(opts.get("fuzzy_threshold", 0.9)),
-        kinds=kinds, junk=junk_ids,
+        kinds=kinds, junk=junk_ids, prefer=prefer,
     )
     lap("match")
     prog("match", 1.0, "", {"run": {"groups": len(groups), "candidates": sum(len(g.cands) for g in groups)}})
@@ -144,7 +146,9 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
         for si, lid in g.cands:
             probe_ids.setdefault(si, set()).add(lid)
     slim: dict[int, tuple[str, frozenset[str]]] = {}
-    probes = probe_sources(files, probe_ids, now, lo, hi, prog, labels, slim_dir=slim_dir, slim_out=slim)
+    max_shift = max((g.shift for g in groups), default=0)  # Timeshift-Kanaele brauchen aeltere Sendungen
+    probes = probe_sources(files, probe_ids, now, lo, hi, prog, labels, slim_dir=slim_dir, slim_out=slim,
+                           slim_lo=lo - timedelta(seconds=max_shift))
 
     def display_key(si: int, lid: str) -> str:
         idx = indexes[si]
@@ -182,9 +186,11 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
             group_out.append("")
             continue
         out_id = g.epg_id or (d.chosen[0].src_id if d.chosen else f"xtream.{g.stream_ids[0]}")
+        if g.shift and d.chosen and not g.epg_id:
+            out_id = f"{out_id}+{g.shift // 3600}h"  # eigene ID: das unverschobene EPG gehoert dem Hauptsender
         oc = out_by_id.get(out_id.lower())
         if oc is None:
-            oc = out_by_id[out_id.lower()] = OutChannel(id=out_id)
+            oc = out_by_id[out_id.lower()] = OutChannel(id=out_id, shift=g.shift if d.chosen else 0)
         for n in g.names:
             if n not in oc.names:
                 oc.names.append(n)
@@ -219,7 +225,8 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
     slim_used = sum(1 for si in wanted if build_files[si] != files[si])
     build = build_xmltv(out_path, gz_path, out_channels, build_files, wanted, now,
                         int(opts.get("days_past", 1)), int(opts.get("days_ahead", 7)),
-                        progress=prog, labels=labels, transform=enricher, extra=extra)
+                        progress=prog, labels=labels, transform=enricher, extra=extra,
+                        shifts={oc.id: oc.shift for oc in out_channels if oc.shift})
     lap("build")
 
     # 6. Statistik + Report
@@ -259,7 +266,9 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
         "coverage_all": round(100 * len(with_epg) / total, 1) if total else 0.0,
         "by_method": dict(Counter(oc.cands[0].method for oc in out_channels if oc.cands)),
         "confidence": dict(Counter(d.confidence for g, d in zip(groups, decisions) if g.kind != "header")),
+        "timeshifted": sum(1 for oc in out_channels if oc.shift),
         "programmes": build["programmes"],
+        "invalid_programmes": build["invalid"],  # kaputte Eintraege in Quellen, uebersprungen
         "slim_sources": [slim_used, len(wanted)],  # Build aus verkleinerten Quellen / Quellen mit Treffern
         "sources": src_stats,
         "unmatched_count": len(unmatched),
@@ -341,6 +350,11 @@ def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi
     if not opts.get("event_epg", True):
         return extra, info, log
     local = str(opts.get("tz") or "Europe/Berlin")
+    index = FixtureIndex(fixtures)
+
+    def panel(items: list[tuple]) -> dict:
+        return {"g": [[int(it[0].timestamp()), int(it[1].timestamp()), it[2], it[3]] for it in items]}
+
     for g, d, out_id in zip(groups, decisions, group_out):
         if g.kind != "event" or d.chosen or not out_id or out_id in info or not g.names:
             continue
@@ -349,55 +363,68 @@ def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi
             continue
         name = g.names[0]
         ev, why = parse_event(name, now, local)
+        undated = False
         fx = None
         if ev is None and why == "kein Termin im Namen":
-            und = parse_undated(name)
-            if und is not None:
+            ev = parse_undated(name)
+            if ev is not None:
                 # Termin aus dem Spielplan (beide Teams, naechstes Spiel um jetzt), sonst "Sendezeit unbekannt"
-                fx = _nearest_fixture(fixtures, f"{und.title} {und.sub}", now, lo, hi)
+                fx = _nearest_fixture(index, f"{ev.title} {ev.sub}", now, lo, hi)
                 if fx:
-                    und.start, ev = fx[0].kickoff, und
+                    ev.start = fx[0].kickoff
                 else:
-                    sport = guess_sport(name)
-                    items = undated_programmes(und, now, lo, hi, sport)
-                    if items:
-                        extra[out_id] = items
-                        info[out_id] = {"g": [[int(it[0].timestamp()), int(it[1].timestamp()), it[2], it[3]]
-                                              for it in items]}
-                        log.append((name, "", f"Zeit unbekannt: {und.title}" + (f" [{sport}]" if sport else "")))
-                        continue
-        if ev is not None:
-            # Sportart/Liga: Paarung im Spielplan (ESPN/OpenLigaDB) suchen, sonst Stichworte aus dem Namen
-            fx = fx or find_fixture(fixtures or {}, f"{ev.title} {ev.sub}", ev.start)
-            sport, league = (fx[2], fx[1]) if fx else (guess_sport(name), "")
-            items = programmes(ev, lo, hi, local, sport, league)
-            if items:
-                extra[out_id] = items
-                info[out_id] = {"g": [[int(it[0].timestamp()), int(it[1].timestamp()), it[2], it[3]] for it in items]}
-                log.append((name, "", f"{when_label(ev.start, local)} {ev.title}"
-                                      + (f" [{' · '.join(x for x in (sport, league) if x)}]" if sport or league else "")))
-                continue
-            why = "Termin vorbei" if ev.start < now else "Termin nach dem EPG-Zeitraum"
-            info[out_id] = {"x": f"{why} ({when_label(ev.start, local)}) – der Anbieter hat den Namen noch nicht aktualisiert"
-                            if ev.start < now else f"{why} ({when_label(ev.start, local)})"}
-        else:
+                    undated = True
+        if ev is None:
             info[out_id] = {"x": why}
+            log.append((name, why, ""))
+            continue
+        sport, league = sport_and_league(index, f"{ev.title} {ev.sub}", name, ev.start, fx)
+        tag = f" [{' · '.join(x for x in (sport, league) if x)}]" if sport or league else ""
+        if undated:
+            items = undated_programmes(ev, now, lo, hi, sport, league)
+            if items:
+                extra[out_id], info[out_id] = items, panel(items)
+                log.append((name, "", f"Zeit unbekannt: {ev.title}{tag}"))
+            continue
+        items = programmes(ev, lo, hi, local, sport, league)
+        if items:
+            extra[out_id], info[out_id] = items, panel(items)
+            log.append((name, "", f"{when_label(ev.start, local)} {ev.title}{tag}"))
+            continue
+        why = "Termin vorbei" if ev.start < now else "Termin nach dem EPG-Zeitraum"
+        info[out_id] = {"x": f"{why} ({when_label(ev.start, local)}) – der Anbieter hat den Namen noch nicht aktualisiert"
+                        if ev.start < now else f"{why} ({when_label(ev.start, local)})"}
         log.append((name, why, ""))
     return extra, info, log
+
+
+def sport_and_league(index: FixtureIndex, text: str, name: str, start, fx=None) -> tuple[str, str]:
+    """Sportart und Wettbewerb eines Events - in dieser Reihenfolge, die erste sichere Quelle gewinnt:
+    1. Spielplan: Paarung zum Termin (oder irgendwann in den geladenen Wochen - Teams gehoeren zur Liga),
+    2. Wettbewerb im Namen ("Investec Champions Cup" -> Rugby),
+    3. ein bekanntes Team (alle Treffer dieselbe Sportart), 4. Stichworte ("Basketball Löwen" -> Basketball)."""
+    if fx is None and start is not None:
+        fx = index.find(text, start, timedelta(hours=6))
+    fx = fx or index.find(text, start)
+    if fx:
+        return fx[2], fx[1]
+    league, sport = league_from_text(name)
+    return sport or index.sport_of(text) or guess_sport(name), league
 
 
 def _nearest_fixture(fixtures, text: str, now, lo, hi):
     """Spiel zu einem Titel ohne Termin: erst nahe jetzt suchen, dann bis zum Ende des EPG-Zeitraums.
     Nur laufende oder kommende Spiele - ein vergangenes Hinspiel derselben Teams waere ein falscher Termin."""
-    if not fixtures:
+    index = fixtures if isinstance(fixtures, FixtureIndex) else FixtureIndex(fixtures)
+    hits = [h for h in index.matches(text) if h[0].kickoff + EVENT_LENGTH > now and h[0].kickoff < hi]
+    if not hits:
         return None
-    upcoming = {k: [m for m in v if m.kickoff + EVENT_LENGTH > now and m.kickoff < hi] for k, v in fixtures.items()}
     span = max(hi - now, timedelta(hours=1))
-    for hours in (6, 24, 72):
-        fx = find_fixture(upcoming, text, now, min(timedelta(hours=hours), span))
-        if fx:
-            return fx
-    return find_fixture(upcoming, text, now, span)
+    for window in (timedelta(hours=6), timedelta(hours=24), timedelta(hours=72), span):
+        near = [h for h in hits if abs(h[0].kickoff - now) <= min(window, span)]
+        if near:
+            return min(near, key=lambda h: abs(h[0].kickoff - now))
+    return None
 
 
 MIN_GAP = 15  # erst ab so vielen Kanaelen ohne EPG lohnt eine Empfehlung

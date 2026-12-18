@@ -1,6 +1,6 @@
 // Xtream EPG Hub – Seitenleisten-Panel (ohne Build-Schritt, reines Web-Component)
 
-const METHOD = { override: "Manuell", id: "EPG-ID", name: "Name", fuzzy: "Ähnlich" };
+const METHOD = { override: "Manuell", id: "EPG-ID", name: "Name", variant: "Namensvariante", fuzzy: "Ähnlich" };
 const STAGE = {
   playlist: "Kanalliste laden",
   download: "Quellen herunterladen",
@@ -22,6 +22,7 @@ const FILTERS = [
   ["none", "Kein Treffer"],
   ["multi", "Mehrfachtreffer"],
   ["conflict", "Konflikte"],
+  ["foreign", "Nur anderes Land"],
   ["empty", "Leere Treffer"],
   ["gen", "Events mit EPG aus Name"],
   ["event", "Events / 24-7 / Radio"],
@@ -34,11 +35,13 @@ const CONF = {
   conflict: ["warn", "Konflikt"],
   override: ["run", "Manuell"],
   empty: ["warn", "Leer"],
+  foreign: ["warn", "Nur anderes Land"],
   none: ["bad", "Kein Treffer"],
 };
 const REASON = {
   empty: "Leer", disagree: "Abweichend", duplicate: "Doppelt", override: "Überstimmt (manuell)",
   placeholder: "Nur Platzhalter", copy: "Kopiertes Programm", foreign: "Gleiches Programm, anderes Land",
+  foreign_only: "Nur in anderem Land – vermutlich anderes Programm",
 };
 const hhmm = (sec) => new Date(sec * 1000).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const MAX_ROWS = 1500;
@@ -462,12 +465,13 @@ class XtreamEpgPanel extends HTMLElement {
   }
 
   _counts() {
-    const c = { all: 0, ok: 0, noprog: 0, none: 0, multi: 0, conflict: 0, empty: 0, gen: 0, event: 0, excluded: 0 };
+    const c = { all: 0, ok: 0, noprog: 0, none: 0, multi: 0, conflict: 0, foreign: 0, empty: 0, gen: 0, event: 0, excluded: 0 };
     for (const r of this._rows || []) {
       c.all++;
       c[r.state]++;
       if (r.multi) c.multi++;
       if (r.e.c === "conflict") c.conflict++;
+      if (r.e.c === "foreign") c.foreign++;
       if (r.hasEmpty) c.empty++;
     }
     return c;
@@ -479,6 +483,7 @@ class XtreamEpgPanel extends HTMLElement {
       f === "all" ? true
       : f === "multi" ? row.multi
       : f === "conflict" ? row.e.c === "conflict"
+      : f === "foreign" ? row.e.c === "foreign"
       : f === "empty" ? row.hasEmpty
       : row.state === f;
     return ok && (!this._search || row.key.includes(this._search));
@@ -792,6 +797,8 @@ class XtreamEpgPanel extends HTMLElement {
       ["warn", c ? fmt(c.noprog) : "–", "Treffer ohne Programme"],
       ["", c ? fmt(c.multi) : "–", "Mehrfachtreffer"],
       ["", c ? fmt(c.empty) : "–", "Leere Treffer verworfen"],
+      ...(c && c.foreign ? [["warn", fmt(c.foreign), "Nur EPG aus anderem Land (nicht verwendet)"]] : []),
+      ...(st.timeshifted ? [["", fmt(st.timeshifted), "Zeitversetzte Sender (+1 h …)"]] : []),
       ...(st.events_generated != null ? [["", c ? fmt(c.gen) : fmt(st.events_generated), "Events mit EPG aus Kanalname"]] : []),
       ["", c ? fmt(c.event) : fmt(st.event_channels), "Events / 24-7 ohne EPG"],
       ["", fmt(st.header_channels ?? this._headers), "Trennzeilen ignoriert"],

@@ -2,6 +2,44 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## 1.1.0 – 2026-12-18
+
+Schwerpunkt **Treffsicherheit**: weniger falsche EPGs, mehr Sender mit EPG, Sportart und Wettbewerb bei PPV-Events.
+
+### Hinzugefügt
+- **PPV/Events: Sportart und Wettbewerb im Titel** („Rugby: Stade Français - Northampton Saints – Champions Cup“), sichtbar in jedem Player. Die Teams werden als ganze Wörter in den Spielplänen gesucht, unabhängig von Akzenten und Sprache („Dänemark“ = „Denmark“), auch wenn der Termin im Namen veraltet ist (Spielpläne der letzten 14 Tage). Fallback: Wettbewerb im Namen → bekanntes Team → Schlüsselwort.
+- **Neue Wettbewerbe** für Spielpläne: Rugby (Champions Cup, Challenge Cup, URC, Premiership, Top 14, Six Nations), Saudi Pro League, Ligue 2, Serie B, League One/Two, Superliga DK, Super League GR, Brasileirão, Liga Profesional AR, A-League, J1 League, UEFA Nations League, WM und WM-Qualifikation, Copa Libertadores, CONCACAF Champions Cup, College Football, College Basketball, NBL.
+- **Timeshift-Kanäle** (`+1`, `+6H`, `+24`): ohne eigenes EPG bekommen sie das EPG des Hauptsenders, um die Stunden verschoben. Neue Kennzahl „Timeshift“ im Panel.
+- **Land der Quelle automatisch erkennen**: Quellen ohne Länderkennung in den IDs bekommen ihr Land aus den Sendern, die sie mit anderen Quellen teilen.
+- Panel-Filter und Kennzahl **„Anderes Land“**, Debug-Abschnitt „Nur EPG aus anderem Land – nicht verwendet“, Land jedes Kandidaten in der Kanal-Ansicht.
+- Zuordnungsart **„Namensvariante“** im Panel.
+
+### Geändert
+- **Kein EPG aus einem fremden Land mehr**: Findet sich ein Sender nur in Quellen eines anderen Landes („DE: Sky Sport NFL“ → britische „Sky Sports NFL“), wird dieses EPG nicht mehr verwendet. Internationale Sender (gleiches Programm in Quellen aus mindestens zwei Ländern) sind ausgenommen.
+- **Land der Home-Assistant-Installation** entscheidet, wenn derselbe Sender in mehreren Länder-Kategorien steht. Alle Kopien bekommen dasselbe EPG; vorher hing das Ergebnis von der Reihenfolge der Playlist ab.
+- **Gleichstand** zwischen Quellen: Die Quelle mit vollständigerem Programm gewinnt vor der Quelle mit nur wenigen Einträgen.
+- **Titelvergleich** erkennt dieselbe Sendung auch bei sehr unterschiedlicher Schreibweise über gemeinsame markante Wörter. Übereinstimmende Quellen werden dadurch nicht mehr in getrennte Lager aufgeteilt.
+- US-Lokalsender werden auch an Bundesstaat und Network erkannt („AZ: FOX 10“, „LA KATC ABC 3“).
+- Qualitäts-Angaben (`LQ`, `MQ`, `3840P`, `60fps`) und `EAST`/`EU` werden beim Namensvergleich ignoriert. `PACIFIC`/`WEST` trifft nur noch den passenden Feed.
+
+### Performance
+- **Neuer Byte-Scanner statt XML-Parser** für Probe und Bau: Sendungen nicht benötigter Kanäle werden übersprungen, ohne sie zu parsen. Bei nach Kanal sortierten Quellen geschieht das blockweise, abgesichert durch eine Zählprobe; bei nach Zeit sortierten Dateien schaltet sich der Sprung automatisch ab. Benötigte Sendungen werden als Bytes übernommen. Nur Sport-Sendungen, die um Paarungen ergänzt werden, werden noch als XML-Objekt bearbeitet.
+- Gemessen mit 51.500 Kanälen und 17 Quellen (~1 GB): **176 s → 51 s**; mit identischem Ergebnis (gleiche Zuordnungen, gleiche Sendungen, gleiche Titel und Beschreibungen).
+- **Kleineres EPG:** Einrückungen und mehrfache Altersfreigaben fallen weg (US-Quellen: −27 % Dateigröße). `epg.xml` und `epg.xml.gz` werden gleichzeitig geschrieben, ein zweites Lesen zum Komprimieren entfällt.
+- Arbeitsdateien enthalten nur noch Sendungen im Zeitfenster.
+- Kanallisten: auch verschachtelte Quellen (Kanal, Sendungen, nächster Kanal …) werden mit dem Scanner gelesen. Höchstens 64 Anzeigenamen je Kanal (Schutz vor Datenmüll).
+- Spielpläne werden **parallel zu den Quellen** geladen statt danach.
+- Caches für wiederholte Namen, Zeitstempel und Titel; schnellere Ähnlichkeitssuche (Vorauswahl nach Ziffern) und weniger Vergleiche für die Panel-Vorschläge.
+
+### Sicherheit
+- Jede übernommene Sendung wird vor dem Schreiben mit expat auf Wohlgeformtheit geprüft (als Fragment ohne DTD, daher keine Entity-Expansion möglich). Ein kaputter Eintrag wird übersprungen, statt die ganze Quelle abzubrechen. Steuerzeichen und undefinierte Entities (`&nbsp;`) werden bereinigt.
+
+### Behoben
+- „SPORT1“ bekam das EPG von „SPORT1+“ (und ähnliche `+`-Paare). Varianten ohne `+` gelten jetzt nur als Notlösung.
+- „France 24 AR“, „… AR“ und andere Sprachfassungen konnten das EPG des gleichnamigen Senders aus dem Ursprungsland bekommen.
+- Spanische Quellen ohne Länder-IDs wurden für US- und lateinamerikanische Kanäle verwendet.
+- US-Feeds mit Kennung `.us2` / `.us_locals1` wurden nicht als US erkannt.
+
 ## 1.0.0 – 2026-12-18
 
 Erste stabile Version: zuverlässiger im Dauerbetrieb, übersichtlicheres Panel, vollständiger Bug- und Security-Review.

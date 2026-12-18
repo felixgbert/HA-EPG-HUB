@@ -19,12 +19,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
-
-import xml.etree.ElementTree as ET
-
-from defusedxml.ElementTree import iterparse as safe_iterparse
+from functools import lru_cache
 
 from .matcher import RANK, Cand, Group
+from .scan import ChannelFilter, Utf8Reader, scan_programmes, tag_times, title_of
 from .xmltv import READ_ERRORS, open_xml, parse_time
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,6 +52,7 @@ def is_weak(title: str) -> bool:
     return bool(WEAK_RE.match((title or "").strip()))
 
 
+@lru_cache(maxsize=1 << 16)  # Serientitel wiederholen sich tausendfach
 def is_placeholder(title: str) -> bool:
     return not _NON_WORD.sub("", title or "") or bool(PLACEHOLDER_RE.match((title or "").strip()))
 
@@ -90,11 +89,16 @@ def probe_sources(
     labels: dict[int, str] | None = None,
     slim_dir: str | None = None,
     slim_out: dict[int, tuple[str, frozenset[str]]] | None = None,
+    slim_lo: datetime | None = None,
 ) -> dict[tuple[int, str], Probe]:
     """Programme der Kandidaten proben. Mit `slim_dir`: im selben Durchlauf alle Programme der Kandidaten
     (unveraendert, in Quell-Reihenfolge) in eine kleine Arbeitsdatei je Quelle schreiben - der Build liest dann
     nur noch diese statt der kompletten Quelle. `slim_out[si] = (Pfad, enthaltene Kanal-IDs)` nur fuer
-    vollstaendig gelesene Quellen; bei Lese- oder Schreibfehlern wird die Arbeitsdatei verworfen."""
+    vollstaendig gelesene Quellen; bei Lese- oder Schreibfehlern wird die Arbeitsdatei verworfen.
+    In die Arbeitsdatei kommen nur Sendungen, die im Zeitfenster [slim_lo, hi) liegen (slim_lo < lo fuer
+    zeitversetzte Kanaele).
+
+    Gelesen wird mit dem Byte-Scanner (scan.py): Sendungen anderer Kanaele werden ohne Parsen uebersprungen."""
     prog = progress or (lambda *a: None)
     now_ts = now.timestamp()
     probes: dict[tuple[int, str], Probe] = {}
@@ -104,46 +108,42 @@ def probe_sources(
         ids = wanted[si]
         label = (labels or {}).get(si, f"#{si}")
         prog("probe", step / len(todo), label, {"step": [step + 1, len(todo)], "scanned": scanned})
-        seen = 0
-        root = None
+        seen = [0]
         slim = _SlimWriter(os.path.join(slim_dir, f"{si}.xml")) if slim_dir is not None else None
+        keep_lo = min(slim_lo or lo, lo)
         try:
             size = max(os.path.getsize(files[si]), 1)
-            with open_xml(files[si]) as fh:
-                for event, elem in safe_iterparse(fh, events=("start", "end")):
-                    if root is None:
-                        root = elem
-                    if event == "start" or elem.tag != "programme":
-                        continue
-                    seen += 1
-                    if seen % 20000 == 0:
-                        prog("probe", (step + min(fh.position() / size, 1.0)) / len(todo), label,
-                             {"scanned": scanned + seen})
-                    cid = (elem.get("channel") or "").lower()
-                    if cid in ids:
-                        if slim is not None:
-                            slim.add(elem)
-                        start = parse_time(elem.get("start"))
-                        stop = parse_time(elem.get("stop"))
-                        end = stop or start
-                        if start and start < hi and end > lo:
-                            p = probes.get((si, cid))
-                            if p is None:
-                                p = probes[(si, cid)] = Probe()
-                            p.count += 1
-                            title = (elem.findtext("title") or "").strip()[:80]
-                            if not is_placeholder(title):
-                                p.real += 1
-                            if end.timestamp() > now_ts:
-                                item = (-int(start.timestamp()), title)
-                                if any(h[0] == item[0] for h in p.heap):
-                                    pass  # doppelter Eintrag mit gleicher Startzeit (kommt in Quellen vor)
-                                elif len(p.heap) < UPCOMING:
-                                    heapq.heappush(p.heap, item)
-                                elif item > p.heap[0]:  # frueher als der bisher spaeteste
-                                    heapq.heapreplace(p.heap, item)
-                    elem.clear()
-                    root.clear()
+            with open_xml(files[si]) as raw:
+                fh = Utf8Reader(raw)
+
+                def read_progress(n: int, step=step, label=label, fh=fh, size=size) -> None:
+                    seen[0] = n
+                    prog("probe", (step + min(fh.position() / size, 1.0)) / len(todo), label, {"scanned": scanned + n})
+                for cid, tag, block in scan_programmes(fh, ChannelFilter(ids), read_progress):
+                    start_b, stop_b = tag_times(tag)
+                    start = parse_time(start_b.decode("ascii", "replace")) if start_b else None
+                    stop = parse_time(stop_b.decode("ascii", "replace")) if stop_b else None
+                    end = stop or start
+                    if start is None or start >= hi or end <= keep_lo:
+                        continue  # ausserhalb des Zeitfensters: weder Probe noch Arbeitsdatei
+                    if slim is not None:
+                        slim.add(block)
+                    if end > lo:
+                        p = probes.get((si, cid))
+                        if p is None:
+                            p = probes[(si, cid)] = Probe()
+                        p.count += 1
+                        title = title_of(block)[:80]
+                        if not is_placeholder(title):
+                            p.real += 1
+                        if end.timestamp() > now_ts:
+                            item = (-int(start.timestamp()), title)
+                            if any(h[0] == item[0] for h in p.heap):
+                                pass  # doppelter Eintrag mit gleicher Startzeit (kommt in Quellen vor)
+                            elif len(p.heap) < UPCOMING:
+                                heapq.heappush(p.heap, item)
+                            elif item > p.heap[0]:  # frueher als der bisher spaeteste
+                                heapq.heapreplace(p.heap, item)
         except READ_ERRORS as err:
             _LOGGER.warning("Quelle %s: Probe abgebrochen (%s)", label, err)
             if slim is not None:
@@ -154,7 +154,7 @@ def probe_sources(
         finally:
             if slim is not None:
                 slim.close()
-        scanned += seen
+        scanned += seen[0]
     return probes
 
 
@@ -166,29 +166,28 @@ class _SlimWriter:
         self.path = path
         self.ok = True
         try:
-            self._fh = open(path, "w", encoding="utf-8")
-            self._fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n')
+            self._fh = open(path, "wb")  # noqa: SIM115 - wird in finish()/discard() geschlossen
+            self._fh.write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n')
         except OSError as err:
             _LOGGER.debug("Arbeitsdatei %s nicht anlegbar: %s", path, err)
             self._fh = None
             self.discard()
 
-    def add(self, elem) -> None:
+    def add(self, block: bytes) -> None:
+        """Block unveraendert (UTF-8) uebernehmen - geprueft wird erst beim Schreiben ins EPG."""
         if not self.ok:
             return
         try:
-            tail, elem.tail = elem.tail, None
-            self._fh.write(ET.tostring(elem, encoding="unicode"))
-            self._fh.write("\n")
-            elem.tail = tail
-        except (OSError, ValueError, TypeError) as err:
+            self._fh.write(block)
+            self._fh.write(b"\n")
+        except (OSError, ValueError) as err:
             _LOGGER.debug("Arbeitsdatei %s verworfen: %s", self.path, err)
             self.discard()
 
     def finish(self) -> bool:
         if self.ok:
             try:
-                self._fh.write("</tv>\n")
+                self._fh.write(b"</tv>\n")
                 self._fh.close()
             except OSError as err:
                 _LOGGER.debug("Arbeitsdatei %s verworfen: %s", self.path, err)
@@ -239,16 +238,37 @@ def _norm_title(t: str) -> str:
     return _NON_WORD.sub("", t.lower())
 
 
+# Woerter, die in Sport-/Sendungstiteln vieler Sender stehen - zaehlen beim Wort-Abgleich nicht
+_GENERIC_WORDS = frozenset("""
+live fussball football soccer futbol bundesliga liga league premier serie ligue champions europa conference
+eishockey hockey basketball handball tennis darts golf motorsport formel formula sport sports spieltag runde
+konferenz highlights magazin news nachrichten folge staffel episode teil part season the der die das und and
+von vom mit for with game spiel match vorbericht studio sendung show live2 heute today tonight special
+""".split())
+_UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+
+
+@lru_cache(maxsize=1 << 16)
+def _words(t: str) -> frozenset[str]:
+    return frozenset(w for w in re.findall(r"[^\W_]{4,}", t.lower().translate(_UMLAUTS)) if w not in _GENERIC_WORDS)
+
+
 def titles_match(a: str, b: str) -> bool:
-    a, b = _norm_title(a), _norm_title(b)
-    if not a or not b:
+    na, nb = _norm_title(a), _norm_title(b)
+    if not na or not nb:
         return False
-    if a == b:
+    if na == nb:
         return True
-    short, long_ = sorted((a, b), key=len)
+    short, long_ = sorted((na, nb), key=len)
     if len(short) >= 5 and long_.startswith(short):  # "Tagesschau" vs "Tagesschau 20 Uhr"
         return True
-    return SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.85
+    if SequenceMatcher(None, na, nb, autojunk=False).ratio() >= 0.85:
+        return True
+    # Unterschiedliche Schreibweise derselben Sendung: "Fußball: Bundesliga - FC Bayern München - Werder"
+    # vs. "Live BL: FC Bayern München - SV Werder Bremen" -> mind. 2 gemeinsame, nicht allgemeine Woerter
+    wa, wb = _words(a), _words(b)
+    common = wa & wb
+    return len(common) >= 2 and len(common) * 2 >= min(len(wa), len(wb))
 
 
 def agreement(a: list[tuple[int, str]], b: list[tuple[int, str]], titles_only: bool = False) -> float:
@@ -313,11 +333,20 @@ def vote_count(members: list[Cand], probes: dict[tuple[int, str], Probe]) -> int
     return len({find(x) for x in parent})
 
 
+MIN_COUNTRIES = 2  # internationaler Sender: dasselbe Programm in so vielen Laendern
+
+
+def international(members: list[Cand]) -> bool:
+    """Liefern mindestens zwei Laender zur selben Zeit dasselbe Programm ("CNN International" UK + US), ist es ein
+    internationaler Sender - dann passt auch das EPG eines anderen Landes."""
+    return len({c.country for c in members if c.country}) >= MIN_COUNTRIES
+
+
 @dataclass
 class Decision:
     chosen: list[Cand]  # Prioritaetsreihenfolge (Quelle 0 zuerst) = Primaer + Lueckenfueller
-    rejected: list[tuple[Cand, str]]  # Grund: empty | disagree | duplicate | override
-    confidence: str  # override | consensus | single | conflict | empty | none
+    rejected: list[tuple[Cand, str]]  # Grund: empty | disagree | duplicate | override | foreign | foreign_only
+    confidence: str  # override | consensus | single | conflict | empty | foreign | none
     votes: tuple[int, int]  # (Quellen fuer Gewinner, Quellen mit Programmdaten)
 
 
@@ -398,6 +427,11 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     def informative(members: list[Cand]) -> bool:
         return any(not is_weak(t) for c in members for _, t in probes[c.key].upcoming())
 
+    def richness(members: list[Cand]) -> int:
+        """Grobe Datenmenge (Zweierpotenz der echten Sendungen): bei sonst gleichem Stand gewinnt der Kandidat mit
+        deutlich mehr Programm - nicht die Quelle, die nur zwei "Sendepause"-Eintraege fuer die Woche hat."""
+        return max(probes[c.key].real for c in members).bit_length()
+
     def score(members: list[Cand]) -> tuple:
         b = best_of(members)
         return (
@@ -408,6 +442,7 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
             any(c.hint or c.method == "id" for c in members),
             informative(members),  # dann: echtes Programm vor "Sendepause"
             -RANK[b.method], b.hint, b.score,
+            richness(members),
             -min(c.source_idx for c in members),  # Gleichstand: hoechste Quellen-Prioritaet
         )
 
@@ -419,6 +454,11 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     # Gleiches Programm aus fremdem Land ("Cartoonito.hu" neben "Cartoonito.de") bestaetigt nur - geschrieben wird
     # es nicht, sonst stehen ungarische Titel im deutschen EPG, wenn die fremde Quelle die hoehere Prioritaet hat
     domestic = [c for c in winner if not c.foreign]
+    if not domestic and not international(winner):
+        # Nur ein anderes Land kennt den Sender ("DE: Sky Sport NFL" -> "Sky Sports NFL" UK, "DE: E!" -> E! USA):
+        # fast immer ein anderes Programm. Lieber kein EPG als ein falsches - manuell zuordnen geht weiterhin.
+        rejected += [(c, "foreign_only") for c in live]
+        return Decision([], rejected, "foreign", (0, 0))
     usable = domestic or winner
     rejected += [(c, "foreign") for c in winner if c not in usable]
     chosen: list[Cand] = []

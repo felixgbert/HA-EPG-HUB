@@ -47,14 +47,41 @@ LEAGUES: list[tuple[str, str, re.Pattern, str]] = [(p, n, re.compile(r, re.I), s
     ("soccer/por.1", "Liga Portugal", r"liga portugal|primeira liga", "soccer"),
     ("soccer/tur.1", "Süper Lig", r"s[uü]per lig\b", "soccer"),
     ("soccer/sco.1", "Premiership", r"scottish premiership|\bspfl\b", "soccer"),
-    ("soccer/bel.1", "Pro League", r"jupiler|\bpro league\b", "soccer"),
+    ("soccer/ksa.1", "Saudi Pro League", r"saudi pro league|\broshn\b", "soccer"),  # vor "Pro League" (Belgien)
+    ("soccer/bel.1", "Pro League", r"jupiler|(?<!saudi )(?<!fih )(?<!hockey )\bpro league\b", "soccer"),
+    ("soccer/fra.2", "Ligue 2", r"\bligue 2\b", "soccer"),
+    ("soccer/ita.2", "Serie B", r"\bserie b\b", "soccer"),
+    ("soccer/eng.3", "League One", r"\b(?:efl |sky bet )?league one\b", "soccer"),
+    ("soccer/eng.4", "League Two", r"\b(?:efl |sky bet )?league two\b", "soccer"),
+    ("soccer/den.1", "Superliga", r"\b(?:3f |danish )?superliga(?:en)?\b", "soccer"),
+    ("soccer/gre.1", "Super League Griechenland", r"super league greece|stoiximan super league", "soccer"),
+    ("soccer/bra.1", "Brasileirão", r"brasileir[aã]o", "soccer"),
+    ("soccer/arg.1", "Liga Profesional", r"liga profesional", "soccer"),
+    ("soccer/aus.1", "A-League", r"\ba-league\b", "soccer"),
+    ("soccer/jpn.1", "J.League", r"\bj\.?\s?league\b|\bj1 league\b", "soccer"),
     ("soccer/usa.1", "MLS", r"\bmls\b", "soccer"),
     ("soccer/mex.1", "Liga MX", r"\bliga mx\b", "soccer"),
     ("soccer/uefa.champions", "Champions League", r"champions league|ligue des champions|liga de campeones", "soccer"),
     ("soccer/uefa.europa.conf", "Conference League", r"conference league", "soccer"),
     ("soccer/uefa.europa", "Europa League", r"europa league", "soccer"),
+    ("soccer/uefa.nations", "Nations League", r"nations league", "soccer"),
+    ("soccer/fifa.worldq.uefa", "WM-Qualifikation", r"wm[- ]qualifikation|world cup qualif", "soccer"),
+    ("soccer/fifa.world", "FIFA WM", r"fifa world cup|fu(?:ss|ß)ball[- ]wm", "soccer"),
+    ("soccer/conmebol.libertadores", "Copa Libertadores", r"libertadores", "soccer"),
+    ("soccer/concacaf.champions", "Concacaf Champions Cup", r"concacaf champions", "soccer"),
+    # Rugby (ESPN-Liga-IDs): "LIVE | Stade Français - Northampton Saints | Investec Champions Cup"
+    ("rugby/271937", "Champions Cup", r"(?<!concacaf )(?<!hockey )\b(?:investec |european |rugby )*champions cup\b", "rugby"),
+    ("rugby/272073", "Challenge Cup", r"\b(?:epcr |european |rugby )*challenge cup\b", "rugby"),
+    ("rugby/270557", "United Rugby Championship", r"united rugby championship|\burc\b", "rugby"),
+    ("rugby/267979", "Premiership Rugby", r"premiership rugby|gallagher prem", "rugby"),
+    ("rugby/270559", "Top 14", r"\btop ?14\b", "rugby"),
+    ("rugby/180659", "Six Nations", r"six nations|6 nations", "rugby"),
     ("football/nfl", "NFL", r"\bnfl\b", "football"),
     ("basketball/nba", "NBA", r"\bnba\b", "basketball"),
+    ("basketball/mens-college-basketball", "NCAA Basketball",
+     r"\bncaa ?b\b|ncaa(?: men'?s)? basketball|college basketball|march madness", "basketball"),
+    ("football/college-football", "College Football", r"college football|\bncaa ?f\b|ncaa football", "football"),
+    ("basketball/nbl", "NBL", r"\bnbl\b", "basketball"),
     ("hockey/nhl", "NHL", r"\bnhl\b", "hockey"),
     ("ol/del2", "DEL2", r"(?-i:\bDEL\s?-?2\b)|\bdel2\b", "hockey"),
     # "DEL" nur in Grossbuchstaben - "del" ist Spanisch ("Copa del Rey", "Resumen del partido")
@@ -65,7 +92,7 @@ LEAGUES: list[tuple[str, str, re.Pattern, str]] = [(p, n, re.compile(r, re.I), s
 _ANY_LEAGUE = re.compile("|".join(f"(?:{rx.pattern})" for _, _, rx, _ in LEAGUES), re.I)  # schneller Vorfilter
 # Nicht anfassen: andere Sportarten/Wettbewerbe mit gleichem Liga-Wort und Sendungen rund ums Spiel
 _SKIP_RE = re.compile(
-    r"frauen|women|femenin|féminin|volley|futsal|rugby|"
+    r"frauen|women|femenin|féminin|volley|futsal|"
     r"esports?|e-?football|ea fc|\bu1[79]\b|\bu2[13]\b|highlight|zusammenfassung|resumen|r[ée]sum[ée]|"
     r"magazin|magazine|news|talk|review|analyse|vorbericht|vorschau|preview|countdown|studio|features?\b|"
     r"on the fly|interview|\binside\b|road to|"
@@ -75,7 +102,8 @@ _SKIP_RE = re.compile(
 # Sportart-Woerter: "Handball-Bundesliga" ist kein Fussball, "Eishockey: PENNY DEL" aber sehr wohl DEL
 _SPORT_WORDS = [(re.compile(r, re.I), sp) for r, sp in (
     (r"handball", "handball"), (r"basketball|\bbbl\b", "basketball"), (r"eishockey|ice hockey|\bhockey\b", "hockey"),
-    (r"\bdarts?\b", "darts"), (r"fu(?:ss|ß)ball|soccer|f[uú]tbol", "soccer"))]
+    (r"\bdarts?\b", "darts"), (r"fu(?:ss|ß)ball|soccer|f[uú]tbol", "soccer"), (r"\brugby\b", "rugby"),
+    (r"american football|college football|\bnfl\b", "football"))]
 # Titel nennt schon eine Paarung ("Barça vs Real"); "Bayern - Dortmund" erkennt der Teamnamen-Abgleich
 _PAIRING_RE = re.compile(r"\S\s+(?:vs\.?|v\.|gegen|contra|@)\s+\S", re.I)
 _LIVE_RE = re.compile(r"\b(?:live|en directo|en vivo|direct|in diretta|ao vivo)\b", re.I)
@@ -85,7 +113,10 @@ MIN_LENGTH = timedelta(minutes=75)      # kuerzere Sendungen sind keine Spielueb
 MAX_LISTED = 6
 SESSION_SPORTS = {"darts"}
 SPORT_DE = {"soccer": "Fußball", "hockey": "Eishockey", "basketball": "Basketball", "football": "American Football",
-            "baseball": "Baseball", "darts": "Darts", "handball": "Handball"}
+            "baseball": "Baseball", "darts": "Darts", "handball": "Handball", "rugby": "Rugby"}
+# Abruf je Tag statt je Monat (sonst > 1000 Spiele) und zusaetzliche Parameter
+_ESPN_DAILY = {"basketball/mens-college-basketball": {"groups": "50"}}
+IDENT_DAYS = 14  # so weit zurueck werden Spielplaene geladen - nur um Teams einer Liga zuzuordnen
 # Sportart aus Freitext (PPV-Kanalnamen, Sendungstitel) - Reihenfolge: Spezifisches zuerst
 _SPORT_GUESS = [(re.compile(r, re.I), sp) for r, sp in (
     (r"\b(?:ufc|mma|bkfc|ksw|pfl|oktagon|cage warriors|bellator)\b", "Kampfsport (MMA)"),
@@ -146,16 +177,9 @@ def find_fixture(fixtures: dict[str, list[Match]], text: str, start: datetime,
                  window: timedelta = timedelta(hours=6)) -> tuple[Match, str, str] | None:
     """Paarung aus einem Freitext im Spielplan finden: beide Teams muessen vorkommen, Anstoss nahe `start`.
     -> (Spiel, Liga-Anzeige, Sportart deutsch) oder None."""
-    norm = _norm(text or "")
-    if len(norm) < 6:
+    if len(_norm(text or "")) < 6:
         return None
-    for path, label, _rx, sport in LEAGUES:
-        for m in fixtures.get(path) or ():
-            if abs(m.kickoff - start) > window:
-                continue
-            if any(k in norm for k in m.home_keys) and any(k in norm for k in m.away_keys):
-                return m, (m.comp or label), SPORT_DE.get(sport, "")
-    return None
+    return FixtureIndex(fixtures).find(text, start, window)
 
 
 def add_category(elem: ET.Element, sport: str, lang: str = "de") -> None:
@@ -205,6 +229,32 @@ def _team_keys(team: dict) -> set[str]:
     de = _TEAM_NAMES.get(str(team.get("displayName") or ""))
     if de:
         keys.add(_norm(de))
+    # Wortgruppen fuer abweichende Schreibweisen ("Stade Français" ~ "Stade Francais Paris"); bei US-Teams nur
+    # der Ort, nicht das Maskottchen ("Tigers", "Eagles" gibt es dutzendfach)
+    loc = str(team.get("location") or "")
+    for v in ((loc, str(team.get("shortDisplayName") or "")) if loc else
+              (str(team.get("displayName") or ""), de or "")):
+        keys |= _word_keys(v)
+    return keys
+
+
+_SPLIT = re.compile(r"[\s.\-/'’()&,:|]+")
+
+
+def _word_list(text: str) -> list[str]:
+    return [w for w in (_norm(x) for x in _SPLIT.split(text or "")) if w]
+
+
+def _word_keys(name: str) -> set[str]:
+    """Einzelwoerter (>= 6 Zeichen) und Folgen aus 2-3 Woertern eines Teamnamens, ohne Allerweltswoerter."""
+    words = _word_list(name)
+    keys: set[str] = set()
+    for i in range(len(words)):
+        for j in range(i + 1, min(len(words), i + 3) + 1):
+            part = words[i:j]
+            k = "".join(part)
+            if len(k) >= 6 and not all(w in _GENERIC for w in part):
+                keys.add(k)
     return keys
 
 
@@ -233,7 +283,94 @@ def parse_scoreboard(data: dict) -> list[Match]:
 
 # Woerter, die in vielen Teamnamen vorkommen - taugen nicht zur Erkennung
 _GENERIC = {"borussia", "eintracht", "united", "sporting", "athletic", "olympique", "hockey", "eishockey",
-            "football", "fussball", "verein", "tigers", "eagles", "panther", "pinguins", "pinguine", "lions"}
+            "football", "fussball", "verein", "tigers", "eagles", "panther", "pinguins", "pinguine", "lions",
+            "saints", "rugby", "basketball", "baskets", "handball", "volleys", "racing", "rovers", "wanderers",
+            "athletico", "atletico", "dynamo", "dinamo", "county", "albion", "academy", "college", "university",
+            "state", "national", "international", "club", "sport", "sports", "women", "frauen", "stade",
+            "saint", "royal", "union", "city", "town", "real", "deportivo", "associazione", "calcio"}
+# Laendernamen deutsch -> englisch (ESPN-Namen der Nationalteams): "Dänemark - Niederlande"
+_COUNTRY_EN = {_norm(k): _norm(v) for k, v in {
+    "Deutschland": "Germany", "Dänemark": "Denmark", "Niederlande": "Netherlands", "Holland": "Netherlands",
+    "Ungarn": "Hungary", "Frankreich": "France", "Spanien": "Spain", "Italien": "Italy", "Österreich": "Austria",
+    "Schweiz": "Switzerland", "Schweden": "Sweden", "Norwegen": "Norway", "Polen": "Poland", "Tschechien": "Czechia",
+    "Kroatien": "Croatia", "Serbien": "Serbia", "Slowenien": "Slovenia", "Slowakei": "Slovakia",
+    "Rumänien": "Romania", "Bulgarien": "Bulgaria", "Griechenland": "Greece", "Türkei": "Türkiye",
+    "Russland": "Russia", "Belgien": "Belgium", "Schottland": "Scotland", "Irland": "Ireland", "Island": "Iceland",
+    "Finnland": "Finland", "Brasilien": "Brazil", "Argentinien": "Argentina", "Mexiko": "Mexico",
+    "Kolumbien": "Colombia", "Südkorea": "South Korea", "Ägypten": "Egypt", "Marokko": "Morocco",
+    "Tunesien": "Tunisia", "Algerien": "Algeria", "Kamerun": "Cameroon", "Elfenbeinküste": "Ivory Coast",
+    "Südafrika": "South Africa", "Australien": "Australia", "Neuseeland": "New Zealand", "Kanada": "Canada",
+    "Katar": "Qatar", "Saudi-Arabien": "Saudi Arabia", "Irak": "Iraq", "Indien": "India", "Albanien": "Albania",
+    "Nordmazedonien": "North Macedonia", "Georgien": "Georgia", "Lettland": "Latvia", "Litauen": "Lithuania",
+    "Estland": "Estonia", "Luxemburg": "Luxembourg", "Bosnien": "Bosnia", "Nordirland": "Northern Ireland",
+    "Montenegro": "Montenegro", "Ukraine": "Ukraine", "Japan": "Japan", "Portugal": "Portugal",
+    "England": "England", "Wales": "Wales", "USA": "United States", "Vereinigte Staaten": "United States",
+}.items()}
+
+
+def _grams(text: str, n_max: int = 4) -> set[str]:
+    """Normalisierte Wortfolgen (1-4 Woerter) eines Titels; deutsche Laendernamen zusaetzlich englisch."""
+    words = _word_list(text)
+    out: set[str] = set()
+    for seq in (words, [_COUNTRY_EN.get(w, w) for w in words]):
+        for i in range(len(seq)):
+            for j in range(i + 1, min(len(seq), i + n_max) + 1):
+                out.add("".join(seq[i:j]))
+    return out
+
+
+class FixtureIndex:
+    """Teamnamen aller geladenen Spielplaene -> Spiele. Erkennt Paarungen in Freitext (PPV-Kanalnamen):
+    beide Teams muessen als ganze Woerter vorkommen. Ein Index fuer den ganzen Build (Tausende Event-Namen)."""
+
+    def __init__(self, fixtures: dict[str, list[Match]] | None) -> None:
+        self.items: list[tuple[Match, str, str]] = []  # (Spiel, Wettbewerb, Sportart deutsch)
+        self.by_key: dict[str, list[tuple[int, int]]] = {}
+        for path, label, _rx, sport in LEAGUES:
+            for m in (fixtures or {}).get(path) or ():
+                i = len(self.items)
+                self.items.append((m, m.comp or label, SPORT_DE.get(sport, "")))
+                for side, keys in ((1, m.home_keys or m.keys), (2, m.away_keys or m.keys)):
+                    for k in keys:
+                        self.by_key.setdefault(k, []).append((i, side))
+
+    def _sides(self, text: str) -> dict[int, int]:
+        sides: dict[int, int] = {}
+        for g in _grams(text):
+            for i, side in self.by_key.get(g, ()):
+                sides[i] = sides.get(i, 0) | side
+        return sides
+
+    def matches(self, text: str) -> list[tuple[Match, str, str]]:
+        """Alle Spiele, deren beide Teams im Text vorkommen (Hin- und Rueckspiel, mehrere Wettbewerbe)."""
+        return [self.items[i] for i, v in self._sides(text).items() if v == 3] if self.by_key else []
+
+    def find(self, text: str, start: datetime | None = None,
+             window: timedelta | None = None) -> tuple[Match, str, str] | None:
+        """Spiel mit beiden Teams im Text; mit `start`: nur Anstoss innerhalb `window`, das naechstgelegene."""
+        hits = self.matches(text)
+        if start is not None:
+            hits = [h for h in hits if window is None or abs(h[0].kickoff - start) <= window]
+            hits.sort(key=lambda h: abs(h[0].kickoff - start))
+        return hits[0] if hits else None
+
+    def sport_of(self, text: str) -> str:
+        """Sportart, wenn nur ein Team erkannt wird - aber nur, wenn alle Treffer dieselbe Sportart haben."""
+        sports = {self.items[i][2] for i in self._sides(text)}
+        return sports.pop() if len(sports) == 1 else ""
+
+
+def league_from_text(text: str) -> tuple[str, str]:
+    """Wettbewerb, den ein Titel nennt ("Investec Champions Cup" -> Champions Cup, Rugby) - nicht, wenn ein
+    anderes Sportwort dagegen spricht ("Hockey-Bundesliga" ist nicht die Fussball-Bundesliga)."""
+    for _path, label, rx, sport in LEAGUES:
+        if rx.search(text or "") and not any(srx.search(text) for srx, sp in _SPORT_WORDS if sp != sport):
+            guess = guess_sport(text)
+            if guess and guess != SPORT_DE.get(sport, ""):
+                continue
+            return label, SPORT_DE.get(sport, "")
+    return "", ""
+
 
 
 def _ol_keys(team: dict) -> set[str]:
@@ -247,7 +384,7 @@ def _ol_keys(team: dict) -> set[str]:
         n = _norm(word)
         if len(n) >= 6 and n not in _GENERIC:
             keys.add(n)
-    return keys
+    return keys | _word_keys(name)
 
 
 def _ol_comp(league_name: str) -> str:
@@ -335,10 +472,13 @@ async def fetch_fixtures(session, lo: datetime, hi: datetime, headers: dict | No
                 _LOGGER.debug("Spielplan %s nicht abrufbar: %s", url, err)
                 return None
 
-    async def espn_one(path: str, month: str) -> None:
-        data = await get_json(API.format(path), {"dates": month, "limit": "500"})
+    ident_lo = lo - timedelta(days=IDENT_DAYS)  # aeltere Spiele nur, um Teams einer Liga zuzuordnen
+
+    async def espn_one(path: str, dates: str) -> None:
+        params = {"dates": dates, "limit": "1000", **_ESPN_DAILY.get(path, {})}
+        data = await get_json(API.format(path), params)
         try:  # unerwartetes Datenformat kostet nur diese Liga, nie den ganzen Lauf
-            found = [m for m in parse_scoreboard(data if isinstance(data, dict) else {}) if lo <= m.kickoff <= hi]
+            found = [m for m in parse_scoreboard(data if isinstance(data, dict) else {}) if ident_lo <= m.kickoff <= hi]
         except (AttributeError, KeyError, TypeError, ValueError) as err:
             _LOGGER.debug("Spielplan ESPN %s: unerwartetes Format (%s)", path, type(err).__name__)
             return
@@ -347,14 +487,16 @@ async def fetch_fixtures(session, lo: datetime, hi: datetime, headers: dict | No
     async def ol_one(key: str, shortcut: str, season: int) -> None:
         data = await get_json(f"{OL_API}/getmatchdata/{shortcut}/{season}")
         try:
-            found = [m for m in parse_openligadb(data) if lo <= m.kickoff <= hi]
+            found = [m for m in parse_openligadb(data) if ident_lo <= m.kickoff <= hi]
         except (AttributeError, KeyError, TypeError, ValueError) as err:
             _LOGGER.debug("Spielplan OpenLigaDB %s: unerwartetes Format (%s)", shortcut, type(err).__name__)
             return
         ol.setdefault(key, []).extend(found)
 
     seasons = sorted({_season(lo), _season(hi)})
-    jobs = [espn_one(p, m) for p, *_ in LEAGUES if not p.startswith("ol/") for m in _months(lo, hi)]
+    days = [(lo + timedelta(days=i)).strftime("%Y%m%d") for i in range((hi - lo).days + 1)]
+    jobs = [espn_one(p, d) for p, *_ in LEAGUES if not p.startswith("ol/")
+            for d in (days if p in _ESPN_DAILY else _months(ident_lo, hi))]
     jobs += [ol_one(k, sc, y) for k, sc in _OL_FIXED.items() for y in seasons]
     leagues = await get_json(f"{OL_API}/getavailableleagues")
     darts = [lg for lg in (leagues if isinstance(leagues, list) else [])
@@ -403,6 +545,10 @@ class Enricher:
         self._session: list[Match] = []
         self._session_label = ""
         self._sport = ""
+
+    def wants(self, title: str, sub: str) -> bool:
+        """Schneller Vorfilter fuer den XMLTV-Bau: nur Sendungen mit Liga-/Sportwort brauchen ein XML-Element."""
+        return bool(self.fixtures) and bool(_ANY_LEAGUE.search(f"{title} {sub}"))
 
     def __call__(self, elem: ET.Element, start: datetime, stop: datetime | None) -> str | None:
         """Gibt den angezeigten Text der Ergaenzung zurueck (oder None)."""

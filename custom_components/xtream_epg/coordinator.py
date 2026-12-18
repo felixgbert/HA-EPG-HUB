@@ -633,6 +633,29 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     for c in cats if isinstance(c, dict)
                 ]
 
+        # Spielplaene parallel zu den Downloads laden (beides wartet nur aufs Netz)
+        fixtures_task: asyncio.Task | None = None
+        if bool(self._opt(OPT_SPORTS, DEFAULT_SPORTS)):
+            fixtures_task = asyncio.ensure_future(self._fetch_fixtures(
+                int(self._opt(OPT_DAYS_PAST, DEFAULT_DAYS_PAST)), int(self._opt(OPT_DAYS_AHEAD, DEFAULT_DAYS_AHEAD))))
+        try:
+            return await self._build_with(t0, fixtures_task)
+        finally:
+            if fixtures_task is not None and not fixtures_task.done():
+                fixtures_task.cancel()
+
+    async def _fetch_fixtures(self, days_past: int, days_ahead: int) -> dict | None:
+        now = dt_util.utcnow()
+        try:
+            return await fetch_fixtures(self._session, now - timedelta(days=days_past),
+                                        now + timedelta(days=days_ahead), headers=HTTP_HEADERS)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - optional, der Build laeuft auch ohne
+            _LOGGER.warning("Spielpläne nicht abrufbar: %s", describe_error(err))
+            return None
+
+    async def _build_with(self, t0: float, fixtures_task: asyncio.Task | None) -> dict[str, Any]:
         sources: list[dict[str, Any]] = []
         statuses: list[dict[str, Any]] = []
         keep: set[str] = set()
@@ -676,16 +699,13 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "sports": bool(self._opt(OPT_SPORTS, DEFAULT_SPORTS)),
             "event_epg": bool(self._opt(OPT_EVENT_EPG, DEFAULT_EVENT_EPG)),
             "tz": self.hass.config.time_zone,
+            "country": self.hass.config.country or "",  # bevorzugtes Land bei gleichnamigen Kanaelen
         }
         fixtures = None
-        if opts["sports"]:
-            self._set_progress("sports", 0, "Spielpläne laden")
-            now = dt_util.utcnow()
-            try:
-                fixtures = await fetch_fixtures(self._session, now - timedelta(days=opts["days_past"]),
-                                                now + timedelta(days=opts["days_ahead"]), headers=HTTP_HEADERS)
-            except Exception as err:  # noqa: BLE001 - optional, der Build laeuft auch ohne
-                _LOGGER.warning("Spielpläne nicht abrufbar: %s", describe_error(err))
+        if fixtures_task is not None:
+            if not fixtures_task.done():
+                self._set_progress("sports", 0, "Spielpläne laden")
+            fixtures = await fixtures_task
         try:
             stats = await self.hass.async_add_executor_job(partial(
                 run_build, channels=self.channels, sources=sources, overrides=dict(self.overrides),

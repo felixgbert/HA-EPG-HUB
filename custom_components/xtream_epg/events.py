@@ -246,22 +246,36 @@ def when_label(dt: datetime, local: str = "Europe/Berlin") -> str:
     return f"{('Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So')[when.weekday()]}. {when:%d.%m. %H:%M}"
 
 
+def titles(ev: Event, sport: str = "", league: str = "") -> tuple[str, str]:
+    """-> (Titel der Sendung, Kern ohne Sportart). Viele Player zeigen nur den Titel - deshalb stehen Sportart und
+    Wettbewerb dort: "Rugby: Stade Français - Northampton Saints – Champions Cup". Titel mit eigenem Vorspann
+    ("UFC 310: Pantoja vs Asakura") bleiben unveraendert."""
+    core = ev.title
+    if league and league.lower() not in core.lower() and core.lower() not in league.lower():
+        core = f"{core} – {league}"
+    if sport and ":" not in ev.title and sport.lower() not in ev.title.lower():
+        return f"{sport}: {core}", core
+    return core, core
+
+
 def programmes(ev: Event, lo: datetime, hi: datetime, local: str = "Europe/Berlin", sport: str = "",
                league: str = "") -> list[tuple]:
     """-> [(start, stop, titel, untertitel, beschreibung, kategorie)] im Zeitfenster [lo, hi).
-    `sport`/`league`: aus Spielplan-Abgleich bzw. Stichworten ("Eishockey", "DEL") - landen im Untertitel."""
+    `sport`/`league`: aus Spielplan-Abgleich bzw. Stichworten ("Eishockey", "DEL") - stehen im Titel,
+    im Untertitel, in der Beschreibung und als Kategorie (Genre)."""
     stop = ev.start + EVENT_LENGTH
     if stop <= lo or ev.start >= hi:
         return []
     label = when_label(ev.start, local)
     sub = _sub(ev, sport, league)
     desc = _desc(ev, sport, league, f"Beginn: {label}")
+    title, core = titles(ev, sport, league)
     out = []
     pre = max(lo, ev.start - PRE_LENGTH)
     if pre < ev.start:
-        out.append((pre, ev.start, f"Demnächst: {ev.title}", " · ".join(x for x in (f"ab {label}", sub) if x), desc,
+        out.append((pre, ev.start, f"Demnächst: {core}", " · ".join(x for x in (f"ab {label}", sub) if x), desc,
                     sport))
-    out.append((ev.start, stop, ev.title, sub, desc, sport))
+    out.append((ev.start, stop, title, sub, desc, sport))
     return out
 
 
@@ -285,7 +299,8 @@ def undated_programmes(ev: Event, now: datetime, lo: datetime, hi: datetime, spo
     """Event ohne Termin: Bloecke a EVENT_LENGTH ab der vollen Stunde fuer UNDATED_LENGTH, Titel ohne erfundene Zeit."""
     start = now.replace(minute=0, second=0, microsecond=0)
     end = min(start + UNDATED_LENGTH, hi)
-    title = f"Demnächst: {ev.title}" if ev.status in _SOON_STATUS else ev.title
+    title, core = titles(ev, sport, league)
+    title = f"Demnächst: {core}" if ev.status in _SOON_STATUS else title
     sub = " · ".join(x for x in (_sub(ev, sport, league), "Sendezeit unbekannt") if x)
     desc = _desc(ev, sport, league, "Sendezeit unbekannt – der Kanalname nennt keinen Termin")
     out = []

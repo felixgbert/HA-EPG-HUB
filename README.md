@@ -67,9 +67,13 @@ Nur für Administratoren sichtbar. Oben steht immer der **Live-Status** mit Fort
 
 * ✋ **Manuell** (Panel oder Dienst `xtream_epg.set_override`) – hat immer Vorrang.
 * 🆔 **EPG-ID**: `epg_channel_id` des Providers == Kanal-ID in der Quelle.
-* 🔤 **Name**: normalisiert – Länder-Präfixe in allen gängigen Schreibweisen (`DE:`, `|DE|`, `[DE]`, `DE ▎`, `┃DE┃`, `4K | DE |`, `VIP DE:` …) **und beliebige Anbieter-Kürzel** (`ABC:`, `XYZ+:`, `A&B:`, `PL VIP:` …), hochgestellte Tags (`ᴿᴬᵂ ⁶⁰ᶠᵖˢ ⱽᴵᴾ`), HD/FHD/4K/1080p, Umlaute, Sonderzeichen; „Sender Germany“ = „Sender (DE)“ = „Sender“. Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
+* 🔤 **Name**: normalisiert – Qualitäts-Angaben (`LQ`, `ᵁᴴᴰ 3840P`, `60fps`) werden ignoriert, Länder-Präfixe in allen gängigen Schreibweisen (`DE:`, `|DE|`, `[DE]`, `DE ▎`, `┃DE┃`, `4K | DE |`, `VIP DE:` …) **und beliebige Anbieter-Kürzel** (`ABC:`, `XYZ+:`, `A&B:`, `PL VIP:` …), hochgestellte Tags (`ᴿᴬᵂ ⁶⁰ᶠᵖˢ ⱽᴵᴾ`), HD/FHD/4K/1080p, Umlaute, Sonderzeichen; „Sender Germany“ = „Sender (DE)“ = „Sender“. Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
 * 🚫 Platzhalter-EPG-IDs des Anbieters (`null`, `none`, `0`, `TS` …) werden ignoriert – ebenso IDs, die der Anbieter für viele völlig verschiedene Sender vergibt.
-* 🌍 Steht kein Land im Namen, liefert die Kategorie den Hinweis (`DE| FILME` → `.de` bevorzugt).
+* 🌍 Steht kein Land im Namen, liefert die Kategorie den Hinweis (`DE| FILME` → `.de` bevorzugt). US-Lokalsender erkennt EPG Hub auch an Bundesstaat und Network (`AZ: FOX 10`, `LA KATC ABC 3`). Steht derselbe Sender in mehreren Länder-Kategorien, gilt für alle Kopien **ein** Land: das Land deiner Home-Assistant-Installation, sonst das häufigste.
+* 🗺️ **Quellen ohne Länderkennung** (z. B. reine Namen als IDs) bekommen ihr Land automatisch aus den Sendern, die sie mit anderen Quellen gemeinsam haben.
+* 🔤 **Namensvarianten** (`HD+` → `HD`, `Sender AR` → `Sender`) gelten nur als Notlösung: „SPORT1“ landet nie bei „SPORT1+“, solange es SPORT1 selbst gibt. Eine Variante mit Länderkürzel muss aus dieser Region stammen („France 24 AR“ ≠ französisches France 24).
+* 📡 Feed-Kennungen werden beachtet: `EAST`/`EU` wird ignoriert, `PACIFIC`/`WEST` darf nur den Pacific-/West-Feed treffen.
+* ⏱️ **Timeshift-Kanäle** (`+1`, `+6H`, `+24`) ohne eigenes EPG bekommen das EPG des Hauptsenders, um die Stunden verschoben (Kanal-ID `…+6h`).
 * 🔁 Bekannte Umbenennungen von Sendern werden berücksichtigt (alter und neuer Name gelten als gleich).
 * 🧾 **Trennzeilen** (`##### SPORT #####`) werden ausgeblendet; **Events/PPV/24-7/Radio** zählen nicht zur Abdeckung, da sie meist kein EPG haben.
 * 〰️ **Ähnlicher Name** (pro Quelle, wenn dort nichts Exaktes gefunden wurde): Ähnlichkeit ≥ Schwellwert (Standard 0.90) **und** gleiche Ziffern – „Sport 1“ wird nie zu „Sport 2“.
@@ -81,13 +85,14 @@ Für jeden Kandidaten werden die Sendungen im Zeitfenster gezählt und die **nä
 * 🕳️ Findet eine Quelle den Kanal, hat aber **kein Programm** → Kandidat wird verworfen („leer“).
 * 🪧 Nur **Platzhalter** („No Data“, „SIGN OFF“, „TimeShift 12“) → verworfen.
 * 📑 Liefert eine Quelle **dasselbe Programm für mehrere verschiedene Sender** (Füllmaterial) → verworfen, lieber kein als ein falsches EPG.
+* 🌐 **Nur EPG aus einem anderen Land** („DE: Sky Sport NFL“ kennt nur die britischen „Sky Sports NFL“) → nicht verwendet, denn Programm und Sprache sind dort meist andere. Ausnahme: Internationale Sender (CNN International, BBC World …), bei denen Quellen aus **mindestens zwei Ländern** dasselbe zeigen. Solche Kanäle stehen im Panel unter dem Filter **„Anderes Land“** und lassen sich bei Bedarf manuell zuordnen.
 
 ### 3️⃣ Mehrheitsentscheid 🗳️
 
-Kandidaten, deren nächste Sendungen übereinstimmen (Startzeit ± 5 min und ähnlicher Titel – Quellen mit falscher Zeitzone, also ±1–2 h versetzt, werden erkannt), zeigen auf denselben Sender.
+Kandidaten, deren nächste Sendungen übereinstimmen (Startzeit ± 5 min und ähnlicher Titel – unterschiedliche Schreibweisen wie „Live BL: FC Bayern München - SV Werder Bremen“ und „Fußball: Bundesliga - FC Bayern München - Werder“ werden über gemeinsame markante Wörter erkannt; Quellen mit falscher Zeitzone, also ±1–2 h versetzt, werden erkannt), zeigen auf denselben Sender.
 Die Gruppe mit den **meisten unabhängigen Quellen** gewinnt (gespiegelte Quellen mit gleicher ID und gleichen Daten zählen nur einmal) – sagen 2 Quellen „X“ und 1 Quelle „Y“, wird **X** genommen, auch wenn „Y“ aus der Quelle mit höchster Priorität stammt.
 🗳️ **Abstimmen dürfen höchstens 5 Quellen** – die 5 mit höchster Priorität, die den Kanal mit echtem Programm liefern (ungerade Zahl, damit zwei Lager nie gleichauf liegen). Weitere Quellen füllen nur noch Lücken, wenn sie dem Gewinner zustimmen.
-Bei Gleichstand (z. B. 2:2:1 bei drei verschiedenen Programmen) gewinnt zuerst die eigene EPG-ID bzw. das passende Land (der **deutsche** Sender in der Sendepause schlägt den gleichnamigen Sender aus **Neuseeland**), dann echtes Programm vor „Sendepause“, dann Methode (ID > Name > ähnlich) und Quellen-Priorität; das Panel markiert solche Kanäle als **Konflikt**.
+Bei Gleichstand (z. B. 2:2:1 bei drei verschiedenen Programmen) gewinnt zuerst die eigene EPG-ID bzw. das passende Land (der **deutsche** Sender in der Sendepause schlägt den gleichnamigen Sender aus **Neuseeland**), dann echtes Programm vor „Sendepause“, dann Methode (ID > Name > Namensvariante > ähnlich), dann die Quelle mit **mehr Programm** (vollständiger EPG statt weniger Einträge) und zuletzt die Quellen-Priorität; das Panel markiert solche Kanäle als **Konflikt**.
 
 ### 4️⃣ EPG bauen 🧩
 
@@ -113,9 +118,15 @@ Nicht abgedeckt (keine freie Quelle): Eishockey-Oberliga Nord/Süd, Tennis, Hand
 
 Für Event- und PPV-Kanäle gibt es meist kein Sender-EPG – dafür steht das Event im Namen:
 `LIVE | DÄNEMARK - NIEDERLANDE | SPIEL UM PLATZ 5 | Fri 18 Dec 14:50 CET (DE) | 8K EXCLUSIVE | DE: PPV 1`
-Daraus wird **„Dänemark - Niederlande“** (Untertitel „Spiel um Platz 5“) von 14:50 bis 17:50 und davor bis zu 48 h **„Demnächst: Dänemark - Niederlande“**.
+Daraus wird **„Fußball: Dänemark - Niederlande – FIFA WM“** (Untertitel „Spiel um Platz 5“) von 14:50 bis 17:50 und davor bis zu 48 h **„Demnächst: Fußball: Dänemark - Niederlande – FIFA WM“**. Sportart und Wettbewerb stehen damit **direkt im Titel** – sichtbar in jedem Player.
 Erkannt werden u. a. `Fri 18 Dec 14:50 CET`, `Sat Dec 19 7:30PM ET`, `19.12. 18:30` und `2026-12-19 20:30`; Zeitzonen-Kürzel (CET, GMT/BST, ET, PT …) werden umgerechnet, ohne Kürzel gilt die Zeitzone von Home Assistant.
-Sportart und Wettbewerb stehen im Untertitel **und** am Anfang der Beschreibung (viele Player zeigen keinen Untertitel), z. B. „Rugby · Investec Champions Cup“; die Sportart kommt zusätzlich als `<category>` ins EPG.
+**Woher kommen Sportart und Wettbewerb?** In dieser Reihenfolge:
+1. **Spielplan**: Beide Teams werden in den Spielplänen gesucht – als ganze Wörter, unabhängig von Schreibweise und Sprache („Stade Français“ = „Stade Francais Paris“, „Dänemark“ = „Denmark“), bevorzugt zum Termin aus dem Namen, sonst aus den letzten zwei Wochen und dem aktuellen Monat.
+2. **Wettbewerb im Namen** („Champions Cup“, „Premier League“, „NBA“ …).
+3. **Ein bekanntes Team** im Namen → dessen Sportart.
+4. **Schlüsselwörter** (Rugby, Darts, UFC …).
+
+Abgedeckt sind u. a. Fußball (Top-Ligen, 2. Ligen, Pokale, Europapokale, WM/WM-Quali, Nations League, Libertadores, Saudi-Liga …), Rugby (Champions Cup, Challenge Cup, URC, Premiership, Top 14, Six Nations), US-Sport inkl. College Football/Basketball, Eishockey und Darts. Zusätzlich stehen Sportart und Wettbewerb im Untertitel, am Anfang der Beschreibung und als `<category>`.
 
 **Ohne Termin im Namen** wird keine Uhrzeit erfunden:
 * Nennt der Name ein eindeutiges Event (Status wie `LIVE`/`NEXT` oder eine Paarung `A - B` / `A vs. B`), wird zuerst der Spielplan nach dieser Paarung durchsucht → echte Anstoßzeit.
@@ -206,7 +217,9 @@ Schlagen drei Läufe in Folge fehl, erscheint zusätzlich ein Hinweis unter **Ei
 
 ## 💡 Hinweise
 
-* 🐢 Jede Quelle wird pro Lauf zweimal gelesen (Vergleich + Bau). Auf schwacher Hardware kann ein Lauf mit großen Quellen einige Minuten dauern – Intervall nicht zu klein wählen (Standard 12 h).
+* ⚡ **Schnell auch bei großen Quellen:** Ein Byte-Scanner überspringt Sendungen nicht benötigter Kanäle, ohne sie zu parsen (bei nach Kanal sortierten Quellen ganze Blöcke auf einmal). Nur die Sendungen der Kandidaten landen in kleinen Arbeitsdateien, aus denen das EPG gebaut wird; `epg.xml` und `epg.xml.gz` entstehen im selben Durchlauf. Jede übernommene Sendung wird auf gültiges XML geprüft – ein kaputter Eintrag einer Quelle kostet nur diesen Eintrag, nie das ganze EPG.
+* 📦 **Schlankes EPG:** Einrückungen und mehrfache Altersfreigaben (US-Quellen liefern bis zu 11 je Film) werden weggelassen – gleicher Inhalt, rund ein Viertel kleiner.
+* 📺 **Last im Player:** Die Größe des EPG hängt vor allem an *Kanäle × Tage*. Bei vielen tausend Kanälen lohnt es sich, unter **Konfigurieren** „Tage in die Zukunft“ auf 2–3 und „Tage in der Vergangenheit“ auf 0 (ohne Catch-up) zu setzen – das halbiert bis drittelt die Zahl der Sendungen.
 * 🔄 Nach einem Update startet der erste Lauf automatisch; im Browser einmal **Strg+F5**, damit das neue Panel geladen wird.
 * 🧪 **Debug-Report**: Bei jedem Lauf entsteht `/config/xtream_epg/<entry_id>_debug.md` (auch bei Fehlern). Im Panel Tab **Debug** → **Alles kopieren**. Enthält Statistiken, Quellen, Kategorien, eine Musteranalyse der Kanäle ohne Treffer sowie Konflikt-Beispiele – aber keine Zugangsdaten, keinen Token und nicht den Host deines Anbieters.
 * 🐞 Probleme? → [Issue öffnen](../../issues) (Diagnose-Download der Integration anhängen – er ist bereits geschwärzt).

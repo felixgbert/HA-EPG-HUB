@@ -9,9 +9,10 @@ from __future__ import annotations
 import heapq
 import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 _CC = {
     # Kuerzel -> Laender-Hinweis (fuer die Wahl zwischen ".de"/".at"-IDs); unbekannte Hinweise sind harmlos
@@ -44,12 +45,14 @@ _PREFIX_MARKERS = frozenset({
 QUALITY = frozenset({
     "hd", "fhd", "uhd", "sd", "4k", "8k", "hevc", "h265", "h264", "raw", "hq", "fullhd", "hdr",
     "50fps", "60fps", "25fps", "fps", "backup", "vip", "720p", "1080p", "1080i", "2160p", "1080", "720",
-    "2160", "multisub", "multiaudio", "orig", "dolby", "atmos", "dd", "ac3",
+    "2160", "multisub", "multiaudio", "orig", "dolby", "atmos", "dd", "ac3", "lq", "mq",
 })
+_QUALITY_RE = re.compile(r"^(?:\d{3,4}p|\d{2,3}fps|\d{2,3}hz)$")  # "3840P", "50FPS"
 # Laender-Woerter am Namensende ("RTL Germany", "Sky Sport AT", "RTL (DE)") -> zusaetzlicher Schluessel
 _COUNTRY_WORDS = frozenset(set(_CC) | {
     "deutschland", "germany", "german", "deutsch", "austria", "oesterreich", "schweiz", "switzerland",
     "england", "britain", "france", "italia", "italy", "espana", "spain", "nederland", "polska", "turkiye",
+    "eu", "na", "europe", "east",  # Ausspielwege: "GEO TV EU", "NBC BRAVO EAST"
 })
 _UMLAUT = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "ae", "Ö": "oe", "Ü": "ue", "ß": "ss"})
 _QUALITY_DISPLAY_RE = re.compile(r"\b(?:HD|FHD|UHD|SD|4K|8K|HEVC|RAW)\b", re.I)
@@ -90,16 +93,15 @@ JUNK_EPG_IDS = frozenset({
     "null", "none", "0", "-", "--", "n/a", "na", "no", "noepg", "no-epg", "no_epg", "nan", "undefined",
     "false", "tbd", "epg", "unknown", ".", "x", "ts", "timeshift", "dummy", "test", "tv", "live",
 })
-RANK = {"override": 0, "id": 1, "name": 2, "fuzzy": 3}
+RANK = {"override": 0, "id": 1, "name": 2, "variant": 3, "fuzzy": 4}
 MAX_PER_SOURCE = 4
 
 
+_SUP_RE = re.compile("[" + "".join(f"\\u{a:04x}-\\u{b:04x}" for a, b in _SUP_RANGES) + "]")
+
+
 def _strip_tags(s: str) -> str:
-    out = []
-    for ch in s:
-        o = ord(ch)
-        out.append(" " if any(a <= o <= b for a, b in _SUP_RANGES) else ch)
-    return "".join(out).translate(_SMALL_CAPS)
+    return _SUP_RE.sub(" ", s).translate(_SMALL_CAPS)
 
 
 def _colon_tag(s: str) -> re.Match | None:
@@ -120,6 +122,7 @@ def _colon_tag(s: str) -> re.Match | None:
     return m
 
 
+@lru_cache(maxsize=1 << 17)  # derselbe Name wird von Einordnung, Schluesseln, Land usw. mehrfach zerlegt
 def split_prefix(name: str) -> tuple[str | None, str]:
     """'DE: Das Erste HD' / '┃DE┃ Das Erste' / '4K | DE | Das Erste' -> ('de', 'Das Erste HD').
 
@@ -172,14 +175,21 @@ def _tokens(name: str) -> list[str]:
 
 
 def _rest_tokens(rest: str) -> list[str]:
+    return list(_rest_tokens_cached(rest))
+
+
+@lru_cache(maxsize=1 << 17)  # Namen werden fuer Schluessel, Land, Timeshift usw. mehrfach zerlegt
+def _rest_tokens_cached(rest: str) -> tuple[str, ...]:
     rest = rest.translate(_UMLAUT)
-    rest = unicodedata.normalize("NFKD", rest)
-    rest = "".join(c for c in rest if not unicodedata.combining(c)).lower()
+    if not rest.isascii():  # Akzente entfernen ("Français" -> "francais"); reine ASCII-Namen brauchen das nicht
+        rest = unicodedata.normalize("NFKD", rest)
+        rest = "".join(c for c in rest if not unicodedata.combining(c))
+    rest = rest.lower()
     rest = rest.replace("&", " and ").replace("+", " plus ")
     toks = re.findall(r"[^\W_]+", rest)
-    kept = [t for t in toks if t not in QUALITY]
+    kept = [t for t in toks if t not in QUALITY and not _QUALITY_RE.match(t)]
     # "UHD 1", "HD 2": bliebe nur eine Zahl uebrig, ist das Qualitaetswort Teil des Namens
-    return kept if any(not t.isdigit() for t in kept) else toks
+    return tuple(kept if any(not t.isdigit() for t in kept) else toks)
 
 
 def normalize(name: str) -> str:
@@ -187,9 +197,33 @@ def normalize(name: str) -> str:
     return "".join(_tokens(name))[:150]
 
 
+_COUNTRY_WORD_CC = {"deutschland": "de", "germany": "de", "german": "de", "deutsch": "de", "austria": "at",
+                    "oesterreich": "at", "schweiz": "ch", "switzerland": "ch", "england": "uk", "britain": "uk",
+                    "france": "fr", "italia": "it", "italy": "it", "espana": "es", "spain": "es", "nederland": "nl",
+                    "polska": "pl", "turkiye": "tr"}
+
+
 def name_keys(name: str) -> list[str]:
     """Hauptschluessel + Varianten: ohne Laenderwort am Ende, ohne angehaengtes 'plus' (HD+), ohne Klammern
     ('GEO TV (NA)'), ohne Quellen-Kuerzel ('PLUTO - 48 Hours')."""
+    return name_keys_full(name)[0]
+
+
+def key_countries(name: str) -> dict[str, str]:
+    """Schluessel, die durch Abschneiden eines Laender-/Sprachkuerzels entstanden sind -> dieses Land.
+    "FRANCE 24 AR" -> {"france24": "ar"}: ein Treffer muss dann aus dieser Region kommen (nicht France 24 franzoesisch)."""
+    return name_keys_full(name)[1]
+
+
+def name_keys_full(name: str) -> tuple[list[str], dict[str, str], set[str]]:
+    """-> (Schluessel, {Schluessel ohne Laenderkuerzel: Land}, schwache Schluessel). Schwach = nur durch Abschneiden
+    eines '+' entstanden: "SPORT1+" -> "sport1" darf "SPORT1" nur finden, wenn es SPORT1 selbst nicht gibt."""
+    keys, req, weak = _name_keys_cached(name or "")
+    return list(keys), dict(req), set(weak)  # Kopien: Aufrufer duerfen veraendern
+
+
+@lru_cache(maxsize=1 << 17)
+def _name_keys_cached(name: str) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...], frozenset[str]]:
     _, rest = split_prefix((name or "")[:500])
     rests = [rest]
     no_br = _BRACKETS_RE.sub(" ", rest)
@@ -199,17 +233,27 @@ def name_keys(name: str) -> list[str]:
     if m:
         rests.append(rest[m.end():])
     keys: list[str] = []
+    req: dict[str, str] = {}
+    plain: set[str] = set()
+    weak: set[str] = set()
     for r in rests:
         toks = _rest_tokens(r)
         if not toks:
             continue
         keys.append("".join(toks)[:150])
+        plain.add(keys[-1])
         t = list(toks)
+        cc = ""
         while len(t) > 1 and t[-1] in _COUNTRY_WORDS:
+            cc = cc or _CC.get(t[-1]) or _COUNTRY_WORD_CC.get(t[-1], "")
             t = t[:-1]
-            keys.append("".join(t)[:150])
+            k = "".join(t)[:150]
+            keys.append(k)
+            if cc and k not in plain:
+                req.setdefault(k, cc)
         if len(toks) > 1 and toks[-1] == "plus" and len("".join(toks[:-1])) >= 3:
             keys.append("".join(toks[:-1])[:150])
+            weak.add(keys[-1])
     for k in list(keys):
         for long_, short in _REGION_ABBR.items():
             if long_ in k:
@@ -227,7 +271,8 @@ def name_keys(name: str) -> list[str]:
     for k in keys:
         if k and k not in out:
             out.append(k)
-    return out
+    strong = [k for k in keys if k not in weak] + list(plain)
+    return tuple(out), tuple(req.items()), frozenset(weak - set(strong))
 
 
 # US-Rufzeichen ("NBC 4 (WNBC) NEW YORK", "CHICAGO, IL WBBM CBS 2", "KBMT-DT2") <-> Quellen-IDs ("WNBC-DT.us_locals1")
@@ -288,12 +333,27 @@ def clean_name(name: str) -> str:
     return re.sub(r"\s+", " ", rest).strip(" -|:")
 
 
+_DIGITS_RE = re.compile(r"\d+")
+
+
 def _digits(key: str) -> tuple[str, ...]:
-    return tuple(re.findall(r"\d+", key))
+    return tuple(_DIGITS_RE.findall(key))
+
+
+_US_NETWORK_RE = re.compile(r"\b(?:nbc|cbs|abc|fox|pbs|cw|univision|telemundo|unimas|mynetwork)\b", re.I)
+_US_STATES = frozenset("""al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm
+ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc""".split())
 
 
 def country_hint(name: str, epg_id: str, fallback: str = "") -> str | None:
+    """Land eines Provider-Kanals: Kuerzel im Namen, sonst Kategorie bzw. ID-Endung. US-Lokalsender tragen oft den
+    Bundesstaat vor dem Namen ("AZ: PHOENIX: UNIVISION 33 KTVW-DT", "IL: CHICAGO: …") - das ist nicht Aserbaidschan
+    oder Israel: Rufzeichen bzw. Bundesstaat in einer US-Kategorie ergeben "us"."""
     code, _ = split_prefix(name)
+    us_network = bool(_US_NETWORK_RE.search(name or ""))
+    if (code is None or code in _US_STATES or fallback == "us" or us_network) and (
+            callsign_keys(name) or (fallback == "us" and code in _US_STATES)):
+        return "us"
     if code:
         return code
     if fallback:
@@ -324,18 +384,88 @@ def display_country(display: str) -> str:
     return _CC.get((m.group(1) or m.group(2)).lower(), "")
 
 
+_SFX_RE = re.compile(r"^([a-z]{2,5}?)(?:\d+|_[a-z0-9_]+)?$")
+
+
+def suffix_country(cid: str) -> str:
+    """Land aus der ID-Endung: "DAZN2.es" -> es, epgshare01 "CNN.HD.us2" / "WNBC-DT.us_locals1" -> us."""
+    if "." not in cid:
+        return ""
+    sfx = cid.rsplit(".", 1)[1].lower()
+    if sfx in _CC:
+        return _CC[sfx]
+    m = _SFX_RE.match(sfx)
+    return _CC.get(m.group(1), "") if m else ""
+
+
+def same_region(a: str, b: str) -> bool:
+    return a == b or any(a in r and b in r for r in _REGIONS)
+
+
 def is_foreign(hint: str | None, cid: str, cc: str = "") -> bool:
     """Kanal-ID endet auf ein ANDERES Land als der Provider-Kanal ("DE: DAZN 2" vs "DAZN2.es").
-    `cc`: Land aus dem Anzeigenamen, wenn die ID keins verraet (epg.pw: "12345" = "Relax [CZ]")."""
+    `cc`: Land aus dem Anzeigenamen bzw. der Quelle, wenn die ID keins verraet (epg.pw: "12345" = "Relax [CZ]")."""
     if not hint:
         return False
-    sfx = cid.rsplit(".", 1)[1].lower() if "." in cid else ""
-    code = _CC.get(sfx) if sfx else None
-    if code is None and cc:
-        sfx, code = cc, cc
-    if code is None or code == hint:
-        return False
-    return not any(hint in r and (code in r or sfx in r) for r in _REGIONS)
+    code = suffix_country(cid) or cc
+    return bool(code) and not same_region(hint, code)
+
+
+def cand_country(cid: str, cc: str = "") -> str:
+    """Land eines Quell-Kanals: ID-Endung ("DAZN2.es") oder Land aus dem Anzeigenamen ("Relax [CZ]")."""
+    return suffix_country(cid) or cc
+
+
+def infer_source_countries(indexes: list[SourceIndex], min_share: float = 0.5, min_votes: int = 20) -> None:
+    """Quellen ohne Laenderangaben (guiaiptv: "Ten", "TCM HD", "BBC Earth") bekommen ein Standard-Land: das Land,
+    das andere Quellen fuer dieselben Sendernamen meist angeben ("La 1" = La1.es ...). Sonst wuerde das spanische
+    "TCM HD" als passendes EPG fuer "US: TCM" gelten."""
+    for s in indexes:
+        known = sum(1 for cid in s.ids.values() if suffix_country(cid) or s.countries.get(cid))
+        if not s.ids or known >= 0.3 * len(s.ids):
+            continue
+        votes: Counter = Counter()
+        for key in s.names:
+            seen: set[str] = set()
+            for o in indexes:
+                if o is s:
+                    continue
+                for ocid in o.names.get(key, ()):
+                    c = cand_country(ocid, o.countries.get(ocid, ""))
+                    if c:
+                        seen.add(c)
+            if len(seen) == 1:  # nur eindeutige Sender zaehlen (CNN, Discovery ... gibt es ueberall)
+                votes[seen.pop()] += 1
+        if votes:
+            top, n = votes.most_common(1)[0]
+            if n >= min_votes and n >= min_share * sum(votes.values()):
+                s.default_country = top
+
+
+# Ausspielwege einer Zeitzone: "Starz (Pacific)", "HBO West" - nur fuer Kanaele, die das auch im Namen tragen
+_FEED_RE = re.compile(r"\b(pacific|west|western|mountain)\b")
+
+# Zeitversetzte Sender: "ATV 4K +6H", "TMC +1 HEVC", "E4 (+1)". Russische "+2/+4/+7" sind Orbit-Fassungen fuer
+# oestliche Zeitzonen (also FRUEHER) - dort wird nichts verschoben.
+_SHIFT_RE = re.compile(r"(?:^|\s)\(?\+\s?(\d{1,2})\s?(?:h|hr|hrs|hours?|std)?\)?(?=\s|$)", re.I)
+_NO_SHIFT_COUNTRIES = frozenset({"ru", "ua", "by", "kz", "am", "ge", "az"})
+
+
+def timeshift(name: str, hint: str | None = None) -> tuple[int, str]:
+    """-> (Verschiebung in Sekunden, Name ohne Verschiebung) oder (0, Name)."""
+    if hint in _NO_SHIFT_COUNTRIES:
+        return 0, name
+    _, rest = split_prefix((name or "")[:300])
+    m = None
+    for m in _SHIFT_RE.finditer(rest):
+        pass  # letzter Treffer: "1+1 +2" -> +2
+    if m is None:
+        return 0, name
+    hours = int(m.group(1))
+    base = (rest[:m.start()] + " " + rest[m.end():]).strip()
+    if not (1 <= hours <= 12 or hours == 24) or not any(not t.isdigit() for t in _rest_tokens(base)):
+        return 0, name
+    return hours * 3600, base
 
 
 @dataclass
@@ -356,6 +486,8 @@ class SourceIndex:
     display: dict[str, str] = field(default_factory=dict)      # id -> first display-name
     icons: dict[str, str] = field(default_factory=dict)        # id -> icon url
     countries: dict[str, str] = field(default_factory=dict)    # id -> Land aus dem Anzeigenamen ("[CZ]")
+    default_country: str = ""  # Land der Quelle, wenn IDs/Namen keins nennen (infer_source_countries)
+    weak: dict[str, set[str]] = field(default_factory=dict)  # Schluessel -> IDs, die ihn nur als Variante tragen
 
 
 @dataclass
@@ -366,6 +498,7 @@ class Cand:
     score: float = 1.0  # Aehnlichkeit (nur fuzzy < 1)
     hint: bool = False  # ID-Endung passt zum Land des Provider-Kanals
     foreign: bool = False  # ID-Endung nennt ein anderes Land -> zaehlt nicht als Stimme
+    country: str = ""  # Land des Kandidaten (ID-Endung oder Anzeigename), "" = unbekannt
 
     @property
     def key(self) -> tuple[int, str]:
@@ -385,6 +518,8 @@ class Group:
     icon: str = ""
     cands: dict[tuple[int, str], Cand] = field(default_factory=dict)
     override: str | None = None  # gesetzte manuelle Zuordnung (auch wenn in keiner Quelle gefunden)
+    shift: int = 0  # Sekunden: zeitversetzter Sender ("ATV +6H") nutzt das EPG des Hauptsenders, verschoben
+    hint: str = ""  # Land, mit dem gesucht wurde (Laenderpruefung der Kandidaten)
 
     def add(self, c: Cand) -> None:
         old = self.cands.get(c.key)
@@ -401,6 +536,7 @@ class OutChannel:
     names: list[str] = field(default_factory=list)
     icon: str = ""
     cands: list[Cand] = field(default_factory=list)  # gewaehlte Kandidaten in Prioritaetsreihenfolge
+    shift: int = 0  # Sekunden, um die alle Programme verschoben werden (zeitversetzter Sender)
 
 
 class _Fuzzy:
@@ -408,11 +544,13 @@ class _Fuzzy:
 
     def __init__(self, sources: list[SourceIndex], threshold: float) -> None:
         self.threshold = threshold
-        self.buckets: dict[int, dict[str, list[str]]] = {}
+        # Bucket = (erste 2 Zeichen, Ziffern): gleiche Ziffern sind ohnehin Pflicht - so wird nur noch verglichen,
+        # was ueberhaupt in Frage kommt
+        self.buckets: dict[int, dict[tuple[str, tuple[str, ...]], list[str]]] = {}
         for s in sources:
-            b: dict[str, list[str]] = defaultdict(list)
+            b: dict[tuple[str, tuple[str, ...]], list[str]] = defaultdict(list)
             for key in s.names:
-                b[key[:2]].append(key)
+                b[(key[:2], _digits(key))].append(key)
             self.buckets[s.idx] = b
         self.cache: dict[tuple[int, str], tuple[str, float] | None] = {}
 
@@ -420,13 +558,15 @@ class _Fuzzy:
         ck = (si, key)
         if ck in self.cache:
             return self.cache[ck]
-        dig = _digits(key)
+        bucket = [c for c in self.buckets.get(si, {}).get((key[:2], _digits(key)), ())
+                  if c != key and abs(len(c) - len(key)) <= 4]
+        if not bucket:
+            self.cache[ck] = None
+            return None
         sm = SequenceMatcher(None, autojunk=False)
         sm.set_seq2(key)
         best, best_r = None, 0.0
-        for cand in self.buckets.get(si, {}).get(key[:2], ()):
-            if cand == key or abs(len(cand) - len(key)) > 4 or _digits(cand) != dig:
-                continue
+        for cand in bucket:
             sm.set_seq1(cand)
             if sm.real_quick_ratio() < self.threshold or sm.quick_ratio() < self.threshold:
                 continue
@@ -483,9 +623,14 @@ def find_candidates(
     threshold: float = 0.90,
     kinds: list[str] | None = None,
     junk: set[str] | None = None,
+    prefer: str | None = None,
 ) -> tuple[list[Group], list[int]]:
     """-> (Gruppen, Gruppenindex je Provider-Kanal in Eingabereihenfolge).
 
+    Zwei Phasen: erst Kanaele zu Gruppen (= EPG-Kanal) zusammenfassen, dann je Gruppe EINMAL in allen Quellen suchen -
+    mit EINEM Land fuer die ganze Gruppe. "PRIME: OUTTV" steht oft in "DE| PRIME", "UK| PRIME" und "US| PRIME"; ohne
+    festes Land haengt die Laenderpruefung sonst von der Reihenfolge ab. `prefer`: Land der Installation ("de") -
+    gewinnt, wenn ein Mitglied der Gruppe aus diesem Land kommt, sonst das haeufigste Land.
     `kinds` (je Kanal, aus `classify`): Trennzeilen ('header') werden nicht gesucht und nie zusammengefasst.
     """
     overrides = {k.lower(): v for k, v in (overrides or {}).items()}
@@ -495,7 +640,10 @@ def find_candidates(
     groups: dict[str, int] = {}
     order: list[Group] = []
     assign: list[int] = []
+    members: dict[int, list[tuple]] = defaultdict(list)  # Gruppe -> [(keys, key, epg_l, override, hint, name)]
+    req_of: dict[int, dict[str, str]] = defaultdict(dict)  # Gruppe -> {Schluessel ohne Laenderkuerzel: Land}
 
+    # Phase 1: Gruppen
     for ci, ch in enumerate(channels):
         kind = kinds[ci] if kinds else "channel"
         epg_raw = clean_epg_id(ch.epg_id)
@@ -507,7 +655,6 @@ def find_candidates(
         if "." in epg_l:
             keys += [k for k in name_keys(epg_l.rsplit(".", 1)[0]) if k not in keys]
         keys += [k for k in callsign_keys(ch.name) if k not in keys]  # US-Lokalsender
-        hint = country_hint(ch.name, epg_l, ch.hint)
 
         if kind == "header":
             gkey = f"h:{ci}"
@@ -535,36 +682,75 @@ def find_candidates(
             ov = overrides.get(key)
         if ov:
             grp.override = ov
+        _keys, req, weak = name_keys_full(ch.name)
+        members[gi].append((keys, key, epg_l, ov, country_hint(ch.name, epg_l, ch.hint), ch.name, weak))
+        req_of[gi].update(req)
 
-        for s in sources:
-            found: list[Cand] = []
+    # Phase 2: Suche je Gruppe
+    for gi, mem in members.items():
+        grp = order[gi]
+        hints = [m[4] for m in mem if m[4]]
+        hint = prefer if prefer and prefer in hints else (Counter(hints).most_common(1)[0][0] if hints else None)
+        grp.hint = hint or ""
+        req = req_of.get(gi, {})
+        feeds = set(_FEED_RE.findall(" ".join(m[5] for m in mem).lower()))
 
-            def add(cid: str, method: str, score: float = 1.0) -> None:
-                found.append(Cand(s.idx, cid, method, score, bool(hint) and (cid.lower().endswith("." + hint) or s.countries.get(cid) == hint),
-                                  method not in ("override", "id") and is_foreign(hint, cid, s.countries.get(cid, ""))))
+        def search(keys: list[str], key: str, epg_l: str, ov: str | None, weak: set[str] = frozenset()) -> None:
+            for s in sources:
+                found: list[Cand] = []
 
-            if ov and ov.lower() in s.ids:
-                add(s.ids[ov.lower()], "override")
-            if epg_l and epg_l in s.ids:
-                add(s.ids[epg_l], "id")
-            for k in keys:
-                for cid in s.names.get(k, ()):
-                    add(cid, "name")
-            if fz and key and not any(c.method in ("id", "name") for c in found):
-                hit = fz.lookup(s.idx, key)
-                if hit:
-                    for cid in s.names.get(hit[0], ()):
-                        add(cid, "fuzzy", hit[1])
-            seen: set[str] = set()
-            for c in sorted(found, key=Cand.sort_key):
-                if c.src_id.lower() in seen:
-                    continue
-                seen.add(c.src_id.lower())
-                if len(seen) > MAX_PER_SOURCE:
-                    break
-                grp.add(c)
+                def add(cid: str, method: str, score: float = 1.0, need: str = "") -> None:
+                    cc = s.countries.get(cid, "") or s.default_country
+                    country = cand_country(cid, cc)
+                    if method in ("name", "variant", "fuzzy"):
+                        # "STARZ EAST" ist nicht "Starz (Pacific)" (3 h spaeter); "FRANCE 24 AR" nicht France 24 FR
+                        if set(_FEED_RE.findall(f"{cid} {s.display.get(cid, '')}".lower())) - feeds:
+                            return
+                        if need and not (country and same_region(need, country)):
+                            return
+                    found.append(Cand(s.idx, cid, method, score, bool(hint) and country == hint,
+                                      method not in ("override", "id") and is_foreign(hint, cid, cc), country))
+
+                if ov and ov.lower() in s.ids:
+                    add(s.ids[ov.lower()], "override")
+                if epg_l and epg_l in s.ids:
+                    add(s.ids[epg_l], "id")
+                for k in keys:
+                    weak_src = s.weak.get(k, ())
+                    for cid in s.names.get(k, ()):
+                        add(cid, "variant" if k in weak or cid in weak_src else "name", need=req.get(k, ""))
+                if any(c.method in ("override", "id", "name") for c in found):
+                    found = [c for c in found if c.method != "variant"]  # "SPORT1" gefunden -> nicht "SPORT1+"
+                if fz and key and not any(c.method in ("id", "name", "variant") for c in found):
+                    hit = fz.lookup(s.idx, key)
+                    if hit:
+                        for cid in s.names.get(hit[0], ()):
+                            add(cid, "fuzzy", hit[1])
+                seen: set[str] = set()
+                for c in sorted(found, key=Cand.sort_key):
+                    if c.src_id.lower() in seen:
+                        continue
+                    seen.add(c.src_id.lower())
+                    if len(seen) > MAX_PER_SOURCE:
+                        break
+                    grp.add(c)
+
+        done: set[tuple] = set()
+        for keys, key, epg_l, ov, _hint, _name, weak in mem:
+            sig = (tuple(keys), key, epg_l, ov)
+            if sig not in done:  # gleichnamige Kanaele (HD/FHD/RAW-Varianten) nur einmal suchen
+                done.add(sig)
+                search(keys, key, epg_l, ov, weak)
+        # Zeitversetzter Sender ohne eigenes EPG ("ATV 4K +6H"): EPG des Hauptsenders, spaeter verschoben.
+        # Nur ohne Anbieter-ID - eine ID teilt sich der Kanal sonst mit dem Hauptsender (gleiche Gruppe).
+        if not grp.cands and not grp.epg_id and not grp.override:
+            shift, base = timeshift(mem[0][5], hint)
+            base_keys = name_keys(base) if shift else []
+            if base_keys:
+                search(base_keys, base_keys[0], "", None)
+                if grp.cands:
+                    grp.shift = shift
     return order, assign
-
 
 
 class Suggester:
@@ -574,6 +760,7 @@ class Suggester:
     """
 
     MAX_POSTING = 150  # Woerter, die in mehr Kanaelen vorkommen ("tv", "sport"), sind zu unspezifisch
+    MAX_COMPARE = 12
 
     def __init__(self, sources: list[SourceIndex]) -> None:
         self.items: list[tuple[int, str]] = []
@@ -616,7 +803,9 @@ class Suggester:
         sm.set_seq2(key)
         dig = _digits(key)
         scored: list[tuple[float, int]] = []
-        best = heapq.nlargest(25, hits.items(), key=lambda kv: kv[1]) if len(hits) > 25 else hits.items()
+        # nur die Kanaele mit den meisten gemeinsamen Woertern genauer vergleichen (Anzeige-Hilfe, kein Treffer)
+        best = heapq.nlargest(self.MAX_COMPARE, hits.items(), key=lambda kv: kv[1]) \
+            if len(hits) > self.MAX_COMPARE else hits.items()
         for i, _ in best:
             sm.set_seq1(self.keys[i])
             if sm.real_quick_ratio() < min_score or sm.quick_ratio() < min_score:

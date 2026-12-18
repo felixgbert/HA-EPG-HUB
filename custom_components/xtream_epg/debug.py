@@ -69,7 +69,7 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
     w("## Zusammenfassung")
     keys = ("provider_channels", "included_channels", "excluded_channels", "header_channels", "event_channels",
             "unique_channels", "relevant_channels", "matched", "with_epg", "coverage", "coverage_all",
-            "unmatched_count", "programmes")
+            "unmatched_count", "programmes", "timeshifted", "invalid_programmes")
     w(" · ".join(f"{k}={summary.get(k)}" for k in keys))
     w(f"Methoden: {summary.get('by_method')} · Sicherheit: {summary.get('confidence')}")
     w(f"Kategorien gesamt {len(cat_names)}, ausgeschlossen {len(ctx.get('excluded') or ())} · "
@@ -147,6 +147,12 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
     w(f"## Laenderfremde Kandidaten gewaehlt (ID-Endung passt nicht zum Land des Kanals): {len(foreign)}")
     for g, c in foreign[:12]:
         w(f"- {_clip(g.names[0] if g.names else g.epg_id, 50)} -> {names[c.source_idx]}:{c.src_id} ({c.method})")
+    w("")
+    only = [(g, d) for g, d in zip(groups, decisions) if d.confidence == "foreign"]
+    w(f"## Nur EPG aus anderem Land – nicht verwendet (kein internationaler Sender erkannt): {len(only)}")
+    for g, d in only[:15]:
+        cands = ", ".join(f"{names[c.source_idx]}:{c.src_id} [{c.country or '?'}]" for c, _ in d.rejected[:4])
+        w(f"- {_clip(g.names[0] if g.names else g.epg_id, 50)} -> {cands}")
     w("")
 
     # ---------- Fehlende Quellen ----------
@@ -237,7 +243,8 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
     def cand_line(c, why: str) -> str:
         p = probes.get(c.key)
         nxt = ", ".join(f"{_hhmm(ts)} {_clip(t, 25)}" for ts, t in (p.upcoming() if p else []))
-        return f"   {why:10} {names[c.source_idx]}:{c.src_id} ({c.method}, {p.count if p else 0} progr.) {nxt}"
+        land = f"{getattr(c, 'country', '') or '?'}{'≠' if c.foreign else ''}"
+        return f"   {why:10} {names[c.source_idx]}:{c.src_id} ({c.method}, {land}, {p.count if p else 0} progr.) {nxt}"
 
     conflicts = [gi for gi, d in enumerate(decisions) if d.confidence == "conflict"][:25]
     w(f"## Konflikte (Stichprobe {len(conflicts)} von "

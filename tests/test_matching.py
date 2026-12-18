@@ -828,7 +828,7 @@ def test_undated_events_and_sport_in_description(tmp_path):
     lo, hi = NOW - timedelta(days=1), NOW + timedelta(days=7)
     items = undated_programmes(ev, NOW + timedelta(minutes=20), lo, hi, "Rugby")
     assert len(items) == 8 and items[0][0] == NOW and items[-1][1] == NOW + timedelta(hours=24)
-    assert items[0][2] == ev.title and "Sendezeit unbekannt" in items[0][3]
+    assert items[0][2] == "Rugby: " + ev.title and "Sendezeit unbekannt" in items[0][3]  # Sportart im Titel
     assert items[0][4].startswith("Rugby · Investec Champions Cup\n") and items[0][5] == "Rugby"
     soon = undated_programmes(parse_undated("NEXT | A-Team - B-Team | DE: PPV 1"), NOW, lo, hi)
     assert soon[0][2] == "Demnächst: A-Team - B-Team"
@@ -852,7 +852,8 @@ def test_undated_events_and_sport_in_description(tmp_path):
     straubing = [p for k, v in by.items() for p in v if "Straubing" in p.findtext("title")]
     assert straubing and "Sendezeit unbekannt" not in straubing[-1].findtext("sub-title")
     assert straubing[-1].findtext("category") == "Eishockey"
-    rugby = [p for v in by.values() for p in v if p.findtext("title") == "Stade Français - Northampton Saints"]
+    rugby = [p for v in by.values() for p in v
+             if p.findtext("title") == "Rugby: Stade Français - Northampton Saints – Champions Cup"]
     assert rugby and rugby[0].findtext("category") == "Rugby"
     assert not by.get("xtream.3")
 
@@ -900,7 +901,8 @@ def test_slim_sources_give_identical_epg(tmp_path):
         assert not [n for n in os.listdir(d) if n.startswith(SLIM_PREFIX)]  # Arbeitsordner aufgeraeumt
         if slim:
             used, total = stats["slim_sources"]
-            assert total >= 3 and used == total - 1  # nur die abgeschnittene Quelle nimmt das Original
+            # der Scanner liest auch die abgeschnittene Quelle bis zum letzten vollstaendigen Eintrag
+            assert total >= 3 and used == total
     assert outs[0] == outs[1] and b"<programme" in outs[0]
 
 
@@ -911,8 +913,7 @@ def test_slim_writer_failure_falls_back(tmp_path, monkeypatch):
 
     def boom(*a, **k):
         raise OSError("disk full")
-    import types
-    monkeypatch.setattr(consensus, "ET", types.SimpleNamespace(tostring=boom))  # nur der Schreiber
+    monkeypatch.setattr(consensus, "open", boom, raising=False)  # nur der Schreiber der Arbeitsdatei
     d = tmp_path / "b"
     d.mkdir()
     stats1, _ = build(d, [xmltv({"sport.de": "Sport"}, {"sport.de": SPORT})], [chan(1, "DE: Sport")])
@@ -953,3 +954,164 @@ def test_hostile_event_names(tmp_path):
               categories=[["9", "DE| PPV EVENTS"]], now=NOW)
     titles = [p.findtext("title") for p in ET.parse(tmp_path / "o.xml").getroot().iter("programme")]  # parsebar
     assert "A Team - B Team" in titles and "C Team - D Team" in titles
+
+
+# ---------- Falsches EPG vermeiden (v1.5) ----------
+def test_foreign_only_candidate_is_not_used(tmp_path):
+    """'DE: Sky Sport NFL' kennt nur eine britische Quelle ("Sky Sports NFL" UK) -> lieber kein EPG als ein falsches."""
+    uk = xmltv({"SkySportsNFL.uk": "Sky Sports NFL"}, {"SkySportsNFL.uk": SPORT})
+    _, rep = build(tmp_path, [uk], [chan(1, "DE: SKY SPORT NFL HD")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert e["m"] == [] and e["c"] == "foreign"
+    assert [r[5] for r in e["r"]] == ["foreign_only"]
+
+
+def test_international_feed_from_two_countries_is_used(tmp_path):
+    """CNN International: UK- und US-Quelle zeigen zur selben Zeit dasselbe -> internationaler Sender, darf genutzt werden."""
+    uk = xmltv({"CNNInternational.uk": "CNN International"}, {"CNNInternational.uk": COOKING})
+    us = xmltv({"CNNInternational.us": "CNN International"}, {"CNNInternational.us": COOKING})
+    _, rep = build(tmp_path, [uk, us], [chan(1, "DE: CNN INTERNATIONAL")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[1] for m in e["m"]] == ["CNNInternational.uk", "CNNInternational.us"]
+
+
+def test_plus_variant_only_used_when_exact_name_is_missing(tmp_path):
+    """"SPORT1+" und "SPORT1" sind verschiedene Sender: "SPORT1" darf nicht ueber den Schluessel 'sport1' (ohne '+')
+    beim Plus-Sender landen. Fehlt "SPORT1+" in den Quellen, bleibt die Variante als Notloesung erlaubt."""
+    both = xmltv({"SPORT1.de": "SPORT1", "SPORT1+.de": "SPORT1+"}, {"SPORT1.de": SPORT, "SPORT1+.de": COOKING})
+    _, rep = build(tmp_path, [both], [chan(1, "DE: SPORT1 HD"), chan(2, "DE: SPORT1+ HD")])
+    got = {c["name"]: [m[1] for m in rep["epg"][c["out"]]["m"]] for c in rep["channels"]}
+    assert got == {"DE: SPORT1 HD": ["SPORT1.de"], "DE: SPORT1+ HD": ["SPORT1+.de"]}
+    only_plus = xmltv({"SPORT1+.de": "SPORT1+"}, {"SPORT1+.de": COOKING})
+    _, rep = build(tmp_path, [only_plus], [chan(1, "DE: SPORT1 HD")])
+    assert [m[1] for m in rep["epg"][rep["channels"][0]["out"]]["m"]] == ["SPORT1+.de"]
+
+
+def test_titles_match_by_distinctive_words():
+    assert titles_match("Fußball: Bundesliga - FC Bayern München - Werder", "Live BL: FC Bayern München - SV Werder Bremen")
+    assert not titles_match("Fußball: Bundesliga - Bayer Leverkusen", "Fußball: Bundesliga - Borussia Dortmund")
+    assert not titles_match("Law & Order: Special Victims Unit", "Law & Order: Organized Crime")
+
+
+def test_tie_goes_to_candidate_with_more_programme():
+    """Gleichstand (nur 'Sendepause', verschobene Zeiten): die Quelle mit 2 Eintraegen fuer die Woche verliert."""
+    from xtream_epg.consensus import Probe, decide
+    from xtream_epg.matcher import Cand, Group
+    g = Group("")
+    poor, rich = Cand(0, "SkySport7.de", "name", hint=True), Cand(1, "Sky.Sport.Bundesliga.7.de", "name", hint=True)
+    g.add(poor)
+    g.add(rich)
+    t0 = int(NOW.timestamp())
+    probes = {poor.key: Probe(2, 2, [(-(t0 + 3600 * i), "Sendepause") for i in (1, 30)]),
+              rich.key: Probe(28, 28, [(-(t0 + 3600 * i + 1800), "Sendepause") for i in (2, 6, 10)])}
+    d = decide(g, probes)
+    assert d.chosen == [rich]
+
+
+def test_timeshift_channel_gets_shifted_epg(tmp_path):
+    """'TR: ATV 4K +6H' hat kein eigenes EPG -> Programm von 'ATV', 6 h spaeter, unter eigener Kanal-ID."""
+    from xtream_epg.matcher import timeshift
+    assert timeshift("TR: ATV 4K +6H") == (6 * 3600, "ATV 4K")
+    assert timeshift("FR: TMC +1 HEVC")[0] == 3600 and timeshift("UK: E4 (+1)")[0] == 3600
+    assert timeshift("TV: YES 1+1 ᴿᴬᵂ")[0] == 0  # Sendername, keine Verschiebung
+    assert timeshift("RU: TNT +7", "ru")[0] == 0  # russische Orbit-Fassungen laufen frueher, nicht spaeter
+    src = xmltv({"atv.tr": "ATV"}, {"atv.tr": COOKING})
+    _, rep = build(tmp_path, [src], [chan(1, "TR: ATV 4K"), chan(2, "TR: ATV 4K +6H")])
+    base, shifted = rep["channels"][0]["out"], rep["channels"][1]["out"]
+    assert base == "atv.tr" and shifted == "atv.tr+6h"
+    root = ET.parse(tmp_path / "out.xml").getroot()
+    first = {p.get("channel"): p.get("start") for p in reversed(root.findall("programme"))}
+    assert first["atv.tr"] == ts(0) and first["atv.tr+6h"] == ts(6)
+    assert rep["timeshifted"] == 1
+
+
+def test_quality_and_feed_words_are_ignored():
+    assert normalize("AR: AL QAHERA NEWS LQ") == "alqaheranews"
+    assert normalize("RX: RELAX MOROCCO ᵁᴴᴰ 3840P") == "relaxmorocco"
+    assert "geotv" in name_keys("PK: GEO TV HD EU")
+
+
+# ---------- PPV: Sportart und Wettbewerb (v1.5) ----------
+def _espn(date, home, away, **extra):
+    return {"date": date, "competitions": [{"competitors": [
+        {"homeAway": "home", "team": {"displayName": home, "shortDisplayName": home, **extra}},
+        {"homeAway": "away", "team": {"displayName": away, "shortDisplayName": away, **extra}}]}]}
+
+
+def test_fixture_index_identifies_league_from_team_names():
+    """Teams werden als ganze Woerter erkannt, auch bei anderer Schreibweise ("Stade Français" ~ "Stade Francais
+    Paris") und auf Deutsch ("Dänemark" ~ "Denmark") - und ueber Wochen hinweg (Name nicht aktualisiert)."""
+    from xtream_epg.sports import FixtureIndex, parse_scoreboard
+    rugby = parse_scoreboard({"events": [_espn("2026-12-11T20:00Z", "Stade Francais Paris", "Northampton Saints")]})
+    wm = parse_scoreboard({"events": [_espn("2026-12-19T17:00Z", "Denmark", "Netherlands")]})
+    idx = FixtureIndex({"rugby/271937": rugby, "soccer/fifa.world": wm})
+    m, league, sport = idx.find("Stade Français - Northampton Saints")
+    assert (league, sport) == ("Champions Cup", "Rugby")
+    assert idx.find("Stade Français - Northampton Saints", NOW, timedelta(hours=6)) is None  # Termin passt nicht
+    assert idx.find("DÄNEMARK - NIEDERLANDE")[1] == "FIFA WM"
+    assert idx.find("Northampton Saints - Leicester Tigers") is None  # nur ein Team
+    assert idx.sport_of("Northampton Saints - Leicester Tigers") == "Rugby"
+    assert idx.find("Saints - Paris") is None  # Allerweltswoerter reichen nicht
+
+
+def test_sport_and_league_for_ppv_events():
+    from xtream_epg.engine import sport_and_league
+    from xtream_epg.sports import FixtureIndex, league_from_text
+    empty = FixtureIndex({})
+    name = "Live | Stade Français - Northampton Saints | Investec Champions Cup | 8K EXCLUSIVE | DE: DAZN PPV 1"
+    assert sport_and_league(empty, "Stade Français - Northampton Saints", name, None) == ("Rugby", "Champions Cup")
+    assert league_from_text("LIVE | HOCKEY-BUNDESLIGA: UHLENHORST - ROT-WEISS KÖLN") == ("", "")
+    assert league_from_text("CONCACAF Champions Cup: Club América")[0] == "Concacaf Champions Cup"
+    assert league_from_text("Saudi Pro League - Al Hilal x Abha")[0] == "Saudi Pro League"
+    assert sport_and_league(empty, "BBC Coburg vs. Basketball Löwen Erfurt",
+                            "LIVE | BBC COBURG VS. BASKETBALL LÖWEN ERFURT", NOW) == ("Basketball", "")
+
+
+def test_event_titles_show_sport_and_league():
+    from xtream_epg.events import Event, titles
+    ev = Event(NOW, "Stade Français - Northampton Saints", "Investec Champions Cup", "live", "", "UTC")
+    assert titles(ev, "Rugby", "Champions Cup")[0] == "Rugby: Stade Français - Northampton Saints – Champions Cup"
+    ufc = Event(NOW, "UFC 310: Pantoja vs Asakura", "", "", "", "UTC")
+    assert titles(ufc, "Kampfsport (MMA)", "")[0] == "UFC 310: Pantoja vs Asakura"  # eigener Vorspann bleibt
+    assert titles(Event(NOW, "Basketball: A - B", "", "", "", "UTC"), "Basketball", "")[0] == "Basketball: A - B"
+
+
+def test_same_name_in_several_country_categories_uses_one_country():
+    """'PRIME: OUTTV' steht in DE|, UK| und US| PRIME. Die Gruppe sucht mit EINEM Land - bevorzugt dem der
+    Installation - statt die Laenderpruefung von der Reihenfolge abhaengen zu lassen."""
+    from xtream_epg.matcher import ProviderChannel, SourceIndex, find_candidates
+    src = SourceIndex(0, "s", ids={"outtv.nl": "outtv.nl", "outtv.de": "OUTtv.de"},
+                      names={"outtv": ["outtv.nl", "OUTtv.de"]})
+    chans = [ProviderChannel(1, "PRIME: OUTTV", hint="us"), ProviderChannel(2, "PRIME: OUTTV", hint="de"),
+             ProviderChannel(3, "PRIME: OUTTV", hint="uk")]
+    groups, assign = find_candidates(chans, [src], prefer="de")
+    assert len(groups) == 1 and groups[0].hint == "de"
+    flags = {c.src_id: c.foreign for c in groups[0].cands.values()}
+    assert flags == {"outtv.nl": True, "OUTtv.de": False}
+    groups, _ = find_candidates(chans[:1] + chans[2:] + chans[2:], [src], prefer="de")
+    assert groups[0].hint == "uk"  # ohne deutsches Mitglied: haeufigstes Land
+
+
+def test_country_rules_for_feeds_states_and_language_variants():
+    from xtream_epg.matcher import (ProviderChannel, SourceIndex, country_hint, find_candidates,
+                                    infer_source_countries, key_countries, suffix_country)
+    assert suffix_country("CNN.HD.us2") == "us" and suffix_country("WNBC-DT.us_locals1") == "us"
+    assert suffix_country("AHL26.art") == "" and suffix_country("x.bein") == ""
+    # US-Bundesstaat bzw. Rufzeichen statt Land
+    assert country_hint("AZ: PHOENIX: UNIVISION 33 KTVW-DT", "", "us") == "us"
+    assert country_hint("UK: LA KATC ABC 3", "", "uk") == "us"
+    assert country_hint("UA: 1PLUS1", "", "uk") == "ua"  # "UK| UKRAINE": Name gewinnt
+    assert key_countries("AR: FRANCE 24 AR") == {"france24": "ar"}
+    src = SourceIndex(0, "s", ids={k.lower(): k for k in ("Starz.(Pacific).us2", "Starz.HD.us2", "France24.fr")},
+                      names={"starz": ["Starz.(Pacific).us2", "Starz.HD.us2"], "france24": ["France24.fr"]},
+                      display={"Starz.(Pacific).us2": "Starz (Pacific)"})
+    groups, _ = find_candidates([ProviderChannel(1, "US: STARZ EAST HD"), ProviderChannel(2, "AR: FRANCE 24 AR")], [src])
+    assert [c.src_id for c in groups[0].cands.values()] == ["Starz.HD.us2"]  # kein Pacific-Feed (3 h spaeter)
+    assert not groups[1].cands  # franzoesisches France 24 ist nicht die arabische Fassung
+    # Quelle ohne Laenderangaben bekommt das Land, das andere Quellen fuer dieselben Sender nennen
+    plain = SourceIndex(1, "plain", ids={f"k{i}": f"K{i}" for i in range(30)},
+                        names={f"sender{i}": [f"K{i}"] for i in range(30)})
+    es = SourceIndex(2, "es", ids={f"s{i}.es": f"S{i}.es" for i in range(30)},
+                     names={f"sender{i}": [f"S{i}.es"] for i in range(30)})
+    infer_source_countries([plain, es])
+    assert plain.default_country == "es" and es.default_country == ""
