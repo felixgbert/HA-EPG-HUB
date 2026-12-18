@@ -169,6 +169,12 @@ tr.rej td { color:var(--secondary-text-color,#727272); }
   .tiles { grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:8px; }
   .tile { padding:8px 10px; } .tile .v { font-size:20px; } .tile .l { font-size:12px; }
   .src-table .opt, .src-table th:first-child, .src-table td:first-child { display:none; }
+  /* Fehlende Quellen: jede Zeile als Block, Vorschlaege darunter umbrechen statt seitlich scrollen */
+  .gap-table thead, .gap-table .opt { display:none; }
+  .gap-table, .gap-table tbody, .gap-table tr, .gap-table td { display:block; width:auto; }
+  .gap-table tr { padding:8px 0; border-bottom:1px solid var(--divider-color,#e0e0e0); }
+  .gap-table td { border:none; padding:2px 0; }
+  .gap-urls .gap-add, .gap-urls .pill { max-width:100%; white-space:normal; overflow-wrap:anywhere; text-align:left; }
   .src-table th, .src-table td { padding:8px 3px; }
   .src-table td:nth-child(3) { min-width:96px; }
   .src-actions .icon-btn { min-width:34px; padding:6px 0; margin-left:1px; }
@@ -696,7 +702,8 @@ class XtreamEpgPanel extends HTMLElement {
 
   _gapsHtml(gaps, cfg) {
     if (!Array.isArray(gaps) || !gaps.length) return "";
-    const have = new Set(cfg.map((c) => String(c.display || "").toLowerCase()));
+    const same = (u) => String(u || "").toLowerCase().replace(/\.gz$/, ""); // .xml und .xml.gz = gleiche Quelle
+    const have = new Set(cfg.map((c) => same(c.display)));
     const short = (u) => {
       try {
         const p = new URL(u);
@@ -709,7 +716,7 @@ class XtreamEpgPanel extends HTMLElement {
       .map((g) => {
         const urls = (g.urls || [])
           .map((u) =>
-            u.configured || have.has(u.url.toLowerCase())
+            u.configured || have.has(same(u.url))
               ? `<span class="pill ok" title="${esc(u.url)}">✓ ${esc(short(u.url))}</span>`
               : `<button class="flat gap-add" data-add="${esc(u.url)}" title="${esc(u.url)}" aria-label="${esc(short(u.url))} als Quelle hinzufügen">+ ${esc(short(u.url))}</button>`
           )

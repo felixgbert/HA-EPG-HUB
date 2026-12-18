@@ -271,8 +271,11 @@ MIN_GAP = 15  # erst ab so vielen Kanaelen ohne EPG lohnt eine Empfehlung
 def _missing_sources(provider, kinds, assign, group_out, with_epg, cat_of, indexes, sources,
                      configured_urls=None) -> list[dict]:
     """Welche Laender/Dienste haben die meisten Kanaele ohne EPG - und welche freie Quelle wuerde helfen?"""
-    configured = {str(u).strip().lower() for u in [*(configured_urls or ()), *(s.get("source") for s in sources)]
-                  if u}
+    def same(u: str) -> str:  # "epg-us.xml" und "epg-us.xml.gz" sind dieselbe Quelle
+        u = str(u).strip().lower()
+        return u[:-3] if u.endswith(".gz") else u
+
+    configured = {same(u) for u in [*(configured_urls or ()), *(s.get("source") for s in sources)] if u}
     suffix_count: Counter = Counter()
     for idx in indexes:
         suffix_count.update(cid.rsplit(".", 1)[1].lower() for cid in idx.ids if "." in cid)
@@ -312,7 +315,7 @@ def _missing_sources(provider, kinds, assign, group_out, with_epg, cat_of, index
             have = sum(suffix_count.get(sfx, 0) for sfx in catalog.id_suffixes(key))
         out.append({"key": key, "label": label, "kind": kind, "missing": c["missing"], "total": c["total"],
                     "source_channels": have,
-                    "urls": [{"url": u, "configured": u.lower() in configured} for u in urls]})
+                    "urls": [{"url": u, "configured": same(u) in configured} for u in urls]})
     out.sort(key=lambda e: -e["missing"])
     return out[:20]
 

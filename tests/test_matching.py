@@ -411,6 +411,12 @@ def test_missing_source_catalog(tmp_path):
     stats, _ = build(tmp_path, [s0], chans)
     gap = stats["missing_sources"][0]
     assert gap["key"] == "mx" and gap["missing"] == 20 and gap["urls"]
+    from xtream_epg.engine import _missing_sources
+    from xtream_epg.matcher import ProviderChannel
+    chans = [ProviderChannel(i, f"MX: CANAL {i}") for i in range(20)]
+    res = _missing_sources(chans, ["channel"] * 20, list(range(20)), [f"x{i}" for i in range(20)], set(),
+                           [""] * 20, [], [], ["https://iptv-epg.org/files/epg-mx.xml"])
+    assert res[0]["urls"][0]["configured"]  # .xml eingetragen = .xml.gz-Vorschlag erledigt
 
 
 SCOREBOARD = {"events": [
