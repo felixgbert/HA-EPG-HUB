@@ -115,6 +115,12 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._failures = 0  # fehlgeschlagene Laeufe in Folge (fuer den Reparatur-Hinweis)
         self._unsub_start: CALLBACK_TYPE | None = None
         self._have_output = False  # EPG-Dateien beim Laden vorhanden (fuer async_start, ohne I/O im Event-Loop)
+        # Live-Statistik des laufenden Builds (Panel): run = ganzer Lauf, now = aktuelle Phase
+        self._run: dict[str, Any] = {}
+        self._now: dict[str, Any] = {}
+        self._t_run = 0.0
+        self._t_stage = 0.0
+        self._stage_times: dict[str, float] = {}
 
     # ---------- Persistenz ----------
     async def async_load(self) -> None:
@@ -296,24 +302,56 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     # ---------- Status / Fortschritt (Panel) ----------
     @callback
-    def _set_progress(self, stage: str, frac: float, detail: str = "") -> None:
+    def _set_progress(self, stage: str, frac: float, detail: str = "", info: dict[str, Any] | None = None) -> None:
+        """Fortschritt fuer Panel/Sensor. `info`: Live-Zaehler der Phase (Schritt, gelesene Sendungen, MB ...);
+        Schluessel unter "run" gelten fuer den ganzen Lauf (Kanaele, Kandidaten, geladene MB)."""
         lo, hi = STAGES.get(stage, (self.progress.get("percent", 0),) * 2)  # unbekannte Phase: nie abbrechen
-        changed = self.progress.get("stage") != stage
-        self.progress = {
-            "running": True, "stage": stage, "detail": detail, "started": self._started,
-            "percent": round(lo + (hi - lo) * max(0.0, min(1.0, frac)), 1),
-        }
+        frac = max(0.0, min(1.0, frac))
         now = time.monotonic()
+        prev = self.progress.get("stage") if self.progress.get("running") else None
+        changed = prev != stage
+        if changed:
+            if prev:
+                self._stage_times[prev] = round(self._stage_times.get(prev, 0.0) + now - self._t_stage, 1)
+            self._t_stage = now
+            self._now = {}
+        if info:
+            self._run.update(info.pop("run", None) or {})
+            self._now.update(info)
+        elapsed = now - self._t_run if self._t_run else 0.0
+        percent = round(lo + (hi - lo) * frac, 1)
+        self.progress = {
+            "running": True, "stage": stage, "detail": detail, "started": self._started, "percent": percent,
+            "elapsed": round(elapsed), "eta": self._eta(stage, frac, now, percent, elapsed),
+            "stage_times": dict(self._stage_times), "run": dict(self._run), "now": dict(self._now),
+        }
         if changed or now - self._last_push >= 0.5:  # max. 2 Updates/s an die Oberflaeche
             self._last_push = now
             async_dispatcher_send(self.hass, self.signal)
         if changed:
             self.async_update_listeners()  # Status-Sensor: "laeuft" + aktuelle Phase
 
-    def _progress_threadsafe(self, stage: str, frac: float, detail: str = "") -> None:
+    def _eta(self, stage: str, frac: float, now: float, percent: float, elapsed: float) -> int | None:
+        """Geschaetzte Restzeit in Sekunden: aus den Phasendauern des letzten Laufs, die aktuelle Phase nach ihrem
+        bisherigen Tempo. Ohne Vorlauf (erster Lauf) linear aus dem Gesamtfortschritt."""
+        last = (self.data or {}).get("stage_seconds") or {}
+        order = list(STAGES)
+        in_stage = now - self._t_stage
+        if last and stage in order:
+            expected = float(last.get(stage, 0.0))
+            if frac >= 0.05 and in_stage >= 3:
+                expected = in_stage / frac  # tatsaechliches Tempo dieser Phase
+            rest = max(expected - in_stage, 0.0)
+            rest += sum(float(last.get(k, 0.0)) for k in order[order.index(stage) + 1:])
+            return round(rest)
+        if percent >= 5 and elapsed >= 10:
+            return round(elapsed * (100 - percent) / percent)
+        return None
+
+    def _progress_threadsafe(self, stage: str, frac: float, detail: str = "", info: dict | None = None) -> None:
         if self._cancel.is_set():
             raise BuildCancelled
-        self.hass.loop.call_soon_threadsafe(self._set_progress, stage, frac, detail)
+        self.hass.loop.call_soon_threadsafe(self._set_progress, stage, frac, detail, info)
 
     def status(self) -> dict[str, Any]:
         stats = {k: v for k, v in (self.data or {}).items() if k not in ("unmatched_sample", "report_file")}
@@ -381,7 +419,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Last-Modified -> unveraenderte Dateien werden nicht erneut geladen), Pruefung auf echtes XMLTV,
         bevor die zwischengespeicherte Version ersetzt wird."""
         label = redact_url(url)
-        self._set_progress("download", pos / count, name)
+        self._set_progress("download", pos / count, name, {"step": [pos + 1, count], "file": name})
         if url.startswith("/"):
             local = await self.hass.async_add_executor_job(self._local_path, url)
             if local is None:
@@ -457,6 +495,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             etag, modified = resp.headers.get("ETag"), resp.headers.get("Last-Modified")
             fh = await self.hass.async_add_executor_job(open, tmp, "wb")
             size = 0
+            t_file = time.monotonic()
+            base = int(self._run.get("downloaded", 0))
             try:
                 async for chunk in resp.content.iter_chunked(512 * 1024):
                     if self._cancel.is_set():
@@ -466,11 +506,15 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         raise ResponseTooLarge("Quelle ueberschreitet 1 GiB")
                     await self.hass.async_add_executor_job(fh.write, chunk)
                     mb = size / 1048576
+                    secs = time.monotonic() - t_file
+                    info = {"file": name, "file_bytes": size, "file_total": length,
+                            "speed": round(size / secs) if secs >= 0.5 else None, "step": [pos + 1, count],
+                            "run": {"downloaded": base + size}}
                     if length:
                         self._set_progress("download", (pos + min(size / length, 1.0)) / count,
-                                           f"{name} – {mb:.1f} / {length / 1048576:.1f} MB")
+                                           f"{name} – {mb:.1f} / {length / 1048576:.1f} MB", info)
                     else:
-                        self._set_progress("download", pos / count, f"{name} – {mb:.1f} MB")
+                        self._set_progress("download", pos / count, f"{name} – {mb:.1f} MB", info)
             finally:
                 await self.hass.async_add_executor_job(fh.close)
         await self.hass.async_add_executor_job(check_xmltv, tmp)
@@ -500,6 +544,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._queued = False
             self._started = dt_util.utcnow().isoformat()
             self._statuses = []
+            self._run, self._now, self._stage_times = {}, {}, {}
+            self._t_run = self._t_stage = time.monotonic()
             try:
                 result = await self._build()
             except (UpdateFailed, ConfigEntryAuthFailed) as err:
@@ -576,7 +622,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                  "cat": str(s.get("category_id") or "")}
                 for s in raw if isinstance(s, dict)
             ]
-            self._set_progress("playlist", 0.6, "Kategorien laden")
+            self._set_progress("playlist", 0.6, "Kategorien laden", {"run": {"channels": len(self.channels)}})
             try:
                 cats = await self.client.live_categories()
             except XtreamError as err:
@@ -592,6 +638,9 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         keep: set[str] = set()
         urls = self._source_urls()
         names = self._source_names()
+        self._set_progress("download", 0, "", {"run": {
+            "channels": len(self.channels), "categories": len(self.categories), "sources_total": len(urls),
+            "sources_done": 0, "sources": []}})
         for i, (sid, url) in enumerate(urls):
             provider = sid == PROVIDER_ID
             name = names.get(sid) or _source_name(url, provider)
@@ -609,6 +658,10 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 info["cache_age_h"] = await self.hass.async_add_executor_job(_age_hours, path)
             statuses.append(info)
             self._statuses = statuses
+            size = await self.hass.async_add_executor_job(_file_size, path) if path else 0
+            done = [*self._run.get("sources", []),
+                    {"name": name, "status": state, "mb": round(size / 1048576, 1), "s": info["seconds"]}]
+            self._set_progress("download", (i + 1) / len(urls), name, {"run": {"sources_done": i + 1, "sources": done}})
             if path:
                 sources.append({**info, "path": path})
         await self.hass.async_add_executor_job(_cleanup_cache, self.cache_dir, self.config_entry.entry_id, keep)
@@ -641,6 +694,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 progress=self._progress_threadsafe, debug_path=self.debug_path, meta=await self._meta(),
                 fixtures=fixtures,
                 configured_urls=[s["url"] for s in self.sources if s.get("url")],
+                work_dir=self.cache_dir,
             ))
         except BuildCancelled:
             raise UpdateFailed("EPG-Build abgebrochen") from None
@@ -655,11 +709,23 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         stats["duration"] = round(time.monotonic() - t0)
         stats["last_update"] = dt_util.utcnow().isoformat()
         stats["config_sig"] = self.config_signature()
+        times = dict(self._stage_times)
+        if self.progress.get("stage"):
+            cur = self.progress["stage"]
+            times[cur] = round(times.get(cur, 0.0) + time.monotonic() - self._t_stage, 1)
+        stats["stage_seconds"] = times
         self.data = stats
         self._save()
         _LOGGER.info("EPG fertig: %s%% Abdeckung (%s Kanaele, %s Programme)",
                      stats["coverage"], stats["unique_channels"], stats["programmes"])
         return stats
+
+
+def _file_size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
 
 
 def _make_dirs(*dirs: str) -> None:

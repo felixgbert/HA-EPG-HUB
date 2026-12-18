@@ -40,7 +40,8 @@ def _state_attrs(c: XtreamEpgCoordinator) -> dict[str, Any]:
     p = c.progress
     err = c.status().get("error") if _state(c) == "error" else None
     failed = [s.get("name") for s in _d(c).get("sources") or [] if s.get("status") in ("failed", "cached")]
-    return {"stage": p.get("stage"), "percent": p.get("percent"), "error": err,
+    return {"stage": p.get("stage"), "percent": p.get("percent"), "elapsed_s": p.get("elapsed"),
+            "eta_s": p.get("eta"), "error": err,
             "sources_with_problems": failed, "last_update": _d(c).get("last_update")}
 
 

@@ -51,6 +51,7 @@ Nur für Administratoren sichtbar. Oben steht immer der **Live-Status** mit Fort
 | Bereich | Inhalt |
 | --- | --- |
 | ⏳ **Live-Fortschritt** | Kanalliste → Download (mit MB) → Spielpläne → Indexieren → Kandidaten → Programme vergleichen → Mehrheitsentscheid → EPG bauen → Komprimieren |
+| 📊 **Live-Statistik** | Verstrichene Zeit und geschätzte Restzeit, Quellen x / y (mit Status je Quelle), heruntergeladene MB und MB/s, Schritt i / n, gelesene/geschriebene Sendungen, Kandidaten, Treffer, Dauer je Phase |
 | 📊 **Kennzahlen** | Abdeckung, mit EPG, kein Treffer, Konflikte, Sendungen, Quellen OK – plus Kategorien, Mehrfachtreffer, leere Treffer, Events u. v. m. |
 | 🗂️ **Quellenverwaltung** | Quellen **hinzufügen**, **entfernen**, **an/aus** schalten und per ▲▼ **umsortieren** (oben = höchste Priorität). Pro Quelle: Status, Kanäle, Zuordnungen, leere Treffer, genutzte Programme |
 | ☑️ **Kategorien wählen** | Pro Kategorie (oder alle sichtbaren auf einmal) festlegen, ob sie ins EPG kommt – z. B. nur `DE`/`AT`/`CH`. Ausgeschlossene Kategorien werden nicht gesucht, das macht Läufe schneller und die Abdeckung aussagekräftiger |
@@ -114,7 +115,14 @@ Für Event- und PPV-Kanäle gibt es meist kein Sender-EPG – dafür steht das E
 `LIVE | DÄNEMARK - NIEDERLANDE | SPIEL UM PLATZ 5 | Fri 18 Dec 14:50 CET (DE) | 8K EXCLUSIVE | DE: PPV 1`
 Daraus wird **„Dänemark - Niederlande“** (Untertitel „Spiel um Platz 5“) von 14:50 bis 17:50 und davor bis zu 48 h **„Demnächst: Dänemark - Niederlande“**.
 Erkannt werden u. a. `Fri 18 Dec 14:50 CET`, `Sat Dec 19 7:30PM ET`, `19.12. 18:30` und `2026-12-19 20:30`; Zeitzonen-Kürzel (CET, GMT/BST, ET, PT …) werden umgerechnet, ohne Kürzel gilt die Zeitzone von Home Assistant.
-Ohne Termin im Namen (z. B. `DE: PPV 4`) wird nichts erfunden; ein vergangener Termin bedeutet, dass der Anbieter den Namen noch nicht aktualisiert hat. Nur für Events **ohne** gefundenes EPG, abschaltbar unter **Konfigurieren**.
+Sportart und Wettbewerb stehen im Untertitel **und** am Anfang der Beschreibung (viele Player zeigen keinen Untertitel), z. B. „Rugby · Investec Champions Cup“; die Sportart kommt zusätzlich als `<category>` ins EPG.
+
+**Ohne Termin im Namen** wird keine Uhrzeit erfunden:
+* Nennt der Name ein eindeutiges Event (Status wie `LIVE`/`NEXT` oder eine Paarung `A - B` / `A vs. B`), wird zuerst der Spielplan nach dieser Paarung durchsucht → echte Anstoßzeit.
+* Sonst gibt es für die nächsten 24 h Blöcke mit dem Event-Titel und dem Hinweis **„Sendezeit unbekannt“** (bei `NEXT` als „Demnächst: …“); der nächste Lauf erneuert sie.
+* Reine Kanalnamen (`DE: PPV 4`, `DE: BUNDESLIGA REPLAY 1`) und beendete Events (`ENDED | …`) bleiben leer.
+
+Ein vergangener Termin bedeutet, dass der Anbieter den Namen noch nicht aktualisiert hat. Nur für Events **ohne** gefundenes EPG, abschaltbar unter **Konfigurieren**.
 
 ## ⚙️ Einstellungen
 
@@ -141,7 +149,7 @@ Ohne Termin im Namen (z. B. `DE: PPV 4`) wird nichts erfunden; ein vergangener T
 
 | Entität | Inhalt |
 | --- | --- |
-| 🚦 **EPG-Status** | `Bereit` / `Wird erstellt` / `Fehler` / `Noch nicht erstellt`; Attribute: Phase, Fortschritt, Fehler, Quellen mit Problemen |
+| 🚦 **EPG-Status** | `Bereit` / `Wird erstellt` / `Fehler` / `Noch nicht erstellt`; Attribute: Phase, Fortschritt, verstrichene und geschätzte Restzeit (s), Fehler, Quellen mit Problemen |
 | 🕒 **EPG-Stand** | Zeitpunkt des letzten erfolgreichen Laufs, EPG-URLs in den Attributen |
 | 📈 **Abdeckung** / **Sendungen** | Anteil der Kanäle mit EPG, Anzahl Sendungen |
 | 🔄 **EPG jetzt aktualisieren** | Button |
@@ -167,6 +175,7 @@ Schlagen drei Läufe in Folge fehl, erscheint zusätzlich ein Hinweis unter **Ei
 
 * ♻️ **Kein Komplett-Download bei jedem Neustart** – ist das EPG noch frisch und mit denselben Einstellungen gebaut, wartet der nächste Lauf auf das Intervall. Sonst startet er erst, wenn Home Assistant vollständig hochgefahren ist.
 * 📦 **Unveränderte Quellen werden nicht neu geladen** (ETag/Last-Modified).
+* ⚡ **Quellen nur einmal komplett lesen:** Beim Vergleichen der Programme landen nur die Sendungen der Kanäle, die zu deiner Playlist passen, in einer kleinen Arbeitsdatei je Quelle; der EPG-Bau liest dann nur noch diese (ca. 30 % schneller, Ergebnis Byte für Byte identisch). Ist eine Arbeitsdatei unvollständig (Lese-/Schreibfehler, Platte voll), wird für diese Quelle automatisch die Originaldatei genommen. Die Originaldateien bleiben im Cache – nur so funktionieren ETag-Abfragen und neue Kanäle in der Playlist ohne erneuten Download.
 * 🔁 **Bis zu 3 Versuche** bei Zeitüberschreitung, Verbindungsabbruch oder HTTP 5xx/429.
 * 🧪 **Jede Datei wird geprüft**, bevor sie den Cache ersetzt: Fehlerseiten (HTML, Schutz-/Wartungsseiten), leere Antworten und abgebrochene Downloads werden abgelehnt – die letzte gute Version bleibt.
 * 🧷 **Letztes gutes EPG bleibt erhalten**, wenn alle Quellen ausfallen oder ein Lauf keine einzige Sendung ergibt; Sensoren bleiben verfügbar.

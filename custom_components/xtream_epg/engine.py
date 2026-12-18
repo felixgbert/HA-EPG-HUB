@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
+import tempfile
 import time
 import uuid
 from collections import Counter
@@ -18,12 +20,13 @@ from .consensus import Decision, decide, mark_copies, probe_sources
 from .debug import write_debug
 from .matcher import (OutChannel, ProviderChannel, Suggester, classify, clean_epg_id, country_hint, family,
                       find_candidates, name_keys, plain_text, split_prefix, shared_junk_ids)
-from .events import parse_event, programmes, when_label
+from .events import EVENT_LENGTH, parse_event, parse_undated, programmes, undated_programmes, when_label
 from .sports import Enricher, find_fixture, guess_sport
 from .xmltv import build_xmltv, index_source
 
 _LOGGER = logging.getLogger(__name__)
-Progress = Callable[[str, float, str], None]
+# (Phase, Anteil 0..1, Text[, Live-Zaehler fuers Panel])
+Progress = Callable[..., None]
 MAX_SUGGEST = 30000
 
 
@@ -44,10 +47,48 @@ def run_build(
     meta: dict[str, Any] | None = None,
     fixtures: dict[str, list] | None = None,
     configured_urls: list[str] | None = None,
+    work_dir: str | None = None,
 ) -> dict[str, Any]:
     """`sources`: Dicts mit mindestens `path` und `name`; alle weiteren Schluessel landen in den Quellen-Statistiken.
 
     `fixtures`: Spielplaene (sports.fetch_fixtures) - damit werden allgemeine Sporttitel um die Paarung ergaenzt."""
+    # Arbeitsordner fuer die verkleinerten Quellen (nur Programme der Kandidaten), wird immer wieder geloescht
+    work = work_dir or os.path.dirname(os.path.abspath(out_path))
+    _remove_stale_slim(work)
+    slim_dir = None
+    if opts.get("slim", True):
+        try:
+            slim_dir = tempfile.mkdtemp(prefix=SLIM_PREFIX, dir=work)
+        except OSError as err:  # z. B. schreibgeschuetzt - dann wie bisher ohne Arbeitsdateien
+            _LOGGER.debug("Kein Arbeitsordner fuer verkleinerte Quellen: %s", err)
+    try:
+        return _run_build(channels=channels, sources=sources, overrides=overrides, opts=opts, out_path=out_path,
+                          gz_path=gz_path, report_path=report_path, categories=categories,
+                          excluded_categories=excluded_categories, progress=progress, now=now, debug_path=debug_path,
+                          meta=meta, fixtures=fixtures, configured_urls=configured_urls, slim_dir=slim_dir)
+    finally:
+        if slim_dir:
+            shutil.rmtree(slim_dir, ignore_errors=True)
+
+
+SLIM_PREFIX = "xepg-slim-"
+SLIM_STALE_SECONDS = 6 * 3600
+
+
+def _remove_stale_slim(folder: str) -> None:
+    """Arbeitsordner eines abgebrochenen Laufs (Absturz, Stromausfall) entfernen - laufende Builds sind juenger."""
+    cutoff = time.time() - SLIM_STALE_SECONDS
+    try:
+        for name in os.listdir(folder):
+            full = os.path.join(folder, name)
+            if name.startswith(SLIM_PREFIX) and os.path.isdir(full) and os.path.getmtime(full) < cutoff:
+                shutil.rmtree(full, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_path, categories,
+               excluded_categories, progress, now, debug_path, meta, fixtures, configured_urls, slim_dir):
     now = now or datetime.now(timezone.utc)
     prog: Progress = progress or (lambda *a: None)
     lo = now - timedelta(days=int(opts.get("days_past", 1)))
@@ -65,19 +106,22 @@ def run_build(
 
     # 1. Kanallisten der Quellen
     indexes, src_stats = [], []
+    src_channels = 0
     for i, src in enumerate(sources):
-        prog("index", i / len(sources), src["name"])
+        prog("index", i / len(sources), src["name"], {"step": [i + 1, len(sources)], "source_channels": src_channels})
         idx = index_source(src["path"], i, src["name"])
+        src_channels += len(idx.ids)
         indexes.append(idx)
         src_stats.append({**{k: v for k, v in src.items() if k != "path"}, "channels": len(idx.ids),
                           "size_mb": round(os.path.getsize(src["path"]) / 1048576, 1)})
     lap("index")
+    prog("index", 1.0, "", {"run": {"source_channels": src_channels}})
 
     # 2. Kandidaten in jeder Quelle (ausgeschlossene Kategorien werden gar nicht erst gesucht)
     excluded = set(excluded_categories or ())
     cat_names = {str(cid): name for cid, name in (categories or [])}
     included = [i for i, c in enumerate(channels) if str(c.get("cat") or "") not in excluded]
-    prog("match", 0, f"{len(included)} Kanäle")
+    prog("match", 0, f"{len(included)} Kanäle", {"run": {"included": len(included)}})
     cat_hint = {cid: split_prefix(name)[0] or "" for cid, name in cat_names.items()}  # "DE| PRIME" -> de
     provider = [
         ProviderChannel(c.get("id"), c.get("name") or "", c.get("epg") or "", c.get("icon") or "",
@@ -92,13 +136,15 @@ def run_build(
         kinds=kinds, junk=junk_ids,
     )
     lap("match")
+    prog("match", 1.0, "", {"run": {"groups": len(groups), "candidates": sum(len(g.cands) for g in groups)}})
 
     # 3. Programme aller Kandidaten proben (Anzahl + naechste 3 Sendungen)
     probe_ids: dict[int, set[str]] = {}
     for g in groups:
         for si, lid in g.cands:
             probe_ids.setdefault(si, set()).add(lid)
-    probes = probe_sources(files, probe_ids, now, lo, hi, prog, labels)
+    slim: dict[int, tuple[str, frozenset[str]]] = {}
+    probes = probe_sources(files, probe_ids, now, lo, hi, prog, labels, slim_dir=slim_dir, slim_out=slim)
 
     def display_key(si: int, lid: str) -> str:
         idx = indexes[si]
@@ -109,7 +155,7 @@ def run_build(
     lap("probe")
 
     # 4. Entscheidung je Gruppe; Gruppen mit gleicher Ziel-ID werden zusammengefuehrt
-    prog("decide", 0, f"{len(groups)} EPG-Kanäle")
+    prog("decide", 0, f"{len(groups)} EPG-Kanäle", {"step": [0, len(groups)]})
     decisions: list[Decision] = [decide(g, probes) for g in groups]
 
     # Vorschlaege ("aehnliche Kanaele") fuer echte Kanaele ohne jeden Treffer - nur Anzeige im Panel
@@ -118,14 +164,15 @@ def run_build(
     todo = [gi for gi, (g, d) in enumerate(zip(groups, decisions)) if g.kind == "channel" and not d.chosen]
     todo += [gi for gi, (g, d) in enumerate(zip(groups, decisions)) if g.kind == "event" and not d.chosen]
     if todo:
-        prog("decide", 0.3, f"Vorschläge für {len(todo)} Kanäle")
+        prog("decide", 0.3, f"Vorschläge für {len(todo)} Kanäle",
+             {"step": [0, len(todo)], "run": {"with_match": sum(1 for d in decisions if d.chosen)}})
         sug = Suggester(indexes)
         for n, gi in enumerate(todo[:MAX_SUGGEST]):
             res = sug.suggest(groups[gi].names)
             if res:
                 suggestions[gi] = [[si, cid, indexes[si].display.get(cid, ""), score] for si, cid, score in res]
             if n % 2000 == 0:
-                prog("decide", 0.3 + 0.7 * n / len(todo), f"Vorschläge {n}/{len(todo)}")
+                prog("decide", 0.3 + 0.7 * n / len(todo), f"Vorschläge {n}/{len(todo)}", {"step": [n, len(todo)]})
         del sug
     lap("decide")
     out_by_id: dict[str, OutChannel] = {}
@@ -166,7 +213,11 @@ def run_build(
         for c in oc.cands:
             wanted.setdefault(c.source_idx, {}).setdefault(c.src_id.lower(), []).append(oc.id)
     enricher = Enricher(fixtures) if fixtures else None
-    build = build_xmltv(out_path, gz_path, out_channels, files, wanted, now,
+    # Verkleinerte Quelle nur, wenn sie ALLE hier benoetigten Kanaele enthaelt - sonst wie bisher das Original
+    build_files = {si: slim[si][0] if si in slim and set(wanted.get(si, ())) <= slim[si][1] else path
+                   for si, path in files.items()}
+    slim_used = sum(1 for si in wanted if build_files[si] != files[si])
+    build = build_xmltv(out_path, gz_path, out_channels, build_files, wanted, now,
                         int(opts.get("days_past", 1)), int(opts.get("days_ahead", 7)),
                         progress=prog, labels=labels, transform=enricher, extra=extra)
     lap("build")
@@ -209,6 +260,7 @@ def run_build(
         "by_method": dict(Counter(oc.cands[0].method for oc in out_channels if oc.cands)),
         "confidence": dict(Counter(d.confidence for g, d in zip(groups, decisions) if g.kind != "header")),
         "programmes": build["programmes"],
+        "slim_sources": [slim_used, len(wanted)],  # Build aus verkleinerten Quellen / Quellen mit Treffern
         "sources": src_stats,
         "unmatched_count": len(unmatched),
         "sports_enriched": enricher.count if enricher else 0,
@@ -297,9 +349,26 @@ def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi
             continue
         name = g.names[0]
         ev, why = parse_event(name, now, local)
+        fx = None
+        if ev is None and why == "kein Termin im Namen":
+            und = parse_undated(name)
+            if und is not None:
+                # Termin aus dem Spielplan (beide Teams, naechstes Spiel um jetzt), sonst "Sendezeit unbekannt"
+                fx = _nearest_fixture(fixtures, f"{und.title} {und.sub}", now, lo, hi)
+                if fx:
+                    und.start, ev = fx[0].kickoff, und
+                else:
+                    sport = guess_sport(name)
+                    items = undated_programmes(und, now, lo, hi, sport)
+                    if items:
+                        extra[out_id] = items
+                        info[out_id] = {"g": [[int(it[0].timestamp()), int(it[1].timestamp()), it[2], it[3]]
+                                              for it in items]}
+                        log.append((name, "", f"Zeit unbekannt: {und.title}" + (f" [{sport}]" if sport else "")))
+                        continue
         if ev is not None:
             # Sportart/Liga: Paarung im Spielplan (ESPN/OpenLigaDB) suchen, sonst Stichworte aus dem Namen
-            fx = find_fixture(fixtures or {}, f"{ev.title} {ev.sub}", ev.start)
+            fx = fx or find_fixture(fixtures or {}, f"{ev.title} {ev.sub}", ev.start)
             sport, league = (fx[2], fx[1]) if fx else (guess_sport(name), "")
             items = programmes(ev, lo, hi, local, sport, league)
             if items:
@@ -315,6 +384,20 @@ def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi
             info[out_id] = {"x": why}
         log.append((name, why, ""))
     return extra, info, log
+
+
+def _nearest_fixture(fixtures, text: str, now, lo, hi):
+    """Spiel zu einem Titel ohne Termin: erst nahe jetzt suchen, dann bis zum Ende des EPG-Zeitraums.
+    Nur laufende oder kommende Spiele - ein vergangenes Hinspiel derselben Teams waere ein falscher Termin."""
+    if not fixtures:
+        return None
+    upcoming = {k: [m for m in v if m.kickoff + EVENT_LENGTH > now and m.kickoff < hi] for k, v in fixtures.items()}
+    span = max(hi - now, timedelta(hours=1))
+    for hours in (6, 24, 72):
+        fx = find_fixture(upcoming, text, now, min(timedelta(hours=hours), span))
+        if fx:
+            return fx
+    return find_fixture(upcoming, text, now, span)
 
 
 MIN_GAP = 15  # erst ab so vielen Kanaelen ohne EPG lohnt eine Empfehlung

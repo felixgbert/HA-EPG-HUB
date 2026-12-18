@@ -60,7 +60,50 @@ function ago(iso) {
 
 function dur(sec) {
   if (sec == null) return "–";
+  sec = Math.round(sec);
   return sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)} min ${sec % 60} s`;
+}
+const mb = (b) => (b == null ? "–" : `${(b / 1048576).toLocaleString("de-DE", { maximumFractionDigits: b < 10485760 ? 1 : 0 })} MB`);
+const SRC_ICON = { ok: "✓", unchanged: "✓", cached: "⟳", failed: "✗" };
+const SRC_CLS = { ok: "ok", unchanged: "ok", cached: "warn", failed: "bad" };
+
+// Live-Kacheln waehrend eines Laufs (Werte aus progress.run = ganzer Lauf, progress.now = aktuelle Phase)
+function liveHtml(p) {
+  const r = p.run || {};
+  const n = p.now || {};
+  const tiles = [];
+  const tile = (label, value, sub) =>
+    tiles.push(`<div class="lt"><div class="lv">${value}</div><div class="ll">${esc(label)}</div>${sub ? `<div class="ls">${sub}</div>` : ""}</div>`);
+  tile("Verstrichen", esc(dur(p.elapsed)), p.eta != null ? `noch ca. ${esc(dur(p.eta))}` : "Restzeit wird ermittelt …");
+  if (r.channels != null)
+    tile("Kanäle (Playlist)", esc(fmt(r.channels)), r.categories ? `${esc(fmt(r.categories))} Kategorien${r.included != null ? ` · ${esc(fmt(r.included))} aktiv` : ""}` : "");
+  if (r.sources_total != null)
+    tile("Quellen geladen", `${esc(fmt(r.sources_done))} / ${esc(fmt(r.sources_total))}`,
+      r.source_channels != null ? `${esc(fmt(r.source_channels))} EPG-Kanäle` : "");
+  if (r.downloaded != null || p.stage === "download") {
+    const live = p.stage === "download" && n.speed ? `${esc(mb(n.speed))}/s` : "";
+    tile("Heruntergeladen", esc(mb(r.downloaded || 0)), live);
+  }
+  if (r.groups != null) tile("Kandidaten", esc(fmt(r.candidates)), `für ${esc(fmt(r.groups))} EPG-Kanäle`);
+  if (r.with_match != null) tile("Mit Treffer", esc(fmt(r.with_match)), r.groups ? `${Math.round((100 * r.with_match) / r.groups)} % der EPG-Kanäle` : "");
+  if (n.scanned != null) tile(p.stage === "build" ? "Sendungen gelesen" : "Sendungen geprüft", esc(fmt(n.scanned)), "");
+  if (n.written != null) tile("Sendungen geschrieben", esc(fmt(n.written)), n.out_channels != null ? `${esc(fmt(n.out_channels))} Kanäle im EPG` : "");
+  if (r.programmes != null) tile("Sendungen im EPG", esc(fmt(r.programmes)), n.xml_mb != null ? `XML ${esc(fmt(n.xml_mb))} MB` : "");
+  let step = "";
+  if (n.step) step = `Schritt ${esc(fmt(n.step[0]))} / ${esc(fmt(n.step[1]))}`;
+  if (p.stage === "download" && n.file_bytes != null)
+    step += `${step ? " · " : ""}${esc(n.file || "")}: ${esc(mb(n.file_bytes))}${n.file_total ? ` / ${esc(mb(n.file_total))}` : ""}`;
+  const srcs = (r.sources || [])
+    .map((x) => `<span class="sc ${SRC_CLS[x.status] || ""}" title="${esc(SRC_STATUS[x.status] || x.status)} · ${esc(x.mb)} MB · ${esc(x.s)} s">${SRC_ICON[x.status] || "•"} ${esc(x.name)}</span>`)
+    .join("");
+  const times = Object.entries(p.stage_times || {})
+    .map(([k, v]) => `${esc(STAGE[k] || k)} ${esc(dur(v))}`)
+    .join(" · ");
+  return `
+    ${step ? `<div class="small">${step}</div>` : ""}
+    <div class="live">${tiles.join("")}</div>
+    ${srcs ? `<div class="srcchips">${srcs}</div>` : ""}
+    ${times ? `<div class="small muted">Abgeschlossene Phasen: ${times}</div>` : ""}`;
 }
 
 const STYLES = `
@@ -80,7 +123,7 @@ const STYLES = `
 .tabs .badge { display:inline-block; min-width:18px; margin-left:6px; padding:0 5px; border-radius:9px; font-size:11px; line-height:18px;
   background:var(--warn); color:#fff; text-align:center; }
 section { display:flex; flex-direction:column; gap:16px; min-width:0; }
-section[hidden] { display:none; }
+[hidden] { display:none !important; }  /* sonst schlaegt "display:inline-block" das hidden-Attribut (Badge "0") */
 section > * { min-width:0; }
 .hints { display:flex; flex-direction:column; gap:8px; }
 .hint-item { display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:8px; background:var(--secondary-background-color,#f5f5f5); flex-wrap:wrap; }
@@ -90,6 +133,14 @@ section > * { min-width:0; }
 details.more > summary { cursor:pointer; color:var(--secondary-text-color,#727272); padding:4px 0 10px; }
 .stages { display:flex; gap:4px; flex-wrap:wrap; font-size:11px; }
 .stages span { padding:1px 6px; border-radius:4px; background:var(--secondary-background-color,#eee); color:var(--secondary-text-color,#727272); }
+.live { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:8px; }
+.live .lt { padding:8px 10px; border-radius:8px; background:var(--secondary-background-color,#f5f5f5); min-width:0; }
+.live .lv { font-size:18px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.live .ll { font-size:12px; color:var(--secondary-text-color,#727272); }
+.live .ls { font-size:11px; color:var(--secondary-text-color,#727272); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.srcchips { display:flex; gap:4px; flex-wrap:wrap; font-size:11px; }
+.srcchips .sc { padding:1px 6px; border-radius:4px; background:var(--secondary-background-color,#eee); max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.srcchips .sc.ok { color:var(--ok); } .srcchips .sc.warn { color:var(--warn); } .srcchips .sc.bad { color:var(--bad); }
 .stages span.done { background:var(--ok); color:#fff; } .stages span.now { background:var(--primary-color,#03a9f4); color:#fff; }
 .content { padding:16px; max-width:1400px; margin:0 auto; display:flex; flex-direction:column; gap:16px; box-sizing:border-box; }
 .card { background:var(--card-background-color,#fff); border-radius:var(--ha-card-border-radius,12px);
@@ -669,6 +720,7 @@ class XtreamEpgPanel extends HTMLElement {
           const cur = STAGE_ORDER.indexOf(p.stage);
           return `<span class="${i < cur ? "done" : i === cur ? "now" : ""}">${esc(STAGE[k])}</span>`;
         }).join("")}</div>
+        ${liveHtml(p)}
         <div class="small muted">Gestartet: ${ago(p.started)}</div>`;
     } else {
       const next = st.last_update && s.interval_hours ? new Date(new Date(st.last_update).getTime() + s.interval_hours * 3600e3) : null;

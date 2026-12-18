@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
 
+import xml.etree.ElementTree as ET
+
 from defusedxml.ElementTree import iterparse as safe_iterparse
 
 from .matcher import RANK, Cand, Group
@@ -84,19 +86,27 @@ def probe_sources(
     now: datetime,
     lo: datetime,
     hi: datetime,
-    progress: Callable[[str, float, str], None] | None = None,
+    progress: Callable[..., None] | None = None,
     labels: dict[int, str] | None = None,
+    slim_dir: str | None = None,
+    slim_out: dict[int, tuple[str, frozenset[str]]] | None = None,
 ) -> dict[tuple[int, str], Probe]:
+    """Programme der Kandidaten proben. Mit `slim_dir`: im selben Durchlauf alle Programme der Kandidaten
+    (unveraendert, in Quell-Reihenfolge) in eine kleine Arbeitsdatei je Quelle schreiben - der Build liest dann
+    nur noch diese statt der kompletten Quelle. `slim_out[si] = (Pfad, enthaltene Kanal-IDs)` nur fuer
+    vollstaendig gelesene Quellen; bei Lese- oder Schreibfehlern wird die Arbeitsdatei verworfen."""
     prog = progress or (lambda *a: None)
     now_ts = now.timestamp()
     probes: dict[tuple[int, str], Probe] = {}
     todo = [si for si in sorted(files) if wanted.get(si)]
+    scanned = 0
     for step, si in enumerate(todo):
         ids = wanted[si]
         label = (labels or {}).get(si, f"#{si}")
-        prog("probe", step / len(todo), label)
+        prog("probe", step / len(todo), label, {"step": [step + 1, len(todo)], "scanned": scanned})
         seen = 0
         root = None
+        slim = _SlimWriter(os.path.join(slim_dir, f"{si}.xml")) if slim_dir is not None else None
         try:
             size = max(os.path.getsize(files[si]), 1)
             with open_xml(files[si]) as fh:
@@ -107,9 +117,12 @@ def probe_sources(
                         continue
                     seen += 1
                     if seen % 20000 == 0:
-                        prog("probe", (step + min(fh.position() / size, 1.0)) / len(todo), label)
+                        prog("probe", (step + min(fh.position() / size, 1.0)) / len(todo), label,
+                             {"scanned": scanned + seen})
                     cid = (elem.get("channel") or "").lower()
                     if cid in ids:
+                        if slim is not None:
+                            slim.add(elem)
                         start = parse_time(elem.get("start"))
                         stop = parse_time(elem.get("stop"))
                         end = stop or start
@@ -133,7 +146,70 @@ def probe_sources(
                     root.clear()
         except READ_ERRORS as err:
             _LOGGER.warning("Quelle %s: Probe abgebrochen (%s)", label, err)
+            if slim is not None:
+                slim.discard()  # Build liest dann wie bisher die Originaldatei
+        else:
+            if slim is not None and slim.finish() and slim_out is not None:
+                slim_out[si] = (slim.path, frozenset(ids))
+        finally:
+            if slim is not None:
+                slim.close()
+        scanned += seen
     return probes
+
+
+class _SlimWriter:
+    """Arbeitsdatei mit den Programmen der Kandidaten einer Quelle. Schreibfehler (Platte voll …) brechen nie den
+    Lauf ab - die Datei wird dann verworfen und der Build nimmt die Originalquelle."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.ok = True
+        try:
+            self._fh = open(path, "w", encoding="utf-8")
+            self._fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n')
+        except OSError as err:
+            _LOGGER.debug("Arbeitsdatei %s nicht anlegbar: %s", path, err)
+            self._fh = None
+            self.discard()
+
+    def add(self, elem) -> None:
+        if not self.ok:
+            return
+        try:
+            tail, elem.tail = elem.tail, None
+            self._fh.write(ET.tostring(elem, encoding="unicode"))
+            self._fh.write("\n")
+            elem.tail = tail
+        except (OSError, ValueError, TypeError) as err:
+            _LOGGER.debug("Arbeitsdatei %s verworfen: %s", self.path, err)
+            self.discard()
+
+    def finish(self) -> bool:
+        if self.ok:
+            try:
+                self._fh.write("</tv>\n")
+                self._fh.close()
+            except OSError as err:
+                _LOGGER.debug("Arbeitsdatei %s verworfen: %s", self.path, err)
+                self.discard()
+        return self.ok
+
+    def discard(self) -> None:
+        self.ok = False
+        self.close()
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+    def close(self) -> None:
+        if self._fh is not None:
+            try:
+                self._fh.close()
+            except OSError:
+                pass
+            self._fh = None
 
 
 def mark_copies(probes: dict[tuple[int, str], Probe], display_key: Callable[[int, str], str]) -> int:

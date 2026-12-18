@@ -781,3 +781,152 @@ def test_foreign_member_of_winning_cluster_not_written_and_duplicates_skipped():
     assert _is_duplicate(seen, 100, _title_key("Anything"))  # gleiche Startminute
     assert _is_duplicate(seen, 101, _title_key("The Iris Affair"))  # 14:29 / 14:30 gleicher Titel
     assert not _is_duplicate(seen, 101, _title_key("Nachrichten"))
+
+
+def test_progress_reports_live_counters(tmp_path):
+    """Der Build meldet dem Panel Live-Zaehler (Schritt i/n, Kandidaten, geschriebene Sendungen)."""
+    calls = []
+    srcs = []
+    for i in range(2):
+        p = tmp_path / f"s{i}.xml"
+        p.write_bytes(xmltv({"sport.de": "Sport"}, {"sport.de": SPORT}))
+        srcs.append({"name": f"s{i}", "path": str(p), "order": i})
+    run_build(
+        channels=[chan(1, "DE: Sport")], sources=srcs, overrides={}, opts={},
+        out_path=str(tmp_path / "out.xml"), gz_path=str(tmp_path / "out.gz"),
+        report_path=str(tmp_path / "report.json"), categories=[["1", "Test"]], now=NOW,
+        progress=lambda *a: calls.append(a),
+    )
+    infos = [(a[0], a[3]) for a in calls if len(a) > 3 and a[3]]
+    run = {}
+    for _, info in infos:
+        run.update(info.get("run") or {})
+    assert run["source_channels"] == 2 and run["included"] == 1
+    assert run["groups"] == 1 and run["candidates"] == 2 and run["programmes"] == len(SPORT)
+    assert any(st == "index" and i.get("step") == [2, 2] for st, i in infos)
+    assert any(st == "build" and "written" in i for st, i in infos)
+    assert all(0 <= a[1] <= 1 for a in calls)
+
+
+def test_undated_events_and_sport_in_description(tmp_path):
+    """Events ohne Termin: nur eindeutige Events bekommen Bloecke "Sendezeit unbekannt"; Sportart/Liga stehen
+    auch in der Beschreibung (viele Player zeigen keinen Untertitel)."""
+    from xtream_epg.events import parse_event, parse_undated, programmes, undated_programmes
+    from xtream_epg.sports import guess_sport, parse_openligadb
+    name = "Live | Stade Français - Northampton Saints | Investec Champions Cup | 8K EXCLUSIVE | DE: DAZN PPV 1"
+    ev = parse_undated(name)
+    assert (ev.title, ev.sub, ev.status, ev.channel) == (
+        "Stade Français - Northampton Saints", "Investec Champions Cup", "live", "DE: DAZN PPV 1")
+    assert guess_sport(name) == "Rugby"
+    assert guess_sport("CONCACAF Champions Cup: Club América") == "Fußball"
+    assert guess_sport("LIVE | HOCKEY-BUNDESLIGA: UHLENHORST - ROT-WEISS KÖLN") == "Hockey"
+    assert guess_sport("LIVE | TCHOUKBALL NATIONS CUP") == "Tchoukball"
+    for plain in ("DE: DYN PPV 1", "DE: BUNDESLIGA REPLAY 1 HD", "ENDED | A - B | DE: DYN PPV 2", "US: NFL Game Pass 3",
+                  "Saison 2025 - 2026 Rückblick", "(MX) (VIX 11)", "DE: Sky Sport Bundesliga 1 - Konferenz",
+                  "UK: SKY SPORTS BOX OFFICE - NO EVENT", "LIVE | DE: PPV 3 - OFFLINE", "NEXT | TBA - TBD | DE: PPV 2"):
+        assert parse_undated(plain) is None, plain
+    lo, hi = NOW - timedelta(days=1), NOW + timedelta(days=7)
+    items = undated_programmes(ev, NOW + timedelta(minutes=20), lo, hi, "Rugby")
+    assert len(items) == 8 and items[0][0] == NOW and items[-1][1] == NOW + timedelta(hours=24)
+    assert items[0][2] == ev.title and "Sendezeit unbekannt" in items[0][3]
+    assert items[0][4].startswith("Rugby · Investec Champions Cup\n") and items[0][5] == "Rugby"
+    soon = undated_programmes(parse_undated("NEXT | A-Team - B-Team | DE: PPV 1"), NOW, lo, hi)
+    assert soon[0][2] == "Demnächst: A-Team - B-Team"
+    dated, _ = parse_event("LIVE | BBC COBURG VS. BASKETBALL LÖWEN ERFURT | Fri 18 Dec 17:45 CET | DE: DYN PPV 1", NOW)
+    assert dated.title.startswith("BBC Coburg")
+    assert programmes(dated, lo, hi, "Europe/Berlin", "Basketball")[-1][4].startswith("Basketball\nBeginn: ")
+    # Ganz durch den Build: Termin aus dem Spielplan, sonst "Sendezeit unbekannt"; reine Kanalnamen bleiben leer
+    from xtream_epg.engine import run_build
+    src = tmp_path / "s.xml"
+    src.write_bytes(xmltv({"x.de": "Irgendwas"}, {"x.de": SPORT}))
+    chs = [{"id": 1, "name": "LIVE | STRAUBING TIGERS - PINGUINS BREMERHAVEN | DE: DYN PPV 1", "epg": "", "cat": "9"},
+           {"id": 2, "name": name, "epg": "", "cat": "9"},
+           {"id": 3, "name": "DE: DYN PPV 4", "epg": "", "cat": "9"}]
+    run_build(channels=chs, sources=[{"name": "s", "path": str(src), "order": 0}], overrides={}, opts={},
+              out_path=str(tmp_path / "o.xml"), gz_path=str(tmp_path / "o.gz"), report_path=str(tmp_path / "r.json"),
+              categories=[["9", "DE| PPV EVENTS"]], now=NOW, fixtures={"ol/del": parse_openligadb(DEL_DAY)})
+    root = ET.parse(tmp_path / "o.xml").getroot()
+    by = {}
+    for p in root.iter("programme"):
+        by.setdefault(p.get("channel"), []).append(p)
+    straubing = [p for k, v in by.items() for p in v if "Straubing" in p.findtext("title")]
+    assert straubing and "Sendezeit unbekannt" not in straubing[-1].findtext("sub-title")
+    assert straubing[-1].findtext("category") == "Eishockey"
+    rugby = [p for v in by.values() for p in v if p.findtext("title") == "Stade Français - Northampton Saints"]
+    assert rugby and rugby[0].findtext("category") == "Rugby"
+    assert not by.get("xtream.3")
+
+
+def test_slim_sources_give_identical_epg(tmp_path):
+    """Build aus den verkleinerten Arbeitsdateien == Build aus den Originalquellen (Byte fuer Byte);
+    abgebrochene Quellen nehmen das Original; der Arbeitsordner ist danach weg."""
+    import os
+
+    from xtream_epg.engine import SLIM_PREFIX, run_build
+    many = {f"k{i}.de": f"Kanal {i}" for i in range(60)}
+    progs = {cid: [f"{t} {i}" for t in SPORT * 3] for i, cid in enumerate(many)}
+    plain = xmltv(many, progs)
+    # verschachtelt (Kanal, dessen Programme, naechster Kanal) + Doppel-Eintraege + Sonderzeichen
+    inter = ['<?xml version="1.0" encoding="UTF-8"?><tv>']
+    for i in range(0, 60, 2):
+        inter.append(f'<channel id="K{i}.de"><display-name>Kanal {i}</display-name></channel>')
+        for h in range(6):
+            inter.append(f'<programme channel="K{i}.de" start="{ts(h)}" stop="{ts(h + 1)}">'
+                         f'<title lang="de">Titel &amp; {h} &lt;{i}&gt;</title><desc>Ä ö ü „x“</desc>'
+                         f'<category>Sport</category></programme>')
+            if h == 2:  # Doppel-Eintrag mit gleicher Startzeit
+                inter.append(f'<programme channel="K{i}.de" start="{ts(h)}" stop="{ts(h + 1)}"><title>Dup</title></programme>')
+    inter.append("</tv>")
+    inter = "".join(inter).encode()
+    broken = plain[: len(plain) // 2]  # abgeschnittene Quelle
+    srcs = [("a.xml.gz", gzip.compress(plain)), ("b.xml", inter), ("c.xml", broken), ("d.xml", plain)]
+    paths = []
+    for name, data in srcs:
+        p = tmp_path / name
+        p.write_bytes(data)
+        paths.append(str(p))
+    chs = [chan(i, f"DE: Kanal {i} HD") for i in range(0, 60, 3)] + [chan(100, "DE: Spezial", cat="1")]
+    outs = []
+    for slim in (False, True):
+        d = tmp_path / f"out_{slim}"
+        d.mkdir()
+        stats = run_build(
+            channels=chs, sources=[{"name": n, "path": p, "order": i} for i, ((n, _), p) in enumerate(zip(srcs, paths))],
+            overrides={"DE: Spezial": "k59.de"}, opts={"slim": slim}, out_path=str(d / "o.xml"),
+            gz_path=str(d / "o.gz"), report_path=str(d / "r.json"), categories=[["1", "Test"]], now=NOW,
+            work_dir=str(d),
+        )
+        outs.append((d / "o.xml").read_bytes())
+        assert not [n for n in os.listdir(d) if n.startswith(SLIM_PREFIX)]  # Arbeitsordner aufgeraeumt
+        if slim:
+            used, total = stats["slim_sources"]
+            assert total >= 3 and used == total - 1  # nur die abgeschnittene Quelle nimmt das Original
+    assert outs[0] == outs[1] and b"<programme" in outs[0]
+
+
+def test_slim_writer_failure_falls_back(tmp_path, monkeypatch):
+    """Kann die Arbeitsdatei nicht geschrieben werden, laeuft der Build unveraendert mit den Originalen."""
+    from xtream_epg import consensus
+    stats0, _ = build(tmp_path, [xmltv({"sport.de": "Sport"}, {"sport.de": SPORT})], [chan(1, "DE: Sport")])
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    import types
+    monkeypatch.setattr(consensus, "ET", types.SimpleNamespace(tostring=boom))  # nur der Schreiber
+    d = tmp_path / "b"
+    d.mkdir()
+    stats1, _ = build(d, [xmltv({"sport.de": "Sport"}, {"sport.de": SPORT})], [chan(1, "DE: Sport")])
+    assert stats1["programmes"] == stats0["programmes"] == len(SPORT)
+    assert stats1["slim_sources"] == [0, 1]
+
+
+def test_undated_event_ignores_past_fixture():
+    """Ohne Termin im Namen zaehlt nur ein laufendes/kommendes Spiel - nie das vergangene Hinspiel."""
+    from xtream_epg.engine import _nearest_fixture
+    from xtream_epg.sports import parse_openligadb
+    dels = {"ol/del": parse_openligadb(DEL_DAY)}
+    text = "Straubing Tigers - Pinguins Bremerhaven"
+    lo, hi = NOW - timedelta(days=1), NOW + timedelta(days=7)
+    assert _nearest_fixture(dels, text, NOW, lo, hi)  # Spiel heute Abend
+    assert _nearest_fixture(dels, text, NOW + timedelta(days=1), lo, hi + timedelta(days=1)) is None  # schon vorbei
+    assert _nearest_fixture({}, text, NOW, lo, hi) is None

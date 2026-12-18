@@ -60,6 +60,9 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
       f"erstellt {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC")
     w(f"Optionen: {ctx.get('opts')}")
     w("Phasen (s): " + ", ".join(f"{k}={v}" for k, v in (ctx.get("timings") or {}).items()))
+    slim = (ctx.get("summary") or {}).get("slim_sources")
+    if slim:
+        w(f"Build aus verkleinerten Quellen: {slim[0]} von {slim[1]}")
     w("")
 
     # ---------- Zusammenfassung ----------

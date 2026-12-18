@@ -3,7 +3,9 @@
 Anbieter schreiben das Event direkt in den Namen, z. B.
   "LIVE | DÄNEMARK - NIEDERLANDE | SPIEL UM PLATZ 5 | Fri 18 Dec 14:50 CET (DE) | 8K EXCLUSIVE | DE: DYN PPV 1"
 Daraus wird eine Sendung "Dänemark - Niederlande" (Untertitel "Spiel um Platz 5") ab 14:50 und davor
-ein Block "Demnächst: …". Ohne erkennbaren Termin wird nichts erfunden.
+ein Block "Demnächst: …".
+Ohne Termin im Namen wird keine Uhrzeit erfunden: nur klar erkennbare Events ("LIVE | A - B | Liga | DE: DAZN PPV 1")
+bekommen Bloecke "Sendezeit unbekannt" fuer die naechsten Stunden, damit der Player wenigstens zeigt, was laeuft.
 """
 from __future__ import annotations
 
@@ -14,6 +16,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 EVENT_LENGTH = timedelta(hours=3)  # Sport inkl. Verlaengerung/Vor- und Nachbericht
 PRE_LENGTH = timedelta(hours=48)  # so lange vorher steht "Demnächst: …" im EPG
+UNDATED_LENGTH = timedelta(hours=24)  # Event ohne Termin: so weit ab Build-Zeit (naechster Lauf erneuert es)
+GENERATED_NOTE = "EPG aus dem Kanalnamen erzeugt (Xtream EPG Hub)"
+_LIVE_STATUS = {"live", "now", "jetzt"}
+_SOON_STATUS = {"next", "upcoming", "soon", "coming up", "gleich", "demnächst"}
+# Paarung im Titel: "A - B", "A vs. B", "A @ B" (Zahlen/Daten wie "2025 - 2026" zaehlen nicht)
+# Platzhalter statt Event ("SKY BOX OFFICE - NO EVENT", "PPV 3 - OFFLINE")
+_NO_EVENT = re.compile(r"\b(?:no|kein(?:e)?)\s+(?:event|stream|sendung|signal|programm)\b|\boffline\b|"
+                       r"\bnot live\b|\bstay tuned\b|\bcoming soon\b|\btb[ad]\b|\bend of stream\b|\bsendeschluss\b",
+                       re.I)
+_PAIR = re.compile(r"[^\W\d]{2,}\.?\s+(?:[-–]|vs\.?|v\.?|gegen|@)\s+[^\W\d]{2,}", re.I)
 
 _SEP = re.compile(r"\s*[|│┃]\s*")
 _MONTHS = {"jan": 1, "feb": 2, "mar": 3, "mär": 3, "mae": 3, "apr": 4, "may": 5, "mai": 5, "jun": 6, "jul": 7,
@@ -53,7 +65,7 @@ _JUNK_WORDS = {"8k", "4k", "uhd", "fhd", "hd", "sd", "exclusive", "raw", "hevc",
                "ger", "eng", "ᴴᴰ", "ᵁᴴᴰ", "ᴿᴬᵂ", "only", "backup"}
 _JUNK_RE = re.compile(r"^\d+(?:fps|p|k)$", re.I)
 # bleiben in Grossbuchstaben ("UFC", "FC Bayern", "NBA")
-_ABBR = {"ufc", "nba", "nfl", "nhl", "mlb", "wwe", "aew", "pfl", "fc", "sc", "sv", "vfb", "vfl", "bvb", "psg", "usa",
+_ABBR = {"ufc", "bbc", "nba", "nfl", "nhl", "mlb", "wwe", "aew", "pfl", "fc", "sc", "sv", "vfb", "vfl", "bvb", "psg", "usa",
          "uk", "wm", "em", "dfb", "uefa", "fifa", "ehf", "ihf", "f1", "f2", "gp", "tsg", "rb", "ac", "ssc", "afc",
          "ii", "iii", "iv", "ncaa", "pdc", "ny", "tv", "ppv", "dfl", "atp", "wta", "mma", "ko", "cf", "cd",
          "ud", "sd", "us", "dyn", "bkfc", "ksw", "ibf", "wbc", "wba", "wbo", "ufc", "nrl", "afl", "ipl"}
@@ -63,7 +75,7 @@ _SMALL = {"vs", "vs.", "v", "v.", "und", "and", "de", "del", "der", "die", "das"
 
 @dataclass
 class Event:
-    start: datetime  # UTC
+    start: datetime | None  # UTC; None = kein Termin im Namen
     title: str
     sub: str
     status: str
@@ -148,24 +160,51 @@ def _is_junk(seg: str) -> bool:
     return not words or all(w in _JUNK_WORDS or _JUNK_RE.match(w) for w in words)
 
 
-def parse_event(name: str, now: datetime, local: str = "Europe/Berlin") -> tuple[Event | None, str]:
-    """-> (Event, "") oder (None, Grund)."""
-    status, channel, parts, maybe_title = "", "", [], ""
+def _prepare(name: str) -> tuple[str, str]:
+    """-> (Name ohne Sender am Ende, Sender)."""
+    channel = ""
     tail = _TAIL_CHANNEL.search(name)  # "SC: Top 50 Saves @ Dec 18 07:30 :TSN+ 03"
     if tail:
         channel, name = tail.group(1).strip(), name[:tail.start()]
-    name = _AT_SEP.sub(" | ", name)
+    return _AT_SEP.sub(" | ", name), channel
+
+
+def parse_event(name: str, now: datetime, local: str = "Europe/Berlin") -> tuple[Event | None, str]:
+    """-> (Event, "") oder (None, Grund)."""
+    name, channel = _prepare(name)
     found = _find_date(name, now, local)
     if found is None:
         return None, "kein Termin im Namen"
     start, zone, m = found
     if start - now > PLACEHOLDER_AFTER:
         return None, "Platzhalter-Datum (kein echter Termin)"
+    status, channel, parts = _segments(name, m, channel)
+    if not parts:
+        return None, "kein Titel im Namen"
+    return Event(start, parts[0], " · ".join(parts[1:]), status, channel, getattr(zone, "key", "UTC")), ""
+
+
+def parse_undated(name: str) -> Event | None:
+    """Event ohne Termin im Namen - nur wenn es eindeutig ein laufendes/angekuendigtes Event ist:
+    Status ("LIVE", "NEXT" ...) oder eine Paarung im Titel. Reine Kanalnamen ("DE: DYN PPV 4",
+    "DE: BUNDESLIGA REPLAY 1") und beendete Events ("ENDED | …") ergeben None."""
+    name, channel = _prepare(name)
+    status, channel, parts = _segments(name, None, channel)
+    if not parts or status in ("replay", "ended", "finished") or _NO_EVENT.search(name):
+        return None
+    if status not in _LIVE_STATUS | _SOON_STATUS and not _PAIR.search(parts[0]):
+        return None
+    return Event(None, parts[0], " · ".join(parts[1:]), status, channel, "")
+
+
+def _segments(name: str, m, channel: str) -> tuple[str, str, list[str]]:
+    """Name in Status, Sender und Titelteile zerlegen; `m` = Datums-Treffer (wird entfernt) oder None."""
+    status, parts, maybe_title = "", [], ""
     pos = 0
     for seg in _SEP.split(name):
         seg_start = name.find(seg, pos)
         pos = max(pos, seg_start + len(seg))
-        if seg_start <= m.start() < seg_start + max(len(seg), 1):  # Datum aus dem Segment entfernen
+        if m is not None and seg_start <= m.start() < seg_start + max(len(seg), 1):  # Datum aus dem Segment entfernen
             seg = (name[seg_start:m.start()] + " " + name[m.end():seg_start + len(seg)])
             seg = re.sub(r"\(\s*[A-Za-z]{2,3}\s*\)", " ", seg)
         seg = seg.strip(" -–:,·")
@@ -193,9 +232,7 @@ def parse_event(name: str, now: datetime, local: str = "Europe/Berlin") -> tuple
     if not parts and maybe_title:
         parts.append(_recase(_LEAD_TAG.sub("", maybe_title) or maybe_title))
         channel = "" if channel == maybe_title else channel
-    if not parts:
-        return None, "kein Titel im Namen"
-    return Event(start, parts[0], " · ".join(parts[1:]), status, channel, getattr(zone, "key", "UTC")), ""
+    return status, channel, parts
 
 
 def when_label(dt: datetime, local: str = "Europe/Berlin") -> str:
@@ -212,13 +249,43 @@ def programmes(ev: Event, lo: datetime, hi: datetime, local: str = "Europe/Berli
     if stop <= lo or ev.start >= hi:
         return []
     label = when_label(ev.start, local)
-    desc = "EPG aus dem Kanalnamen erzeugt (Xtream EPG Hub)" + (f" · {ev.channel}" if ev.channel else "")
-    kind = " · ".join(dict.fromkeys(x for x in (sport, league) if x))  # "Eishockey · DEL"
-    sub = " · ".join(x for x in (kind, ev.sub) if x)
+    sub = _sub(ev, sport, league)
+    desc = _desc(ev, sport, league, f"Beginn: {label}")
     out = []
     pre = max(lo, ev.start - PRE_LENGTH)
     if pre < ev.start:
         out.append((pre, ev.start, f"Demnächst: {ev.title}", " · ".join(x for x in (f"ab {label}", sub) if x), desc,
                     sport))
     out.append((ev.start, stop, ev.title, sub, desc, sport))
+    return out
+
+
+def _sub(ev: Event, sport: str, league: str) -> str:
+    """Untertitel "Sportart · Liga · Runde" - doppelte Angaben (Liga steht schon im Namen) nur einmal."""
+    items: list[str] = []
+    for x in (sport, league, *ev.sub.split(" · ")):
+        if x and not any(x.lower() in y.lower() or y.lower() in x.lower() for y in items):
+            items.append(x)
+    return " · ".join(items)
+
+
+def _desc(ev: Event, sport: str, league: str, when: str) -> str:
+    """Beschreibung - viele Player zeigen nur Titel + Beschreibung, daher Sportart/Liga auch hier."""
+    lines = [_sub(ev, sport, league), when, f"Sender: {ev.channel}" if ev.channel else "", GENERATED_NOTE]
+    return "\n".join(x for x in lines if x)
+
+
+def undated_programmes(ev: Event, now: datetime, lo: datetime, hi: datetime, sport: str = "",
+                       league: str = "") -> list[tuple]:
+    """Event ohne Termin: Bloecke a EVENT_LENGTH ab der vollen Stunde fuer UNDATED_LENGTH, Titel ohne erfundene Zeit."""
+    start = now.replace(minute=0, second=0, microsecond=0)
+    end = min(start + UNDATED_LENGTH, hi)
+    title = f"Demnächst: {ev.title}" if ev.status in _SOON_STATUS else ev.title
+    sub = " · ".join(x for x in (_sub(ev, sport, league), "Sendezeit unbekannt") if x)
+    desc = _desc(ev, sport, league, "Sendezeit unbekannt – der Kanalname nennt keinen Termin")
+    out = []
+    t = max(start, lo)
+    while t < end:
+        out.append((t, min(t + EVENT_LENGTH, end), title, sub, desc, sport))
+        t += EVENT_LENGTH
     return out

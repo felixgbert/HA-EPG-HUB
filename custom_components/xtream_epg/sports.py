@@ -92,6 +92,10 @@ _SPORT_GUESS = [(re.compile(r, re.I), sp) for r, sp in (
     (r"\b(?:boxing|boxen|boxkampf|fight night|wbc|wba|ibf|wbo|matchroom|queensberry)\b", "Boxen"),
     (r"\b(?:wwe|aew|wrestling|tna)\b", "Wrestling"),
     (r"\b(?:darts?|pdc)\b", "Darts"),
+    (r"\b(?:rugby|six nations|nrl|super rugby|top 14|premiership rugby|gallagher premiership|united rugby|urc|"
+     r"investec|(?<!concacaf )champions cup|challenge cup)\b", "Rugby"),
+    # Feldhockey vor Eishockey ("Hockey-Bundesliga" bei Dyn ist Feld-/Hallenhockey)
+    (r"\b(?:feldhockey|hallenhockey|hockey[- ]?bundesliga|fih|hockey pro league|field hockey)\b", "Hockey"),
     (r"\b(?:eishockey|ice hockey|hockey|nhl|ahl|khl|del2?|ice tigers|eisbären|pinguins)\b", "Eishockey"),
     (r"\b(?:basketball|nba|wnba|bbl|euroleague|eurocup|baskets|ncaab)\b", "Basketball"),
     (r"\b(?:handball|ehf|hbl)\b", "Handball"),
@@ -105,24 +109,36 @@ _SPORT_GUESS = [(re.compile(r, re.I), sp) for r, sp in (
     (r"\b(?:cycling|radsport|tour de|giro|vuelta|cyclocross|bahnrad)\b", "Radsport"),
     (r"\b(?:ski|biathlon|skispringen|ski jumping|langlauf|rodeln|bobsport|eiskunstlauf|figure skating|snowboard|"
      r"eisschnelllauf)\b", "Wintersport"),
-    (r"\b(?:rugby|six nations|nrl|super rugby)\b", "Rugby"),
     (r"\b(?:cricket|ipl|t20|test match)\b", "Cricket"),
     (r"\b(?:snooker|pool billiard|billard)\b", "Snooker/Billard"),
     (r"\b(?:tischtennis|table tennis|ttf)\b", "Tischtennis"),
     (r"\b(?:leichtathletik|athletics|marathon|diamond league)\b", "Leichtathletik"),
     (r"turnen\b|\bgymnastics\b", "Turnen"),
+    (r"\b(?:tchoukball|floorball|unihockey|squash|badminton|fechten|fencing|schwimmen|swimming|wasserball|"
+     r"water polo|rudern|rowing|kanu|canoe|judo|ringen|wrestling-em|karate|taekwondo|triathlon|bowling|"
+     r"faustball|korfball|lacrosse|esports?)\b", None),
     (r"\b(?:fu(?:ss|ß)ball|soccer|f[uú]tbol|calcio|bundesliga|la ?liga|premier league|serie a|ligue 1|"
-     r"champions league|europa league|conference league|uefa|fifa|dfb|pokal|copa|uwcl|"
+     r"champions league|europa league|conference league|uefa|fifa|concacaf|conmebol|dfb|pokal|copa|uwcl|"
      r"k?fc|fsv|vfl|vfb|tsv|sv|ssv|spvgg|sc|1\.\s?fc|united|athletic|atl[eé]tico|real|sporting|olympique)\b",
      "Fußball"),
 )]
 
 
+_SPORT_DE_WORD = {"tchoukball": "Tchoukball", "floorball": "Floorball", "unihockey": "Floorball", "squash": "Squash",
+                  "badminton": "Badminton", "fechten": "Fechten", "fencing": "Fechten", "schwimmen": "Schwimmen",
+                  "swimming": "Schwimmen", "wasserball": "Wasserball", "water polo": "Wasserball", "rudern": "Rudern",
+                  "rowing": "Rudern", "kanu": "Kanu", "canoe": "Kanu", "judo": "Judo", "ringen": "Ringen",
+                  "wrestling-em": "Ringen", "karate": "Karate", "taekwondo": "Taekwondo", "triathlon": "Triathlon",
+                  "bowling": "Bowling", "faustball": "Faustball", "korfball": "Korfball", "lacrosse": "Lacrosse",
+                  "esport": "E-Sport", "esports": "E-Sport"}
+
+
 def guess_sport(text: str) -> str:
     """Sportart aus einem Titel oder PPV-Kanalnamen ("BBC Coburg vs. Basketball Löwen" -> Basketball)."""
     for rx, sp in _SPORT_GUESS:
-        if rx.search(text or ""):
-            return sp
+        m = rx.search(text or "")
+        if m:
+            return sp or _SPORT_DE_WORD.get(m.group(0).lower(), m.group(0).title())
     return ""
 
 

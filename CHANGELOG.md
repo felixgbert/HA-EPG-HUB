@@ -7,9 +7,12 @@ Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Change
 Erste stabile Version: zuverlässiger im Dauerbetrieb, übersichtlicheres Panel, vollständiger Bug- und Security-Review.
 
 ### Hinzugefügt
+- **Events ohne Termin im Namen** („LIVE | A - B | Liga | DE: PPV 1“): Anstoßzeit aus dem Spielplan, sonst 24 h Blöcke „Sendezeit unbekannt“ mit dem Event-Titel; reine Kanalnamen und beendete Events bleiben leer.
+- Sportart/Wettbewerb bei Event-EPG auch in der **Beschreibung**; neue Sportarten (Rugby-Wettbewerbe, Feldhockey, Tchoukball, Floorball, Badminton …), CONCACAF/CONMEBOL als Fußball.
+- **Schnellerer Build:** Programme der passenden Kanäle werden beim Vergleichen in kleine Arbeitsdateien geschrieben, der EPG-Bau liest nur noch diese (ca. 30 % schneller, identisches Ergebnis, automatischer Rückfall auf die Originaldatei).
 - **Panel mit Tabs** – *Übersicht*, *Quellen*, *Kanäle*, *Debug*; der zuletzt genutzte Tab bleibt gespeichert, Bedienung auch per Pfeiltasten.
 - **Hinweise** auf der Übersicht mit Direktsprung: fehlgeschlagener Lauf → Debug, Quellen mit Problemen → Quellen, passende freie Quelle für Länder mit fehlendem EPG, Konflikte und Treffer ohne Programme → gefilterte Kanalliste.
-- Fortschritt mit **Phasenanzeige** (Kanalliste → Download → … → Komprimieren), Badge am Tab *Quellen* bei Problemen, Meldungen als Home-Assistant-Toast statt Browser-Popup.
+- Fortschritt mit **Phasenanzeige** (Kanalliste → Download → … → Komprimieren) und **Live-Statistik**: verstrichene Zeit und geschätzte Restzeit (aus den Phasendauern des letzten Laufs), Kanäle der Playlist, geladene Quellen x / y mit Status je Quelle, heruntergeladene MB und Geschwindigkeit, Schritt i / n der aktuellen Phase, geprüfte/geschriebene Sendungen, Kandidaten und Treffer, Dauer jeder abgeschlossenen Phase. Badge am Tab *Quellen* bei Problemen, Meldungen als Home-Assistant-Toast statt Browser-Popup.
 - **Sensor „EPG-Status“** (Bereit / Wird erstellt / Fehler / Noch nicht erstellt) mit Phase, Fortschritt, Fehlertext und Quellen mit Problemen – ideal für Automationen und Benachrichtigungen.
 - **Reparatur-Hinweis** unter *Einstellungen → Reparaturen*, wenn drei Läufe in Folge fehlschlagen; verschwindet nach dem nächsten erfolgreichen Lauf von selbst.
 - **Neu konfigurieren**: Server, Benutzername oder Passwort ändern (z. B. neue Domain des Anbieters), ohne Quellen, Zuordnungen oder EPG-URL zu verlieren.
@@ -28,6 +31,7 @@ Erste stabile Version: zuverlässiger im Dauerbetrieb, übersichtlicheres Panel,
 - Kennzahlen aufgeteilt in die sechs wichtigsten und „Weitere Kennzahlen“.
 
 ### Behoben
+- Tab *Quellen* zeigte immer ein Badge „0“ (CSS überstimmte das `hidden`-Attribut).
 - Kanäle, die in allen Quellen nur „Sendepause“ (mit verschobenen Zeiten) zeigen, werden nicht mehr als **Konflikt** gezählt.
 - hassfest: `defusedxml` wird als Mindestversion verlangt statt fest gepinnt; Manifest mit Kategorie, GitHub-Actions auf Node-24-Versionen.
 - Kategorien ließen sich im Panel nicht per Klick aufklappen (JavaScript-Fehler durch eine verdeckte Browser-Funktion).

@@ -198,7 +198,8 @@ def build_xmltv(
             # Alle Quellen lieferten nichts (Ausfall, falsches Zeitfenster): das letzte gute EPG behalten
             raise EmptyEpg("Neues EPG enthält keine Sendungen – das bisherige EPG bleibt erhalten")
         os.replace(tmp, out_path)
-        prog("compress", 0, "epg.xml.gz")
+        prog("compress", 0, "epg.xml.gz", {"xml_mb": round(os.path.getsize(out_path) / 1048576, 1),
+                                           "run": {"programmes": total}})
         with open(out_path, "rb") as src, gzip.open(gz_tmp, "wb", compresslevel=6) as dst:
             shutil.copyfileobj(src, dst, 1 << 20)
         os.replace(gz_tmp, gz_path)
@@ -232,6 +233,7 @@ def _is_duplicate(seen: dict[int, str], minute: int, title_key: str) -> bool:
 def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, prog, labels,
                       covered, per_source, per_channel, transform=None, enriched=None, extra=None) -> int:
     total = 0
+    scanned = 0
     with open(tmp, "w", encoding="utf-8") as out:
         out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub">\n')
         for oc in out_channels:
@@ -244,7 +246,8 @@ def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, pro
             seen = 0
             root = None
             label = (labels or {}).get(si, f"#{si}")
-            prog("build", step / len(todo), label)
+            prog("build", step / len(todo), label,
+                 {"step": [step + 1, len(todo)], "scanned": scanned, "written": total, "out_channels": len(out_channels)})
             try:
                 size = max(os.path.getsize(source_files[si]), 1)
                 with open_xml(source_files[si]) as fh:
@@ -255,7 +258,8 @@ def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, pro
                             continue
                         seen += 1
                         if seen % 20000 == 0:
-                            prog("build", (step + min(fh.position() / size, 1.0)) / len(todo), label)
+                            prog("build", (step + min(fh.position() / size, 1.0)) / len(todo), label,
+                                 {"scanned": scanned + seen, "written": total + written})
                         targets = wmap.get((elem.get("channel") or "").lower())
                         if targets:
                             start = parse_time(elem.get("start"))
@@ -303,6 +307,7 @@ def _write_programmes(tmp, out_channels, source_files, wanted, todo, lo, hi, pro
                 _LOGGER.warning("Quelle #%s abgebrochen (%s) - bisherige Programme bleiben erhalten", si, err)
             per_source[si] = written
             total += written
+            scanned += seen
         for oid, items in (extra or {}).items():  # z. B. EPG aus Event-Namen
             for start, stop, title, sub, desc, *rest in items:
                 elem = ET.Element("programme", start=_xmltv_time(start), stop=_xmltv_time(stop), channel=oid)
