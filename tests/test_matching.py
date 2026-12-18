@@ -212,3 +212,44 @@ def test_timezone_shifted_source_still_agrees():
     b = [(t - 3600, title) for t, title in a]  # Quelle mit falscher Zeitzone
     assert agree(a, b)
     assert not agree(a, [(t - 3600, x) for (t, _), x in zip(a, ["Kochen", "Backen", "Grillen"])])
+
+
+def test_suggestions_for_unmatched(tmp_path):
+    s0 = xmltv({"RTL.Crime.de": "RTL Crime", "rtl.de": "RTL", "kochen.de": "Koch TV"}, {"rtl.de": ["A"]})
+    _, rep = build(tmp_path, [s0], [chan(1, "DE: RTL Crime TV")])  # 0.89 < Fuzzy-Schwelle 0.90
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert e["c"] == "none" and "rtlcrimetv" in e["q"]
+    assert e["s"][0][1] == "RTL.Crime.de" and e["s"][0][3] >= 0.85
+    assert all(s[1] != "kochen.de" for s in e["s"])
+
+
+def test_duplicate_programme_entries_do_not_break_agreement(tmp_path):
+    dup = xmltv({"a.de": "Sender"}, {"a.de": SPORT}).replace(b"<tv>", b"<tv>" + (
+        f'<programme channel="a.de" start="{ts(0)}" stop="{ts(1)}"><title>Fussball Live</title></programme>').encode(), 1)
+    s1 = xmltv({"b.de": "Sender"}, {"b.de": SPORT})
+    _, rep = build(tmp_path, [dup, s1], [chan(1, "Sender")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert e["c"] == "consensus" and len(e["m"]) == 2
+
+
+def test_debug_report(tmp_path):
+    s0 = xmltv({"wrong.a": "Sport Eins", "rtl.de": "RTL"}, {"wrong.a": COOKING, "rtl.de": ["A", "B", "C"]})
+    s1 = xmltv({"sport1.b": "Sport Eins", "rtl.x": "RTL"}, {"sport1.b": SPORT, "rtl.x": ["X", "Y", "Z"]})
+    srcs = []
+    for i, d in enumerate([s0, s1]):
+        (tmp_path / f"s{i}.xml").write_bytes(d)
+        srcs.append({"name": f"s{i}", "path": str(tmp_path / f"s{i}.xml"), "order": i,
+                     "kind": "provider" if i == 0 else "url",
+                     "source": "http://secret-host:8080/xmltv.php?***" if i == 0 else "https://epg.example/de.xml"})
+    chs = [chan(1, "DE ▎ Sport Eins"), chan(2, "DE: RTL"), chan(3, "XY ⟫ Gibtsnicht"), chan(4, "##### X #####")]
+    run_build(channels=chs, sources=srcs, overrides={}, opts={"fuzzy": True}, out_path=str(tmp_path / "o.xml"),
+              gz_path=str(tmp_path / "o.gz"), report_path=str(tmp_path / "r.json"), categories=[["1", "DE"]],
+              now=NOW, debug_path=str(tmp_path / "debug.md"), meta={"version": "9.9"})
+    text = (tmp_path / "debug.md").read_text(encoding="utf-8")
+    for section in ("## Zusammenfassung", "## Quellen", "## Kategorien", "Musteranalyse", "## Stichprobe ohne Treffer",
+                    "## Konflikte", "## Leere Treffer"):
+        assert section in text
+    assert "Gibtsnicht" in text and "AA ⟫ AAAA" in text  # unbekanntes Praefix-Format sichtbar
+    assert "Version 9.9" in text and "Phasen (s): index=" in text
+    assert "secret-host" not in text  # Anbieter-URL wird nicht ausgegeben
+    assert "https://epg.example/de.xml" in text  # oeffentliche Quellen schon

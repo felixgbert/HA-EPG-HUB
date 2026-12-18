@@ -20,7 +20,7 @@ def _coords(hass: HomeAssistant) -> dict[str, Any]:
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    for cmd in (ws_entries, ws_subscribe, ws_report, ws_refresh, ws_source_add, ws_sources_save, ws_override, ws_categories):
+    for cmd in (ws_entries, ws_subscribe, ws_report, ws_refresh, ws_source_add, ws_sources_save, ws_override, ws_categories, ws_debug):
         websocket_api.async_register_command(hass, cmd)
 
 
@@ -167,3 +167,27 @@ def ws_categories(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
         return
     coord.set_excluded_categories(msg["excluded"])
     connection.send_result(msg["id"])
+
+
+def _read_text(path: str) -> str | None:
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+@websocket_api.websocket_command({vol.Required("type"): "xtream_epg/debug", vol.Required("entry_id"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_debug(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Debug-Report des letzten Laufs als Text (zum Kopieren)."""
+    coord = _coords(hass).get(msg["entry_id"])
+    if coord is None:
+        connection.send_error(msg["id"], "not_found", "Unbekannter Eintrag")
+        return
+    try:
+        text = await hass.async_add_executor_job(_read_text, coord.debug_path)
+    except OSError as err:
+        connection.send_error(msg["id"], "read_failed", f"Debug-Datei nicht lesbar: {type(err).__name__}")
+        return
+    connection.send_result(msg["id"], {"text": text, "path": coord.debug_path})

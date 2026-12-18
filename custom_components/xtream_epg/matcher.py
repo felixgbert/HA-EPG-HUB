@@ -6,6 +6,7 @@ entscheidet `consensus.decide` anhand der tatsaechlichen Programmdaten.
 """
 from __future__ import annotations
 
+import heapq
 import re
 import unicodedata
 from collections import defaultdict
@@ -341,3 +342,74 @@ def find_candidates(
                 grp.add(c)
     return order, assign
 
+
+
+class Suggester:
+    """Aehnliche Kanaele aus allen Quellen fuer Kanaele ohne Treffer (Wort-Index + Aehnlichkeit).
+
+    Nur zur Anzeige im Panel ("Meintest du ...?") - Vorschlaege werden nie automatisch verwendet.
+    """
+
+    MAX_POSTING = 150  # Woerter, die in mehr Kanaelen vorkommen ("tv", "sport"), sind zu unspezifisch
+
+    def __init__(self, sources: list[SourceIndex]) -> None:
+        self.items: list[tuple[int, str]] = []
+        self.keys: list[str] = []
+        self.postings: dict[str, list[int]] = {}
+        for s in sources:
+            for cid in s.ids.values():
+                name = s.display.get(cid) or cid.rsplit(".", 1)[0]
+                toks = _tokens(name)
+                key = "".join(toks)
+                if not key:
+                    continue
+                i = len(self.items)
+                self.items.append((s.idx, cid))
+                self.keys.append(key)
+                for t in set(toks):
+                    if len(t) < 2:
+                        continue
+                    post = self.postings.setdefault(t, [])
+                    if len(post) <= self.MAX_POSTING:
+                        post.append(i)
+
+    def suggest(self, names: list[str], limit: int = 3, min_score: float = 0.55) -> list[tuple[int, str, float]]:
+        toks: set[str] = set()
+        key = ""
+        for n in names[:3]:
+            t = _tokens(n)
+            toks |= {x for x in t if len(x) >= 2}
+            key = key or "".join(t)
+        if not key:
+            return []
+        hits: dict[int, int] = {}
+        for t in toks:
+            post = self.postings.get(t)
+            if not post or len(post) > self.MAX_POSTING:
+                continue
+            for i in post:
+                hits[i] = hits.get(i, 0) + 1
+        sm = SequenceMatcher(None, autojunk=False)
+        sm.set_seq2(key)
+        dig = _digits(key)
+        scored: list[tuple[float, int]] = []
+        best = heapq.nlargest(25, hits.items(), key=lambda kv: kv[1]) if len(hits) > 25 else hits.items()
+        for i, _ in best:
+            sm.set_seq1(self.keys[i])
+            if sm.real_quick_ratio() < min_score or sm.quick_ratio() < min_score:
+                continue
+            r = sm.ratio() * (1.0 if _digits(self.keys[i]) == dig else 0.85)  # andere Nummer = anderer Sender
+            if r >= min_score:
+                scored.append((r, i))
+        scored.sort(reverse=True)
+        out: list[tuple[int, str, float]] = []
+        seen: set[str] = set()
+        for r, i in scored:
+            si, cid = self.items[i]
+            if cid.lower() in seen:
+                continue
+            seen.add(cid.lower())
+            out.append((si, cid, round(r, 2)))
+            if len(out) >= limit:
+                break
+        return out

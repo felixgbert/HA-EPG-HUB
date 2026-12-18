@@ -102,6 +102,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.epg_path = os.path.join(base, f"{entry.entry_id}_epg.xml")
         self.gz_path = os.path.join(base, f"{entry.entry_id}_epg.gzdata")
         self.report_path = os.path.join(base, f"{entry.entry_id}_report.json")
+        self.debug_path = os.path.join(base, f"{entry.entry_id}_debug.md")
+        self._statuses: list[dict[str, Any]] = []
 
     # ---------- Persistenz ----------
     async def async_load(self) -> None:
@@ -135,9 +137,28 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     # ---------- Quellenverwaltung (Panel) ----------
+    def _source_names(self) -> dict[str, str]:
+        """Eindeutige Anzeigenamen: gleiche Dateinamen ("de.xml.gz") bekommen den Host angehaengt."""
+        base = {s["id"]: _source_name(s.get("url", ""), s["id"] == PROVIDER_ID) for s in self.sources}
+        counts: dict[str, int] = {}
+        for n in base.values():
+            counts[n] = counts.get(n, 0) + 1
+        result: dict[str, str] = {}
+        for s in self.sources:
+            name = base[s["id"]]
+            if counts[name] > 1 and s["id"] != PROVIDER_ID:
+                try:
+                    host = urlparse(s["url"]).hostname if not s["url"].startswith("/") else "lokal"
+                except ValueError:
+                    host = None
+                name = f"{name} ({host or s['id'][:4]})"
+            result[s["id"]] = name
+        return result
+
     def source_list(self) -> list[dict[str, Any]]:
         """Fuer das Panel: nie die volle URL (kann Tokens enthalten), nur geschwaerzte Anzeige."""
         out = []
+        names = self._source_names()
         for s in self.sources:
             if s["id"] == PROVIDER_ID:
                 out.append({"id": PROVIDER_ID, "kind": "provider", "name": "Anbieter-EPG",
@@ -145,7 +166,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 url = s["url"]
                 out.append({"id": s["id"], "kind": "local" if url.startswith("/") else "url",
-                            "name": _source_name(url, False), "display": redact_url(url), "enabled": s["enabled"]})
+                            "name": names[s["id"]], "display": redact_url(url), "enabled": s["enabled"]})
         return out
 
     async def async_add_source(self, url: str) -> None:
@@ -340,16 +361,50 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return dest, "cached", error
             return None, "failed", error
 
+    def _scrub(self, text: str | None) -> str | None:
+        """Host des Anbieters aus Fehlertexten entfernen (landen im Panel und im Debug-Report)."""
+        if not text:
+            return text
+        host = urlparse(self.client.server).hostname
+        return text.replace(host, "<anbieter>") if host else text
+
+    async def _meta(self) -> dict[str, Any]:
+        from homeassistant.const import __version__ as ha_version
+        from homeassistant.loader import async_get_integration
+        try:
+            version = str((await async_get_integration(self.hass, DOMAIN)).version)
+        except Exception:  # noqa: BLE001
+            version = "?"
+        return {"version": version, "ha_version": ha_version}
+
     async def _async_update_data(self) -> dict[str, Any]:
         async with self._lock:
             self._queued = False
             self._started = dt_util.utcnow().isoformat()
+            self._statuses = []
             try:
                 return await self._build()
+            except (UpdateFailed, ConfigEntryAuthFailed) as err:
+                await self.hass.async_add_executor_job(self._write_failure_debug, str(err) or type(err).__name__)
+                raise
             finally:
                 self.progress = {"running": False}
                 # erst nach dem Coordinator-Bookkeeping (last_update_success/last_exception) melden
                 self.hass.loop.call_soon(async_dispatcher_send, self.hass, self.signal)
+
+    def _write_failure_debug(self, error: str) -> None:
+        """Auch bei einem fehlgeschlagenen Lauf einen (kurzen) Debug-Report hinterlassen."""
+        lines = ["# Xtream EPG Hub – Debug-Report (Lauf FEHLGESCHLAGEN)",
+                 f"Zeit: {dt_util.utcnow().strftime('%Y-%m-%d %H:%M')} UTC", f"Fehler: {self._scrub(error)}",
+                 f"Kanaele gespeichert: {len(self.channels)} · Kategorien: {len(self.categories)}", "", "## Quellen"]
+        for st in self._statuses:
+            lines.append(f"{st['order'] + 1}. {st['name']} [{st['kind']}] status={st['status']} "
+                         f"fehler={st.get('error') or '-'} download_s={st.get('seconds')}")
+        try:
+            with open(self.debug_path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+        except OSError:
+            pass
 
     async def _build(self) -> dict[str, Any]:
         t0 = time.monotonic()
@@ -384,15 +439,20 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         statuses: list[dict[str, Any]] = []
         keep: set[str] = set()
         urls = self._source_urls()
+        names = self._source_names()
         for i, (sid, url) in enumerate(urls):
             provider = sid == PROVIDER_ID
-            name = _source_name(url, provider)
+            name = names.get(sid) or _source_name(url, provider)
+            t_dl = time.monotonic()
             path, state, error = await self._fetch_source(url, provider, keep, name, i, len(urls))
+            error = self._scrub(error)
             info = {
                 "order": i, "id": sid, "name": name, "source": redact_url(url), "status": state, "error": error,
                 "kind": "provider" if provider else ("local" if url.startswith("/") else "url"),
+                "seconds": round(time.monotonic() - t_dl, 1),
             }
             statuses.append(info)
+            self._statuses = statuses
             if path:
                 sources.append({**info, "path": path})
         await self.hass.async_add_executor_job(_cleanup_cache, self.cache_dir, self.config_entry.entry_id, keep)
@@ -410,7 +470,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 run_build, channels=self.channels, sources=sources, overrides=dict(self.overrides),
                 opts=opts, out_path=self.epg_path, gz_path=self.gz_path, report_path=self.report_path,
                 categories=list(self.categories), excluded_categories=frozenset(self.excluded_categories),
-                progress=self._progress_threadsafe,
+                progress=self._progress_threadsafe, debug_path=self.debug_path, meta=await self._meta(),
             ))
         except BuildCancelled:
             raise UpdateFailed("EPG-Build abgebrochen") from None

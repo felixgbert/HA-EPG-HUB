@@ -327,11 +327,13 @@ class XtreamEpgPanel extends HTMLElement {
         <span id="menu"></span>
         <div class="title">EPG Hub</div>
         <select id="entry" hidden></select>
+        <button id="debug-btn" title="Debug-Report des letzten Laufs anzeigen und kopieren (ohne Zugangsdaten)">Debug-Info</button>
         <button id="refresh" disabled>Jetzt aktualisieren</button>
       </div>
       <div class="content">
         <div id="fatal"></div>
         <div class="card status" id="status"><span class="muted">Lade …</span></div>
+        <div class="card" id="debug" hidden></div>
         <div class="tiles" id="tiles"></div>
         <div class="card" id="sources"></div>
         <div class="card">
@@ -364,6 +366,11 @@ class XtreamEpgPanel extends HTMLElement {
     root.getElementById("menu").appendChild(this._menu);
 
     root.getElementById("refresh").addEventListener("click", () => this._refresh());
+    root.getElementById("debug-btn").addEventListener("click", () => this._showDebug());
+    root.getElementById("debug").addEventListener("click", (ev) => {
+      if (ev.target.id === "debug-copy") this._copy(root.getElementById("debug-text").value, ev.target);
+      if (ev.target.id === "debug-close") root.getElementById("debug").hidden = true;
+    });
     root.getElementById("entry").addEventListener("change", (ev) => this._selectEntry(ev.target.value));
     let t;
     root.getElementById("search").addEventListener("input", (ev) => {
@@ -805,14 +812,24 @@ class XtreamEpgPanel extends HTMLElement {
         <td><button class="flat" data-act="use" data-id="${esc(m[1])}" title="Diesen Kandidaten fest zuordnen">Verwenden</button></td></tr>`;
     };
     const rows = [
-      ...r.e.m.map((m, k) => cand(m, k === 0 ? "✓ Primär" : "✓ Lückenfüller", false)),
+      ...r.e.m.map((m, k) => cand(m, k === 0 ? "✓ Primär" : (r.e.p || {})[m[0]] ? "✓ Lückenfüller" : "✓ Bestätigt", false)),
       ...r.e.r.map((m) => cand(m, `✗ ${REASON[m[5]] || esc(m[5])}`, true)),
     ].join("");
     const table = rows
       ? `<table style="margin-top:6px"><thead><tr><th>Ergebnis</th><th>Quelle</th><th>Kanal-ID</th><th>Methode</th>
           <th class="num">Programme</th><th>Nächste Sendungen</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
-      : `<div style="margin-top:6px">In keiner Quelle gefunden.</div>`;
-    return `${info}${table}
+      : `<div style="margin-top:6px"><b>In keiner Quelle gefunden.</b></div>`;
+    const terms = (r.e.q || []).length
+      ? `<div class="small muted" style="margin-top:6px">Gesucht nach: ${r.e.q.map((q) => `<code>${esc(q)}</code>`).join(", ")}</div>` : "";
+    const sugg = (r.e.s || []).length
+      ? `<div class="small" style="margin-top:8px"><b>Ähnliche Kanäle in deinen Quellen</b> – passt einer? Dann „Verwenden“:</div>
+        <table style="margin-top:4px"><thead><tr><th>Quelle</th><th>Kanal-ID</th><th>Name in der Quelle</th><th class="num">Ähnlichkeit</th><th></th></tr></thead><tbody>
+        ${r.e.s.map(([si, id, disp, score]) => `<tr><td>${esc(names[si] ?? "#" + si)}</td><td><code>${esc(id)}</code></td><td>${esc(disp || "–")}</td>
+          <td class="num">${Math.round(score * 100)} %</td><td><button class="flat" data-act="use" data-id="${esc(id)}">Verwenden</button></td></tr>`).join("")}
+        </tbody></table>`
+      : !rows && r.state !== "excluded" && r.state !== "event"
+        ? `<div class="small muted" style="margin-top:6px">Auch nichts Ähnliches gefunden – vermutlich führt keine deiner Quellen diesen Sender. Eine Quelle für dieses Land hinzufügen oder die Kategorie ausschließen.</div>` : "";
+    return `${info}${terms}${table}${sugg}
       <div class="override-row" data-key="${esc(key)}">
         <span class="small muted">Manuell zuordnen:</span>
         <input data-role="ovid" placeholder="Kanal-ID aus einer Quelle" />
@@ -835,6 +852,33 @@ class XtreamEpgPanel extends HTMLElement {
     el.innerHTML = `<div class="notice">${esc(msg)} <button id="list-apply">Jetzt neu bauen</button></div>`;
   }
 
+  async _showDebug() {
+    const el = this.shadowRoot.getElementById("debug");
+    el.hidden = false;
+    el.innerHTML = `<span class="muted">Lade Debug-Report …</span>`;
+    let res;
+    try {
+      res = await this._hass.callWS({ type: "xtream_epg/debug", entry_id: this._entryId });
+    } catch (e) {
+      el.innerHTML = `<div class="err">Debug-Report nicht lesbar: ${esc(e.message || e)}</div>`;
+      return;
+    }
+    if (!res.text) {
+      el.innerHTML = `<div class="muted">Noch kein Debug-Report – er wird bei jedem Lauf erstellt. Bitte „Jetzt aktualisieren“ drücken.</div>
+        <button class="flat" id="debug-close" style="margin-top:8px">Schließen</button>`;
+      return;
+    }
+    el.innerHTML = `
+      <h2>Debug-Report <span class="small muted">${fmt(res.text.length)} Zeichen · ${esc(res.path)}</span></h2>
+      <div class="small muted">Enthält Kanal- und Kategorienamen, aber keine Zugangsdaten, keinen Token und nicht den Host deines Anbieters.
+        Einfach komplett kopieren und in den Chat einfügen.</div>
+      <textarea id="debug-text" readonly style="width:100%;height:260px;margin-top:8px;font-family:monospace;font-size:12px;box-sizing:border-box;
+        background:var(--secondary-background-color,#f5f5f5);color:var(--primary-text-color,#212121);border:1px solid var(--divider-color,#e0e0e0);border-radius:6px;padding:8px"></textarea>
+      <div style="display:flex;gap:8px;margin-top:8px"><button id="debug-copy">Alles kopieren</button><button class="flat" id="debug-close">Schließen</button></div>`;
+    const ta = this.shadowRoot.getElementById("debug-text");
+    ta.value = res.text; // als Wert setzen, nicht als HTML (Inhalt stammt teils aus fremden Quellen)
+  }
+
   // ---------- Aktionen ----------
   async _refresh() {
     const btn = this.shadowRoot.getElementById("refresh");
@@ -851,6 +895,15 @@ class XtreamEpgPanel extends HTMLElement {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
+      const own = this.shadowRoot.getElementById("debug-text");
+      if (own && own.value === text) {
+        own.focus();
+        own.select();
+        document.execCommand("copy");
+        btn.textContent = "Markiert – Strg+C";
+        setTimeout(() => (btn.textContent = "Alles kopieren"), 2500);
+        return;
+      }
       const ta = document.createElement("textarea");
       ta.value = text;
       document.body.appendChild(ta);

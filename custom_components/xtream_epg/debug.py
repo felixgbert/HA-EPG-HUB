@@ -1,0 +1,187 @@
+"""Debug-Report: kompakte Textdatei zum Kopieren/Einfuegen fuer die Fehleranalyse (keine HA-Imports).
+
+Enthaelt KEINE Zugangsdaten, keinen URL-Token und nicht den Host des Anbieters - nur Kanal-/Kategorienamen,
+Quellen-IDs und Statistiken.
+"""
+from __future__ import annotations
+
+import os
+import re
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from typing import Any
+
+from .matcher import _tokens, name_keys, split_prefix
+
+MAX_CHARS = 90_000
+_SHAPE = str.maketrans({c: "A" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"}
+                       | {c: "9" for c in "0123456789"})
+
+
+def _shape(name: str) -> str:
+    """Form des Namensanfangs: 'DE ▎ RTL' -> 'AA ▎ AAA' - zeigt unbekannte Praefix-Formate."""
+    return (name or "")[:9].translate(_SHAPE)
+
+
+def _hhmm(ts: int) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%H:%M")
+
+
+def _clip(text: str, n: int = 60) -> str:
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def write_debug(path: str, ctx: dict[str, Any]) -> None:
+    text = render_debug(ctx)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ein Abschnitt nach dem anderen
+    summary = ctx["summary"]
+    groups, decisions, group_out = ctx["groups"], ctx["decisions"], ctx["group_out"]
+    channels, included, kinds, assign = ctx["channels"], ctx["included"], ctx["kinds"], ctx["assign"]
+    indexes, probes, suggestions = ctx["indexes"], ctx["probes"], ctx["suggestions"]
+    with_epg, cat_names, names = ctx["with_epg"], ctx["cat_names"], ctx["source_names"]
+    meta = ctx.get("meta") or {}
+    out: list[str] = []
+    w = out.append
+
+    w("# Xtream EPG Hub – Debug-Report")
+    w(f"Version {meta.get('version', '?')} · HA {meta.get('ha_version', '?')} · "
+      f"erstellt {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC")
+    w(f"Optionen: {ctx.get('opts')}")
+    w("Phasen (s): " + ", ".join(f"{k}={v}" for k, v in (ctx.get("timings") or {}).items()))
+    w("")
+
+    # ---------- Zusammenfassung ----------
+    w("## Zusammenfassung")
+    keys = ("provider_channels", "included_channels", "excluded_channels", "header_channels", "event_channels",
+            "unique_channels", "relevant_channels", "matched", "with_epg", "coverage", "coverage_all",
+            "unmatched_count", "programmes")
+    w(" · ".join(f"{k}={summary.get(k)}" for k in keys))
+    w(f"Methoden: {summary.get('by_method')} · Sicherheit: {summary.get('confidence')}")
+    w(f"Kategorien gesamt {len(cat_names)}, ausgeschlossen {len(ctx.get('excluded') or ())} · "
+      f"manuelle Zuordnungen {ctx.get('override_count', 0)}")
+    w("")
+
+    # ---------- Quellen ----------
+    w("## Quellen (Reihenfolge = Prioritaet)")
+    for i, st in enumerate(summary.get("sources") or []):
+        w(f"{i + 1}. {st.get('name')} [{st.get('kind')}] status={st.get('status')} "
+          f"{'fehler=' + str(st.get('error')) + ' ' if st.get('error') else ''}"
+          f"kanaele={st.get('channels')} zugeordnet={st.get('matched')} leer={st.get('empty_hits')} "
+          f"programme={st.get('programmes_used')} mb={st.get('size_mb', '?')} download_s={st.get('seconds', '?')}")
+        if st.get("kind") != "provider":
+            w(f"   url: {st.get('source')}")
+    for idx in indexes:
+        sample = list(idx.ids.values())[:8]
+        w(f"   Beispiel-IDs {names[idx.idx]}: " + "; ".join(
+            f"{cid}=\"{_clip(idx.display.get(cid, ''), 30)}\"" for cid in sample))
+    w("")
+
+    # ---------- Kategorien ----------
+    cat_stat: dict[str, Counter] = defaultdict(Counter)
+    for n, ci in enumerate(included):
+        k = kinds[n]
+        if k == "header":
+            continue
+        d = decisions[assign[n]]
+        oid = group_out[assign[n]]
+        cat = str(channels[ci].get("cat") or "")
+        state = "event" if k == "event" and not d.chosen else (
+            "ok" if oid in with_epg else "noprog" if d.chosen else "none")
+        cat_stat[cat][state] += 1
+    w("## Kategorien mit den meisten Kanaelen ohne Treffer (nur aufgenommene)")
+    w("kategorie | gesamt | ok | ohne_programme | kein_treffer | events")
+    for cat, c in sorted(cat_stat.items(), key=lambda kv: -kv[1]["none"])[:40]:
+        w(f"{_clip(cat_names.get(cat, cat or '-'), 40)} | {sum(c.values())} | {c['ok']} | {c['noprog']} | "
+          f"{c['none']} | {c['event']}")
+    w("")
+
+    # ---------- Kanaele ohne Treffer: Musteranalyse ----------
+    unmatched = [gi for gi, (g, d) in enumerate(zip(groups, decisions)) if g.kind == "channel" and not d.chosen]
+    first_name = {gi: (groups[gi].names[0] if groups[gi].names else "") for gi in unmatched}
+    w(f"## Kanaele ohne Treffer: Musteranalyse ({len(unmatched)} EPG-Kanaele)")
+    shapes = Counter()
+    shape_ex: dict[str, str] = {}
+    prefix = Counter()
+    toks = Counter()
+    for gi in unmatched:
+        n = first_name[gi]
+        sh = _shape(n)
+        shapes[sh] += 1
+        shape_ex.setdefault(sh, n)
+        code, _ = split_prefix(n)
+        prefix[code or "(kein Praefix erkannt)"] += 1
+        toks.update(set(_tokens(n)))
+    w("Namensanfang-Form (A=Buchstabe, 9=Ziffer) | Anzahl | Beispiel")
+    for sh, cnt in shapes.most_common(25):
+        w(f"`{sh}` | {cnt} | {_clip(shape_ex[sh], 50)}")
+    w("Erkannte Laender-Praefixe: " + ", ".join(f"{k}={v}" for k, v in prefix.most_common(25)))
+    w("Haeufigste Woerter: " + ", ".join(f"{k}={v}" for k, v in toks.most_common(50)))
+    w("")
+
+    # ---------- Stichprobe ohne Treffer (pro Kategorie verteilt) ----------
+    w("## Stichprobe ohne Treffer: name | epg_id | gesucht | bester Vorschlag")
+    by_cat: dict[str, list[int]] = defaultdict(list)
+    gi_cat: dict[int, str] = {}
+    for n, ci in enumerate(included):
+        gi = assign[n]
+        if gi not in gi_cat:
+            gi_cat[gi] = str(channels[ci].get("cat") or "")
+    for gi in unmatched:
+        by_cat[gi_cat.get(gi, "")].append(gi)
+    order = sorted(by_cat, key=lambda c: -len(by_cat[c]))
+    picked: list[int] = []
+    round_ = 0
+    while len(picked) < 150 and any(len(by_cat[c]) > round_ for c in order):
+        for c in order:
+            if round_ < len(by_cat[c]) and len(picked) < 150:
+                picked.append(by_cat[c][round_])
+        round_ += 1
+    for gi in picked:
+        g = groups[gi]
+        sug = suggestions.get(gi) or []
+        s_txt = "; ".join(f"{names[si]}:{cid} \"{_clip(disp, 30)}\" {score}" for si, cid, disp, score in sug[:2])
+        w(f"[{_clip(cat_names.get(gi_cat.get(gi, ''), '-'), 25)}] {_clip(first_name[gi], 50)} | {g.epg_id or '-'} | "
+          f"{','.join(name_keys(first_name[gi]))} | {s_txt or '-'}")
+    w("")
+
+    # ---------- Konflikte ----------
+    def cand_line(c, why: str) -> str:
+        p = probes.get(c.key)
+        nxt = ", ".join(f"{_hhmm(ts)} {_clip(t, 25)}" for ts, t in (p.upcoming() if p else []))
+        return f"   {why:10} {names[c.source_idx]}:{c.src_id} ({c.method}, {p.count if p else 0} progr.) {nxt}"
+
+    conflicts = [gi for gi, d in enumerate(decisions) if d.confidence == "conflict"][:25]
+    w(f"## Konflikte (Stichprobe {len(conflicts)} von "
+      f"{sum(1 for d in decisions if d.confidence == 'conflict')})")
+    for gi in conflicts:
+        g, d = groups[gi], decisions[gi]
+        w(f"- {_clip(g.names[0] if g.names else '', 50)} | epg={g.epg_id or '-'} | stimmen={d.votes}")
+        for c in d.chosen:
+            w(cand_line(c, "gewaehlt"))
+        for c, why in d.rejected:
+            if why == "disagree":
+                w(cand_line(c, "abweichend"))
+    w("")
+
+    # ---------- Leere Treffer ----------
+    empties = [gi for gi, d in enumerate(decisions)
+               if d.confidence == "empty" or any(why == "empty" for _, why in d.rejected)][:20]
+    w("## Leere Treffer (Kanal in Quelle, aber kein Programm im Zeitfenster) – Stichprobe")
+    for gi in empties:
+        g, d = groups[gi], decisions[gi]
+        empty_c = [c for c, why in d.rejected if why == "empty"] + (d.chosen if d.confidence == "empty" else [])
+        ids = ", ".join(f"{names[c.source_idx]}:{c.src_id}" for c in empty_c)
+        chosen = "" if d.confidence == "empty" else ", ".join(names[c.source_idx] + ":" + c.src_id for c in d.chosen)
+        w(f"- {_clip(g.names[0] if g.names else '', 50)} -> leer: {ids} | gewaehlt: {chosen or '-'}")
+
+    text = "\n".join(out) + "\n"
+    if len(text) > MAX_CHARS:
+        text = text[:MAX_CHARS] + "\n… (gekuerzt)\n"
+    return text

@@ -4,7 +4,9 @@ indexieren -> Kandidaten suchen -> Programme proben -> Mehrheitsentscheid -> XML
 from __future__ import annotations
 
 import json
+import logging
 import os
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable
@@ -12,10 +14,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .consensus import Decision, decide, probe_sources
-from .matcher import OutChannel, ProviderChannel, classify, find_candidates
+from .debug import write_debug
+from .matcher import OutChannel, ProviderChannel, Suggester, classify, find_candidates, name_keys
 from .xmltv import build_xmltv, index_source
 
+_LOGGER = logging.getLogger(__name__)
 Progress = Callable[[str, float, str], None]
+MAX_SUGGEST = 30000
 
 
 def run_build(
@@ -31,6 +36,8 @@ def run_build(
     excluded_categories: set[str] | frozenset[str] | None = None,
     progress: Progress | None = None,
     now: datetime | None = None,
+    debug_path: str | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """`sources`: Dicts mit mindestens `path` und `name`; alle weiteren Schluessel landen in den Quellen-Statistiken."""
     now = now or datetime.now(timezone.utc)
@@ -39,6 +46,14 @@ def run_build(
     hi = now + timedelta(days=int(opts.get("days_ahead", 7)))
     files = {i: s["path"] for i, s in enumerate(sources)}
     labels = {i: s["name"] for i, s in enumerate(sources)}
+    timings: dict[str, float] = {}
+    t0 = time.monotonic()
+
+    def lap(name: str) -> None:
+        nonlocal t0
+        now_t = time.monotonic()
+        timings[name] = round(now_t - t0, 1)
+        t0 = now_t
 
     # 1. Kanallisten der Quellen
     indexes, src_stats = [], []
@@ -46,7 +61,9 @@ def run_build(
         prog("index", i / len(sources), src["name"])
         idx = index_source(src["path"], i, src["name"])
         indexes.append(idx)
-        src_stats.append({**{k: v for k, v in src.items() if k != "path"}, "channels": len(idx.ids)})
+        src_stats.append({**{k: v for k, v in src.items() if k != "path"}, "channels": len(idx.ids),
+                          "size_mb": round(os.path.getsize(src["path"]) / 1048576, 1)})
+    lap("index")
 
     # 2. Kandidaten in jeder Quelle (ausgeschlossene Kategorien werden gar nicht erst gesucht)
     excluded = set(excluded_categories or ())
@@ -63,6 +80,7 @@ def run_build(
         provider, indexes, overrides, bool(opts.get("fuzzy", True)), float(opts.get("fuzzy_threshold", 0.9)),
         kinds=kinds,
     )
+    lap("match")
 
     # 3. Programme aller Kandidaten proben (Anzahl + naechste 3 Sendungen)
     probe_ids: dict[int, set[str]] = {}
@@ -70,10 +88,26 @@ def run_build(
         for si, lid in g.cands:
             probe_ids.setdefault(si, set()).add(lid)
     probes = probe_sources(files, probe_ids, now, lo, hi, prog, labels)
+    lap("probe")
 
     # 4. Entscheidung je Gruppe; Gruppen mit gleicher Ziel-ID werden zusammengefuehrt
     prog("decide", 0, f"{len(groups)} EPG-Kanäle")
     decisions: list[Decision] = [decide(g, probes) for g in groups]
+
+    # Vorschlaege ("aehnliche Kanaele") fuer echte Kanaele ohne jeden Treffer - nur Anzeige im Panel
+    suggestions: dict[int, list] = {}
+    todo = [gi for gi, (g, d) in enumerate(zip(groups, decisions)) if g.kind == "channel" and not d.chosen]
+    if todo:
+        prog("decide", 0.3, f"Vorschläge für {len(todo)} Kanäle")
+        sug = Suggester(indexes)
+        for n, gi in enumerate(todo[:MAX_SUGGEST]):
+            res = sug.suggest(groups[gi].names)
+            if res:
+                suggestions[gi] = [[si, cid, indexes[si].display.get(cid, ""), score] for si, cid, score in res]
+            if n % 2000 == 0:
+                prog("decide", 0.3 + 0.7 * n / len(todo), f"Vorschläge {n}/{len(todo)}")
+        del sug
+    lap("decide")
     out_by_id: dict[str, OutChannel] = {}
     group_out: list[str] = []
     for g, d in zip(groups, decisions):
@@ -110,6 +144,7 @@ def run_build(
     build = build_xmltv(out_path, gz_path, out_channels, files, wanted, now,
                         int(opts.get("days_past", 1)), int(opts.get("days_ahead", 7)),
                         progress=prog, labels=labels)
+    lap("build")
 
     # 6. Statistik + Report
     matched_per_source = Counter(c.source_idx for oc in out_channels for c in oc.cands)
@@ -158,11 +193,12 @@ def run_build(
         return [c.source_idx, c.src_id, c.method, p.count if p else 0, nxt, reason or ""]
 
     epg_detail: dict[str, dict[str, Any]] = {}
-    for g, d, out_id in zip(groups, decisions, group_out):
+    for gi, (g, d, out_id) in enumerate(zip(groups, decisions, group_out)):
         if not out_id:
             continue
         e = epg_detail.setdefault(out_id, {"m": [], "r": [], "c": d.confidence, "v": list(d.votes),
-                                           "ov": g.override or "", "p": build["per_channel"].get(out_id, {})})
+                                           "ov": g.override or "", "p": build["per_channel"].get(out_id, {}),
+                                           "q": _search_terms(g), "s": suggestions.get(gi, [])})
         seen = {(r[0], r[1].lower()) for r in e["m"] + e["r"]}
         e["m"] += [cand_row(c) for c in d.chosen if c.key not in seen]
         e["r"] += [cand_row(c, why) for c, why in d.rejected if c.key not in seen]
@@ -183,6 +219,19 @@ def run_build(
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+    lap("report")
+
+    if debug_path:
+        try:
+            write_debug(debug_path, {
+                "summary": summary, "groups": groups, "decisions": decisions, "group_out": group_out,
+                "channels": channels, "included": included, "kinds": kinds, "assign": assign,
+                "indexes": indexes, "probes": probes, "suggestions": suggestions, "with_epg": with_epg,
+                "cat_names": cat_names, "source_names": [s["name"] for s in sources], "excluded": excluded,
+                "opts": opts, "timings": timings, "meta": meta, "override_count": len(overrides),
+            })
+        except Exception:  # noqa: BLE001 - Debug darf den Build nie scheitern lassen
+            _LOGGER.exception("Debug-Report konnte nicht geschrieben werden")
     return summary
 
 
@@ -199,3 +248,15 @@ def _channel_rows(channels, included, assign, kinds, group_out) -> list[dict[str
             row["k"] = kinds[n]
         rows.append(row)
     return rows
+
+
+def _search_terms(g) -> list[str]:
+    """Wonach gesucht wurde (fuer die Diagnose im Panel)."""
+    terms: list[str] = []
+    if g.epg_id:
+        terms.append(g.epg_id)
+    for n in g.names[:2]:
+        for k in name_keys(n):
+            if k not in terms:
+                terms.append(k)
+    return terms[:6]

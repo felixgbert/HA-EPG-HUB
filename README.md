@@ -6,7 +6,7 @@
   <b>Ein einziges, sauberes EPG für deine Xtream-Playlist – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <img src="https://img.shields.io/badge/version-0.4.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.5.0-blue" alt="Version">
 </p>
 
 ---
@@ -41,6 +41,7 @@ Nur für Administratoren sichtbar, im Stil der AdGuard-Erweiterung:
 | ☑️ **Kategorien wählen** | Pro Kategorie (oder alle sichtbaren auf einmal) festlegen, ob sie ins EPG kommt – z. B. nur `DE`/`AT`/`CH`. Ausgeschlossene Kategorien werden nicht gesucht, das macht Läufe schneller und die Abdeckung aussagekräftiger |
 | 📋 **Alle Kategorien & Kanäle** | Suche + Filter. Pro Kanal: Treffer ja/nein, Quelle, Methode, Sicherheit (Konsens 2/3, Einzelquelle, Konflikt, Manuell) und die **nächste Sendung** zur schnellen Kontrolle |
 | 🔍 **Detailansicht** | Klick auf einen Kanal zeigt **alle Kandidaten aller Quellen** mit ihren nächsten 3 Sendungen und warum sie gewählt oder verworfen wurden (abweichend / leer / doppelt) |
+| 💡 **Vorschläge** | Bei Kanälen ohne Treffer: wonach gesucht wurde und die ähnlichsten Kanäle aus allen Quellen – mit einem Klick übernehmen |
 | ✋ **Manuell zuordnen** | „Verwenden“ neben einem Kandidaten oder eine eigene Kanal-ID eintragen – gilt ab dem nächsten Lauf |
 
 ## 🧠 So funktioniert die Zuordnung
@@ -112,4 +113,5 @@ Dazu gibt es Sensoren für **EPG-Stand**, **Abdeckung** und **Sendungen** sowie 
 
 * 🐢 Jede Quelle wird pro Lauf zweimal gelesen (Vergleich + Bau). Auf einem Raspberry Pi kann ein Lauf mit großen Quellen einige Minuten dauern – Intervall nicht zu klein wählen (Standard 12 h).
 * 🔄 Nach einem Update einmal **Jetzt aktualisieren** drücken, damit das Panel die neuen Details anzeigt.
+* 🧪 **Debug-Report**: Bei jedem Lauf entsteht `/config/xtream_epg/<entry_id>_debug.md` (auch bei Fehlern). Im Panel oben rechts **Debug-Info** → **Alles kopieren**. Enthält Statistiken, Quellen, Kategorien, eine Musteranalyse der Kanäle ohne Treffer sowie Konflikt-Beispiele – aber keine Zugangsdaten, keinen Token und nicht den Host deines Anbieters.
 * 🐞 Probleme? → [Issue öffnen](https://github.com/felixgbert/HA-EPG-HUB/issues) (Diagnose-Download der Integration anhängen – er ist bereits geschwärzt).

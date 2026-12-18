@@ -81,7 +81,9 @@ def probe_sources(
                             if end.timestamp() > now_ts:
                                 title = (elem.findtext("title") or "").strip()[:80]
                                 item = (-int(start.timestamp()), title)
-                                if len(p.heap) < UPCOMING:
+                                if any(h[0] == item[0] for h in p.heap):
+                                    pass  # doppelter Eintrag mit gleicher Startzeit (kommt in Quellen vor)
+                                elif len(p.heap) < UPCOMING:
                                     heapq.heappush(p.heap, item)
                                 elif item > p.heap[0]:  # frueher als der bisher spaeteste
                                     heapq.heapreplace(p.heap, item)
