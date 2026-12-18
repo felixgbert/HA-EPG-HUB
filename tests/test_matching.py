@@ -426,7 +426,31 @@ def test_missing_source_catalog(tmp_path):
     chans = [ProviderChannel(i, f"MX: CANAL {i}") for i in range(20)]
     res = _missing_sources(chans, ["channel"] * 20, list(range(20)), [f"x{i}" for i in range(20)], set(),
                            [""] * 20, [], [], ["https://iptv-epg.org/files/epg-mx.xml"])
-    assert res[0]["urls"][0]["configured"]  # .xml eingetragen = .xml.gz-Vorschlag erledigt
+    mx = {u["url"]: u["configured"] for u in res[0]["urls"]}
+    assert mx["https://iptv-epg.org/files/epg-mx.xml.gz"]  # .xml eingetragen = .xml.gz-Vorschlag erledigt
+    assert not mx["https://epgtalk.com/Latino_guide.xml.gz"]
+
+
+def test_catalog_services_by_provider():
+    """Anbieter-Kategorien bekommen passende Quellen; arabisches beIN auch bei 'BE:'-Kanalnamen."""
+    from xtream_epg import catalog
+    from xtream_epg.matcher import country_hint, plain_text, split_prefix
+
+    def service(cat, name):
+        cc = country_hint(name, "", split_prefix(cat)[0] or "") or ""
+        text = plain_text(f"{cat} {name}")
+        return next((k for k, _l, rx, scc, _u in catalog.SERVICES if (scc is None or scc == cc) and rx.search(text)),
+                    None)
+
+    assert service("AR| BEIN SPORTS ᴮᴱ ⚽", "BE: BEIN SPORTS 1") == "bein_mena"
+    assert service("TR| BEIN SPORTS GOLD", "TR: BEIN SPORTS 1") == "bein"
+    assert service("DE| JOYN ᴿᴬᵂ", "DE: Joyn Krimi") == "joyn"
+    assert service("ES| DAZN ESPAÑA VIP", "ES: DAZN LALIGA") == "dazn_es"
+    assert service("AR| OSN ᴮᴱ ᴴᴰ", "OSN: MOVIES ACTION") == "osn"
+    assert service("ASIA| YUPP TV EXCLUSIVE ᴿᴬᵂ", "YP: SAKSHI TV") == "yupptv"
+    assert service("DE| GENERAL HD/4K", "DE: Das Erste") is None
+    urls = {u for _k, _l, _rx, _cc, us in catalog.SERVICES for u in us}
+    assert all(u.startswith("https://") for u in urls)
 
 
 SCOREBOARD = {"events": [

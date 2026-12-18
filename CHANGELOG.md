@@ -16,6 +16,7 @@ Erste stabile Version: zuverlässiger im Dauerbetrieb, übersichtlicheres Panel,
 - Erklärungen zu jedem Feld in Einrichtung und Optionen, Icons für Entitäten und Dienste.
 - Mehrheitsentscheid mit höchstens **5 stimmberechtigten Quellen** (die mit höchster Priorität) – ungerade Zahl, damit zwei Lager nie gleichauf liegen.
 - Getestete Quellen-Vorschläge: i.mjh.nz (Samsung TV Plus, Roku, Plex, Pluto), epg.pw, weitere epgshare01- und iptv-epg.org-Dateien; neue Dienste „US-FAST“ und „FAST DE/AT“.
+- **Deutlich mehr Quellen-Vorschläge, auch je Anbieter:** rund 320 Dateien von 30 Anbietern getestet; neu im Katalog u. a. free-epg.de, EPGTalk, xmltvfr.fr, iptvx.one sowie Quellen für Zattoo/Joyn, Canal+ Online, Sky DE, DAZN (DE/ES), OSN, Shahid/MBC, beIN MENA, Thmanyah, STARZPLAY, Alwan/Solo, tabii, YuppTV, JioTV/Tata Play/Airtel, Canal+ Afrique, Eurosport FR, ViX, MEO/NOS und spanisches Pay-TV. An der Testliste erreichen die Vorschläge rund 1.650 zusätzliche Kanäle mit EPG.
 - Darts-Sessions werden in **eine Sendung pro Partie** aufgeteilt; jede ergänzte Sendung erhält eine Sportart-Kategorie.
 - US-Lokalsender werden über das **Rufzeichen** zugeordnet; Länder im Anzeigenamen der Quelle („Relax [CZ]“) werden erkannt.
 - GitHub-Workflows: hassfest, HACS-Validierung, Tests und Lint bei jedem Push; **Integrationstests gegen echtes Home Assistant** (Einrichtung, Neu-Konfigurieren, kompletter Lauf, Auslieferung per Token, Neustart, Fehlerfälle, Admin-Schutz, Diagnose ohne Geheimnisse).

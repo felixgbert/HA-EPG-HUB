@@ -123,6 +123,22 @@ Ohne Termin im Namen (z. B. `DE: DYN PPV 4`) wird nichts erfunden; ein vergangen
 * **Integration → Konfigurieren**: Aktualisierungsintervall, Tage zurück/voraus, unscharfe Suche und Schwellwert, Sport-Paarungen an/aus, Event-EPG aus Kanalnamen an/aus.
 
 > 💡 Das Panel schlägt je Land/Dienst Quellen vor (epgshare01, iptv-epg.org, epg.pw, i.mjh.nz – Samsung TV Plus, Roku, Plex, Pluto), getestet an einer echten Liste mit 57.000 Kanälen. Mehr Quellen = bessere Mehrheitsentscheidungen.
+
+> 🗺️ **Vorgeschlagene Quellen** (alle an einer echten Liste getestet, nur Dateien mit echtem, aktuellem Programm):
+>
+> | Bereich | Quellen |
+> |---|---|
+> | 🌍 Länder | epgshare01, iptv-epg.org, epg.pw, [free-epg.de](https://free-epg.de/) |
+> | 🇺🇸🇬🇧🇲🇽 US, UK, Latino, FAST | [EPGTalk](https://github.com/acidjesuz/EPGTalk), i.mjh.nz (Samsung TV Plus, Roku, Plex, Pluto), [riverpso](https://github.com/riverpso/epg), [dearbulut](https://github.com/dearbulut/iptv) (Mexiko) |
+> | 🇩🇪🇦🇹🇨🇭 DACH | [Zattoo-EPG](https://github.com/Fellfresse/Zattoo-EPG) (Joyn, Canal+ Online), [muq-org](https://github.com/muq-org/tv-epg) (Sky DE, DAZN DE, Blue/Sunrise) |
+> | 🇫🇷 Frankreich & Afrika | [xmltvfr.fr](https://xmltvfr.fr/) (Eurosport, Canal+ Afrique), [afriafri](https://github.com/afriafri/tv-epg) |
+> | 🇸🇦 Arabisch | [Unified-MENA-EPG](https://github.com/Saudi23723/Unified-MENA-EPG) (Thmanyah, STARZPLAY, Alwan/Solo, TOD …), [amwaj-epg](https://github.com/m3bdelaziz-netizen/amwaj-epg) (OSN, Shahid/MBC), [bein-epg](https://github.com/al7omed/bein-epg) |
+> | 🇷🇸 Balkan | [exyu-epg](https://github.com/mite71-dot/exyu-epg), [sigicro](https://github.com/sigicro/epg) |
+> | 🇷🇺 Osteuropa | [iptvx.one](https://iptvx.one/) |
+> | 🇮🇳 Indien | [jasonramg/iptv-epg](https://github.com/jasonramg/iptv-epg) (YuppTV, JioTV, Tata Play, Airtel, Dish TV, ZEE5) |
+> | 🇵🇹 Portugal | [M3UPT](https://github.com/LITUATUI/M3UPT) (MEO, NOS, Vodafone) |
+>
+> Kein freies EPG gibt es für anbietereigene Schleifen- und Event-Kanäle wie „Netflix 1–5“, „Prime Video Pro“, „Discovery+ 2–5“, „DAZN Diretta Gol“ oder Viaplay-Event-Feeds.
 >
 > 📡 **US-Lokalsender** werden über das Rufzeichen zugeordnet („NBC 4 (WNBC) New York“ → `WNBC-DT.us_locals1`). Quellen, in denen Kanal und Sendungen abwechselnd stehen (i.mjh.nz), werden vollständig gelesen.
 >
