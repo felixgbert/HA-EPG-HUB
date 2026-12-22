@@ -22,7 +22,7 @@ from yarl import URL
 from . import lineup_epg, logos
 from .const import DOMAIN, HTTP_HEADERS
 from .lineup import build_live, build_vod, country_categories, merge_old_genres
-from .lineup_rules import EVENTS_PREFIX, GENRES, TOP, VOD_LANG
+from .lineup_rules import EVENTS_PREFIX, GENRES, REGIONS, TOP, TOP_COUNT, VOD_LANG
 from .net import get_safe, is_internal_host, read_limited
 from .quality import RANK, claimed
 from .quality_check import PAUSE
@@ -52,6 +52,10 @@ DEFAULTS: dict[str, Any] = {
     "logos": {},  # eigene Logo-Adressen je Sender
     "quality_tag": True,  # gemessene Qualitaet (SD/HD/FHD/4K) ans Ende des Namens
     "no_247": True,  # 24/7-Kanaele (Serien/Filme in Schleife) weglassen
+    "no_replay": True,  # Wiederholungs-Kanaele ("Bundesliga Replay", "LaLiga Replay") weglassen
+    "top_count": TOP_COUNT,  # so viele Sender der Rangliste kommen in "Top-Sender"
+    "top_add": [], "top_del": [],  # eigene Top-Sender / aus den Top-Sendern genommen (Schluessel)
+    "regions": [],  # Regionalsender nur dieser Regionen (lineup_rules.REGIONS); leer = alle
 }
 REMEASURE_AFTER = timedelta(days=1)  # fehlgeschlagene Messungen fruehestens dann wiederholen
 MAX_NAME = 120
@@ -151,6 +155,8 @@ class Lineup:
         self.epg_index: lineup_epg.Index = {}
         self._epg_sig: tuple | None = None
         self._counts: tuple[float | None, dict[str, dict[str, int]]] = (None, {})
+        # Zuordnung aus dem letzten Lauf (Bericht ~10 MB): nur neu lesen, wenn es einen neuen Lauf gab
+        self._links: tuple[float | None, tuple[dict[str, str], set[str]]] = (None, ({}, set()))
         # Sender-Schluessel -> {"c": Kandidaten-Adressen, "f": Datei, "t": letzter Versuch}
         self.logo_map: dict[str, dict[str, Any]] = {}
         self._logo_index: dict[str, Any] | None = None
@@ -231,13 +237,13 @@ class Lineup:
         coord = self._coord
         cfg = self.cfg
         key = (id(coord.channels), len(coord.channels), id(coord.categories), tuple(cfg["countries"]),
-               tuple(cfg["full"]), cfg["no_247"])
+               tuple(cfg["full"]), cfg["no_247"], cfg["no_replay"])
         if not cfg["enabled"] or self._excluded_key == key:
             return
         channels, categories, countries = coord.channels, coord.categories, set(cfg["countries"])
         keep = await self._hass.async_add_executor_job(
             partial(country_categories, channels, categories, countries, full=set(cfg["full"]),
-                    no_loop=cfg["no_247"]))
+                    no_loop=cfg["no_247"], no_replay=cfg["no_replay"]))
         self._excluded = {str(cid) for cid, _ in categories} - keep
         self._excluded_key = key
 
@@ -336,7 +342,13 @@ class Lineup:
 
     def _build(self) -> dict[str, Any]:
         coord = self._coord
-        rows, has = _report_links(coord.report_path)
+        try:
+            r_mtime: float | None = os.path.getmtime(coord.report_path)
+        except OSError:
+            r_mtime = None
+        if r_mtime is None or self._links[0] != r_mtime:
+            self._links = (r_mtime, _report_links(coord.report_path))
+        rows, has = self._links[1]
         cfg = self.cfg  # "nicht ins EPG" im Tab Kanaele blendet keine Sender aus der Playlist aus
         live = build_live(coord.channels, coord.categories, rows=rows, epg_has=has, quality=coord.quality.results,
                           cfg=cfg, ids=self.ids, cat_ids=self.cat_ids, counts=self._sport_counts())
@@ -346,11 +358,11 @@ class Lineup:
             "countries": live["countries"],
             "groups": [{"label": g["label"], "hidden": g["hidden"], "auto": g["auto"], "channels": [
                 {k: c[k] for k in ("key", "name", "auto_name", "q", "measured", "has_epg", "hidden", "moved",
-                                   "ev", "logo")} | {"n": len(c["src"]), "src_names": c["src_names"][:3]}
+                                   "ev", "logo", "top")} | {"n": len(c["src"]), "src_names": c["src_names"][:3]}
                 for c in g["channels"]]} for g in live["groups"]],
             "vod": vod["preview"], "series": series["preview"],
             "vod_langs": _merge_counts(vod.get("available") or {}, series.get("available") or {}),
-            "rights": live["rights"],
+            "rights": live["rights"], "regions": live["regions"],
         }
         try:
             self._write_epg(live["streams"])
@@ -627,7 +639,8 @@ class Lineup:
                 "counts": {"live": len(self.live_by_id), "vod": len(self.vod_ids), "series": len(self.series_ids)},
                 "measure": self.measure_status(), "top_countries": sorted(TOP), "genres": list(GENRES),
                 "catalog": [{"key": k, "name": n, "sport": sp} for k, n, _, sp in COMPETITIONS],
-                "logo_styles": list(logos.STYLES)}
+                "logo_styles": list(logos.STYLES),
+                "regions": {cc: [{"key": k, "name": n} for k, n, _ in rules] for cc, rules in REGIONS.items()}}
 
     # ---------- Bildqualitaet der Playlist ----------
     def _fixed(self, groups: set[str] | None = None) -> list[dict[str, Any]]:
@@ -684,9 +697,9 @@ class Lineup:
             c = self.cfg
             return (c["enabled"], list(c["countries"]), c["movies"], c["series"], list(c["full"]), c["quality_tag"],
                     list(c["vod"]), c["no_247"], list(c["vod_langs"]), list(c["drop_genres"]), list(c["favorites"]),
-                    c["logo_style"])
+                    c["logo_style"], c["no_replay"], c["top_count"], list(c["regions"]))
         old = snap()
-        for key in ("enabled", "movies", "series", "quality_tag", "no_247"):
+        for key in ("enabled", "movies", "series", "quality_tag", "no_247", "no_replay"):
             if key in changes:
                 self.cfg[key] = bool(changes[key])
         for key in ("countries", "full", "vod"):
@@ -698,6 +711,11 @@ class Lineup:
             self.cfg["drop_genres"] = [g for g in dict.fromkeys(changes["drop_genres"]) if g in GENRES]
         if "favorites" in changes:
             self.cfg["favorites"] = [f for f in dict.fromkeys(changes["favorites"]) if f in NAMES][:MAX_FAVORITES]
+        if "top_count" in changes:
+            self.cfg["top_count"] = max(5, min(300, int(changes["top_count"])))
+        if "regions" in changes:
+            known = {"none"} | {k for rules in REGIONS.values() for k, _, _ in rules}  # "none": keine Region
+            self.cfg["regions"] = [r for r in dict.fromkeys(changes["regions"]) if r in known]
         if changes.get("logo_style") in logos.STYLES:
             self.cfg["logo_style"] = changes["logo_style"]
         self._save()
@@ -705,7 +723,8 @@ class Lineup:
         if new == old:
             return
         if new[:4] == old[:4]:
-            if new[4] != old[4] or new[7] != old[7]:  # Umfang oder 24/7: andere Kategorien brauchen ein EPG
+            # Umfang, 24/7 oder Replays: andere Kategorien brauchen ein EPG
+            if new[4] != old[4] or new[7] != old[7] or new[12] != old[12]:
                 self._coord.trigger_refresh()  # baut danach auch die Playlist
             else:  # Filme je Land, Namenszusatz: neu zusammenstellen, nichts laden
                 self.schedule_rebuild()
@@ -757,13 +776,22 @@ class Lineup:
             cfg["group_names"] = names
         elif op == "group_order":
             cfg["group_order"] = [str(v)[:MAX_NAME] for v in (value or [])][:2000]
+        elif op == "top":  # in die Top-Sender aufnehmen (True) oder herausnehmen (False)
+            add, rm = set(cfg["top_add"]), set(cfg["top_del"])
+            if value:
+                add.add(key)
+                rm.discard(key)
+            else:
+                add.discard(key)
+                rm.add(key)
+            cfg["top_add"], cfg["top_del"] = sorted(add)[:2000], sorted(rm)[:2000]
         elif op == "logo":  # eigene Logo-Adresse, leer = automatisch
             raw = str(value or "").strip()[:300]
             url = raw if raw.lower().startswith(("http://", "https://")) else ""
             cfg["logos"] = {k: v for k, v in cfg["logos"].items() if k != key} | ({key: url} if url else {})
         elif op == "reset":
             for name in ("renames", "moves", "hidden", "group_names", "group_order", "hidden_groups", "vod_hidden",
-                         "logos"):
+                         "logos", "top_add", "top_del"):
                 cfg[name] = type(DEFAULTS[name])()
         else:
             raise ValueError(op)
@@ -843,6 +871,9 @@ class Lineup:
             f" · Sprachen: {', '.join(cfg['vod_langs']) or '–'}",
             f"- Weggelassene Gruppen: {', '.join(cfg['drop_genres']) or '–'} · 24/7 weglassen: {cfg['no_247']}"
             f" · Qualität im Namen: {cfg['quality_tag']} · Logo-Stil: {cfg['logo_style']}",
+            f"- Top-Sender: {cfg['top_count']} aus der Rangliste, {len(cfg['top_add'])} dazu, {len(cfg['top_del'])} "
+            f"herausgenommen · Replays weglassen: {cfg['no_replay']} · Regionen: {', '.join(cfg['regions']) or 'alle'}"
+            f" (gefunden: {', '.join(f'{k or 'ohne'} {n}' for k, n in sorted(preview.get('regions', {}).items())) or '–'})",
             f"- Lieblings-Sport: {', '.join(NAMES.get(f, f) for f in cfg['favorites']) or '–'}",
             f"- Anpassungen: {len(cfg['renames'])} umbenannt, {len(cfg['moves'])} verschoben, {len(cfg['hidden'])} "
             f"Sender und {len(cfg['hidden_groups'])} Gruppen ausgeblendet, {len(cfg['logos'])} eigene Logos, "

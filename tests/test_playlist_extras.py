@@ -44,13 +44,56 @@ def test_entertainment_is_one_group_and_top_channels_grew():
              ch(4, "DE: DMAX HD", "1"), ch(5, "DE: COMEDY TV", "1"), ch(6, "DE: TOP FILME", "1"),
              ch(7, "DE: KIKA HD", "1"), ch(8, "DE: DAS ERSTE HD", "1")]
     rows = {"1": "cin", "2": "one", "5": "com"}
-    res = L.build_live(chans, cats, rows=rows, epg_has={"cin", "one", "com"}, quality={}, cfg={"countries": ["de"]},
-                       ids={}, cat_ids={})
+    res = L.build_live(chans, cats, rows=rows, epg_has={"cin", "one", "com"}, quality={},
+                       cfg={"countries": ["de"], "top_count": 34}, ids={}, cat_ids={})
     groups = {g["label"]: [c["name"] for c in g["channels"]] for g in res["groups"]}
     assert groups["DE | Top-Sender"] == ["Das Erste", "KiKA", "Sat.1 Gold", "DMAX"]
     # Pay-TV-Marken zuerst, Sender ohne EPG ("Top Filme") ans Ende
     assert groups["DE | Unterhaltung"] == ["Sky One", "Sky Cinema Action", "Comedy TV", "Top Filme"]
     assert not any(label.endswith(("Filme", "Serien")) for label in groups)
+
+
+def test_top_count_and_own_top_channels():
+    cats = [["1", "DE| GENERAL"]]
+    chans = [ch(1, "DE: DAS ERSTE HD", "1"), ch(2, "DE: SKY ONE HD", "1"), ch(3, "DE: SKY CINEMA PREMIERE", "1"),
+             ch(4, "DE: COMEDY TV", "1"), ch(5, "DE: ZDF HD", "1")]
+
+    def groups(**cfg):
+        res = L.build_live(chans, cats, rows={}, epg_has=set(), quality={}, cfg={"countries": ["de"], **cfg},
+                           ids={}, cat_ids={})
+        return {g["label"]: [c["name"] for c in g["channels"]] for g in res["groups"]}
+
+    # Standard 100: Sky One und Sky Cinema Premieren (ueber den einheitlichen Namen) sind Top-Sender
+    assert groups()["DE | Top-Sender"] == ["Das Erste", "ZDF", "Sky One", "Sky Cinema Premieren"]
+    small = groups(top_count=5)
+    assert small["DE | Top-Sender"] == ["Das Erste", "ZDF"]
+    assert small["DE | Unterhaltung"] == ["Sky One", "Sky Cinema Premieren", "Comedy TV"]
+    own = groups(top_count=5, top_add=["de|comedytv"], top_del=["de|zdf"])
+    assert own["DE | Top-Sender"] == ["Das Erste", "Comedy TV"] and "ZDF" in own["DE | Unterhaltung"] + own.get(
+        "DE | Nachrichten", []) + own.get("DE | Weitere", [])
+
+
+def test_replays_and_regions():
+    cats = [["1", "DE| GENERAL"], ["2", "DE| BUNDESLIGA REPLAY"], ["3", "DE| REGIONAL"]]
+    chans = [ch(1, "DE: BUNDESLIGA REPLAY 1", "2"), ch(2, "DE: LALIGA REPLAY", "1"), ch(3, "DE: BR FERNSEHEN SUED", "3"),
+             ch(4, "DE: ALLGAEU.TV", "3"), ch(5, "DE: NDR HAMBURG", "3"), ch(6, "DE: WDR KOELN", "3"),
+             ch(7, "DE: DAZN 1", "1"), ch(8, "DE: DAZN 1 (WEB 1080)", "1")]
+
+    def groups(**cfg):
+        res = L.build_live(chans, cats, rows={}, epg_has=set(), quality={}, cfg={"countries": ["de"], **cfg},
+                           ids={}, cat_ids={})
+        return {g["label"]: [c["name"] for c in g["channels"]] for g in res["groups"]}, res["regions"]
+
+    every, counts = groups(no_replay=True)
+    assert not any("Replay" in n for names in every.values() for n in names)
+    assert every["DE | Sport"] == ["DAZN 1"]  # "(Web 1080)" ist dieselbe Quelle in anderer Qualitaet
+    assert counts == {"by": 2, "nord": 1, "nrw": 1}
+    bayern, _ = groups(no_replay=True, regions=["by"])
+    assert sorted(bayern["DE | Regional"]) == ["ALLGAEU.TV", "BR Fernsehen Sued"]  # Allgaeu gehoert zu Bayern
+    assert not L.is_replay("Sky Replay", "DE| SKY ENTERTAINMENT")  # normaler Sky-Sender, keine Wiederholung
+    assert L.tidy("DE: KANAL 720") == "Kanal 720"  # Aufloesung ohne "p" nur in Klammern ein Tag
+    with_replays, _ = groups(no_replay=False)
+    assert any("Replay" in n for names in with_replays.values() for n in names)
 
 
 def test_old_genre_settings_move_to_entertainment():

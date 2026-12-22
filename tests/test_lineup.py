@@ -30,7 +30,7 @@ CHANNELS = [
 def build(**cfg):
     ids, cat_ids = {}, {}
     res = L.build_live(CHANNELS, CATS, rows={"4": "zdf.de"}, epg_has={"zdf.de"},
-                       quality=cfg.pop("quality", {}), cfg={"countries": ["de", "uk"], **cfg}, ids=ids, cat_ids=cat_ids)
+                       quality=cfg.pop("quality", {}), cfg={"countries": ["de", "uk"], "top_count": 34, **cfg}, ids=ids, cat_ids=cat_ids)
     return res, ids, cat_ids
 
 
@@ -190,7 +190,7 @@ def test_genres_aliases_and_event_packages():
              ch(7, "DE: UNKNOWN KIDS STUFF", "1"), ch(8, "DE: MAUS TV", "3"), ch(9, "DE: QVC", "1"),
              ch(10, "DE: Bayern vs Dortmund | DE: DAZN PPV 1", "4"), ch(11, "DE: DAZN PPV 2", "5"),
              ch(12, "DE: DISCOVERY+ PPV 1", "6"), ch(13, "CH: DISNEY CHANNEL", "7"), ch(14, "DE: WAS GANZ NEUES", "1")]
-    res = L.build_live(chans, cats, rows={}, epg_has=set(), quality={}, cfg={"countries": ["de", "ch"]}, ids={},
+    res = L.build_live(chans, cats, rows={}, epg_has=set(), quality={}, cfg={"countries": ["de", "ch"], "top_count": 34}, ids={},
                        cat_ids={})
     groups = {g["label"]: [c["name"] for c in g["channels"]] for g in res["groups"]}
     assert groups["DE | Top-Sender"] == ["RTL NITRO"]  # Nitro = RTL Nitro, ein Sender

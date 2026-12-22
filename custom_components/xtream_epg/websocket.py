@@ -312,6 +312,9 @@ def ws_lineup(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
     vol.Optional("drop_genres"): vol.All([vol.All(str, vol.Length(max=40))], vol.Length(max=20)),
     vol.Optional("favorites"): vol.All([vol.All(str, vol.Length(max=60))], vol.Length(max=40)),
     vol.Optional("logo_style"): vol.In(["tile", "transparent"]),
+    vol.Optional("no_replay"): bool,
+    vol.Optional("top_count"): vol.All(int, vol.Range(min=5, max=300)),
+    vol.Optional("regions"): vol.All([vol.All(str, vol.Length(max=10))], vol.Length(max=30)),
 })
 @websocket_api.require_admin
 @callback
@@ -322,7 +325,7 @@ def ws_lineup_config(hass: HomeAssistant, connection: websocket_api.ActiveConnec
         return
     coord.lineup.set_config({k: msg[k] for k in ("enabled", "movies", "series", "countries", "full", "quality_tag",
                                                        "no_247", "vod", "vod_langs", "drop_genres", "favorites",
-                                                       "logo_style")
+                                                       "logo_style", "no_replay", "top_count", "regions")
                                 if k in msg})
     connection.send_result(msg["id"], _lineup_payload(hass, coord, preview=False))
 
@@ -331,7 +334,7 @@ def ws_lineup_config(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     vol.Required("type"): "xtream_epg/lineup/edit",
     vol.Required("entry_id"): str,
     vol.Required("op"): vol.In(["rename", "move", "hide", "hide_group", "hide_vod", "group_name", "group_order", "logo",
-                                "reset"]),
+                                "top", "reset"]),
     vol.Optional("key", default=""): vol.All(str, vol.Length(max=300)),
     vol.Optional("value"): vol.Any(None, bool, vol.All(str, vol.Length(max=300)),
                                    vol.All([vol.All(str, vol.Length(max=300))], vol.Length(max=2000))),

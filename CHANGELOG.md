@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.2.0] – 2026-12-22
+
+### Hinzugefügt
+- **Top-Sender einstellbar:** feste Rangliste mit rund 100 deutschen Sendern (frei empfangbares Angebot, dann Sky, Warner, Universal, Discovery, Kinder- und Nachrichtensender); die Anzahl ist wählbar (20–150, Standard 100), einzelne Sender kommen mit ☆/★ in der Senderliste dazu oder heraus. Alle übrigen landen in ihrer Inhalts-Gruppe, meist *Unterhaltung*.
+- **Regionalsender nach Bundesland** (Deutschland): Bayern, Baden-Württemberg, Berlin & Brandenburg, Hessen, Sachsen/Sachsen-Anhalt/Thüringen, Norddeutschland, NRW, Rheinland-Pfalz & Saarland – Dritte Programme und Lokal-TV (z. B. Allgäu.TV, Franken Fernsehen → Bayern) nur aus den gewählten Regionen.
+- **Replays weglassen** (Standard an): „Bundesliga Replay“, „LaLiga Replay“, „NFL Replay“ … fallen samt Kategorie weg, auch aus dem EPG-Lauf.
+
+### Behoben
+- „DAZN 1“ und „DAZN 1 (Web 1080)“ sind jetzt ein Sender (Auflösung ohne „p“ gilt als Qualitätsangabe); die bessere Quelle wird gewählt, die andere bleibt Ersatz.
+- Sender, deren Name erst über einen einheitlichen Namen erkannt wird („Sky Cinema Premiere“ → „Sky Cinema Premieren“), zählen auch für die Top-Sender.
+
+### Verbessert
+- Änderungen im Panel (Stern, Verschieben, Umbenennen) bauen die Playlist schneller neu: der rund 10 MB große Bericht des letzten Laufs wird nur nach einem neuen Lauf wieder eingelesen.
+
 ## [2.1.0] – 2026-12-22
 
 ### Geändert

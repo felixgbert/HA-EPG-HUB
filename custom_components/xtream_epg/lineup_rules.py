@@ -201,6 +201,30 @@ TOP: dict[str, list[tuple[str, str]]] = {  # (Muster, Name in der Playlist)
            (r"^cnn tu?e?rk$", "CNN Türk"), (r"^ntv$", "NTV"), (r"^haberture?k$", "Habertürk"),
            (r"^trt haber$", "TRT Haber")],
 }
+# Deutschland: Fortsetzung der Rangliste bis etwa Platz 100 (genaue Namen, wie die Playlist sie schreibt, oder
+# (Muster, Name)). Wie viele davon in "Top-Sender" landen, stellt "top_count" ein (Standard 100); die uebrigen
+# kommen in ihre Inhalts-Gruppe. Sport fehlt hier bewusst: Sportsender haben ihre eigene, nach Favoriten
+# sortierte Gruppe. Regionalsender ebenso (Auswahl nach Bundesland, siehe REGIONS).
+TOP_MORE: dict[str, list[str | tuple[str, str]]] = {
+    "de": [
+        "Sky One", "Sky Atlantic", "Sky Showcase", "Sky Replay", "Sky Crime", "Sky Krimi", "Sky Comedy",
+        (r"^sky cinema premieren?$", "Sky Cinema Premieren"), (r"^sky cinema highlights?$", "Sky Cinema Highlights"),
+        "Sky Cinema Action", "Sky Cinema Family", "Sky Cinema Classics", "Sky Cinema Thriller", "Sky Cinema Special",
+        "Sky Cinema Blockbuster", "Sky Cinema Feelgood", "Sky Cinema Best Of", "Sky Cinema Premieren +24",
+        "Sky Documentaries", "Sky Nature", (r"^universal( tv| channel)?$", "Universal TV"), "13th Street", "SYFY",
+        "Warner TV Serie", "Warner TV Film", "Warner TV Comedy", "AXN Black", "AXN White", "RTL Crime",
+        "RTL Passion", (r"^sat 1 emotions?$", "Sat.1 Emotions"), "ProSieben Fun", "kabel eins CLASSICS", "Kinowelt",
+        "Romance TV", "Heimatkanal", (r"^discovery( channel)?$", "Discovery"), "Animal Planet",
+        (r"^national geographic( channel)?$", "National Geographic"), (r"^nat ?geo wild$", "Nat Geo Wild"),
+        (r"^history( channel)?$", "History"), "Crime + Investigation", "SPIEGEL Geschichte", "Welt der Wunder",
+        (r"^curiosity channel( powered by spiegel)?$", "Curiosity Channel"), (r"^geo (tv|television)$", "GEO Television"),
+        (r"^ard alpha$", "ARD alpha"), "euronews", "CNN International", "BBC News", "Bloomberg", "CNBC", "Toggo",
+        "Nick Jr.", "Nicktoons", "Cartoon Network", "Cartoonito", "Boomerang", "Fix & Foxi", "E! Entertainment",
+        (r"^anixe( serie)?$", "Anixe Serie"), "Silverline", "Zee One", "DF1", "Marco Polo TV", "Sony AXN",
+        "Sony Channel", "MGM", "Crime + Investigation Play", "Geo",
+    ],
+}
+TOP_COUNT = 100  # Standard: so viele Sender aus TOP (+ TOP_MORE) kommen in die Gruppe "Top-Sender"
 TOP_GROUP = "Top-Sender"  # Laender mit "Sport + Top": eine Gruppe fuer die wichtigsten Sender ...
 SPORT_GROUP = "Sport"  # ... und eine fuer alle Sportsender (Events bleiben nach Anbieter-Kategorie)
 # Endlos-Kanaele mit Serien/Filmen in Schleife
@@ -226,6 +250,30 @@ FALLBACK_GROUP = "Weitere"
 EVENTS_PREFIX = "Events: "  # "DE| DAZN PPV SKY GO" -> "DE | Events: DAZN"
 # Woerter, die in Event-Kategorien nur das Paket bezeichnen ("DYN PPV Exclusive" = "DYN PPV" = "DYN")
 EVENT_CAT_DROP = frozenset({"ppv", "events", "event", "exclusive", "vip", "gold", "live", "sky go", "skygo", "pay per view"})
+
+# Wiederholungs-Kanaele ("Bundesliga Replay", "LaLiga Replay", "NFL Replay"): standardmaessig weg
+REPLAY_RE = r"(?<!sky )\breplays?\b"  # "Sky Replay" ist ein normaler Sender
+
+# Regionalsender nach Region (Vergleichsschluessel). Erste passende Region gewinnt; Sender ohne Treffer bleiben nur,
+# solange alle Regionen gewaehlt sind.
+REGIONS: dict[str, list[tuple[str, str, list[str]]]] = {
+    "de": [
+        ("by", "Bayern", [r"^br\b", r"^bayerisches", r"^sat 1 bayern", r"^allgaeu", r"^augsburg", r"^a tv$",
+                          r"^franken", r"^muenchen", r"^niederbayern", r"^oberpfalz", r"^regional fernsehen oberbayern",
+                          r"^rfo\b", r"^tv mainfranken", r"^tv oberfranken", r"^tv ingolstadt", r"^tva\b", r"^intv\b",
+                          r"^l tv$", r"^otv\b", r"^tv aktuell", r"^isar tv"]),
+        ("bw", "Baden-Württemberg", [r"^swr (fernsehen )?(bw|baden)", r"^regio tv", r"^rhein neckar", r"^baden tv",
+                                     r"^bw family", r"^tv suedbaden", r"^r tv\b"]),
+        ("be", "Berlin & Brandenburg", [r"^rbb\b", r"^tv berlin", r"^alex\b", r"^berlin"]),
+        ("he", "Hessen", [r"^hr\b", r"^hessischer", r"^rhein main", r"^sat 1 rheinland pfalz hessen"]),
+        ("md", "Sachsen, Sachsen-Anhalt, Thüringen", [r"^mdr\b", r"^sachsen", r"^leipzig", r"^dresden",
+                                                       r"^chemnitz", r"^thueringen"]),
+        ("nord", "Norddeutschland", [r"^ndr\b", r"^radio bremen", r"^sat 1 (hamburg|niedersachsen)", r"^hamburg 1",
+                                     r"^h1\b", r"^center tv"]),
+        ("nrw", "Nordrhein-Westfalen", [r"^wdr\b", r"^sat 1 nrw", r"^nrwision", r"^studio 47"]),
+        ("rp", "Rheinland-Pfalz & Saarland", [r"^swr\b", r"^sr\b", r"^saarland", r"^okto"]),
+    ],
+}
 
 # Laender mit allen Sendern: Gruppen nach Inhalt, in dieser Reihenfolge (nach den Top-Sendern)
 GENRES = ("Sport", "Unterhaltung", "Dokus & Wissen", "Nachrichten", "Kinder", "Lifestyle & Reisen", "Musik", "Regional",
@@ -325,6 +373,8 @@ TAIL_WORDS = QUALITY_WORDS | frozenset({
     # Empfangsweg-Varianten desselben Senders: "Sky Cinema (Sat)", "DAZN 1 (Kabel)", "Das Erste (Low Bit)"
     "sat", "satellite", "kabel", "cable", "low", "bit", "lowbit", "live-event",
 })
+# Aufloesung ohne "p" - nur in Klammern ein Tag: "DAZN 1 (Web 1080)" = "DAZN 1", "Kanal 720" bleibt
+BRACKET_WORDS = TAIL_WORDS | frozenset({"1080", "720", "2160", "576", "540", "480"})
 # Laenderworte in Kategorienamen ("DE| GERMANY SPORT" -> "Sport")
 COUNTRY_WORDS = frozenset({
     "germany", "deutschland", "german", "deutsch", "austria", "osterreich", "oesterreich", "switzerland", "schweiz",

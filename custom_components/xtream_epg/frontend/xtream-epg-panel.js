@@ -182,7 +182,8 @@ const STYLES = `
 .tabs button[aria-selected=true] { opacity:1; border-bottom-color:currentColor; font-weight:500; }
 .tabs .tab-sep { align-self:center; margin:0 2px 0 10px; padding-left:12px; border-left:1px solid currentColor; font-size:11px; opacity:.6; text-transform:uppercase; letter-spacing:.05em; white-space:nowrap; }
 .tabs button.detail { font-size:13px; }
-.l-sec.box { border:1px solid var(--divider-color,#e0e0e0); border-radius:10px; padding:2px 12px; margin:8px 0; }
+.l-star { font-size: 16px; min-width: 32px; } .l-star.on { color: #f2b01e; }
+      .l-sec.box { border:1px solid var(--divider-color,#e0e0e0); border-radius:10px; padding:2px 12px; margin:8px 0; }
 .l-sec.box > summary { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; padding:10px 0; list-style:none; }
 .l-sec.box > summary::-webkit-details-marker { display:none; }
 .l-sec.box > summary::before { content:"▶"; font-size:10px; transition:transform .15s; }
@@ -958,6 +959,19 @@ class XtreamEpgPanel extends HTMLElement {
       const g = t.closest("[data-genre]").dataset.genre;
       const list = cfg.drop_genres || [];
       this._luCall({ type: "xtream_epg/lineup/config", drop_genres: list.includes(g) ? list.filter((x) => x !== g) : [...list, g] });
+    } else if (act === "region" || act === "region-all") {
+      const all = ((this._lu?.regions || {}).de || []).map((r) => r.key);
+      let sel = cfg.regions?.length ? cfg.regions.filter((r) => all.includes(r)) : [...all];
+      if (act === "region-all") sel = [...all];
+      else {
+        const r = t.closest("[data-region]").dataset.region;
+        sel = sel.includes(r) ? sel.filter((x) => x !== r) : [...sel, r];
+      }
+      // alle gewaehlt = [] (auch neue Regionen); keine = "none"
+      this._luCall({ type: "xtream_epg/lineup/config", regions: sel.length === all.length ? [] : sel.length ? sel : ["none"] });
+    } else if (act === "top") {
+      const ch = this._findLu(key);
+      if (ch) this._luEdit("top", key, !ch.top);
     } else if (act === "fav-up" || act === "fav-down" || act === "fav-del") {
       const k = t.closest("[data-fav]").dataset.fav;
       const list = [...(cfg.favorites || [])];
@@ -1022,7 +1036,8 @@ class XtreamEpgPanel extends HTMLElement {
     const act = t.dataset.lu;
     const key = t.closest("[data-key]")?.dataset.key;
     const label = t.closest("[data-group]")?.dataset.group;
-    if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
+    if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247" || act === "no_replay") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
+    else if (act === "top_count") this._luCall({ type: "xtream_epg/lineup/config", top_count: parseInt(t.value, 10) });
     else if (act === "logo_style") this._luCall({ type: "xtream_epg/lineup/config", logo_style: t.value });
     else if (act === "fav-add") {
       if (t.value) this._luCall({ type: "xtream_epg/lineup/config", favorites: [...(this._lu?.config?.favorites || []), t.value] });
@@ -1090,6 +1105,19 @@ class XtreamEpgPanel extends HTMLElement {
     const dropped = cfg.drop_genres || [];
     const genreChips = (lu.genres || []).map((g) => `<button class="chip ${dropped.includes(g) ? "" : "active"}" data-lu="genre" data-genre="${esc(g)}" aria-pressed="${!dropped.includes(g)}">${esc(g)}</button>`).join("");
     const favs = this._renderFavorites(lu);
+    // Regionalsender (Deutschland) nach Bundesland
+    const regList = (lu.regions || {}).de || [];
+    const regCounts = lu.preview?.regions || {};
+    const regSel = cfg.regions || [];
+    const regAll = !regSel.length;
+    const regChips = regList.map((r) => {
+      const on = regAll || regSel.includes(r.key);
+      return `<button class="chip ${on ? "active" : ""}" data-lu="region" data-region="${esc(r.key)}" aria-pressed="${on}">${esc(r.name)}<span class="n">${fmt(regCounts[r.key] || 0)}</span></button>`;
+    }).join("");
+    const regionBlock = regList.length && full.includes("de") && chosen.includes("de") && !(cfg.drop_genres || []).includes("Regional")
+      ? `<h3 class="l-h">Regionalsender (Deutschland)</h3>
+      <div class="hint" style="margin:0 0 8px">Dritte Programme und Lokal-TV nur aus diesen Regionen (Allgäu, Augsburg, Franken … gehören zu Bayern).${regCounts[""] ? ` ${fmt(regCounts[""])} Sender ohne erkennbare Region erscheinen nur, wenn alle Regionen gewählt sind.` : ""}</div>
+      <div class="controls">${regChips}${regAll ? "" : `<button class="flat" data-lu="region-all">Alle</button>`}</div>` : "";
     const m = lu.measure || {};
     const qs = this._status?.quality || {};
     const eta = m.eta_min ? (m.eta_min < 60 ? `ca. ${m.eta_min} min` : `ca. ${(m.eta_min / 60).toLocaleString("de-DE", { maximumFractionDigits: 1 })} h`) : "";
@@ -1102,10 +1130,11 @@ class XtreamEpgPanel extends HTMLElement {
     // einklappbarer Abschnitt mit Kurzfassung im Titel; offen/zu wird gemerkt
     const sec = (id, title, sum, body, open = false) =>
       `<details class="l-sec box" data-sec="${id}" ${(this._luSec[id] ?? open) ? 'open data-init="1"' : 'data-init="0"'}><summary><b>${title}</b><span class="sum">${sum}</span></summary><div class="body">${body}</div></details>`;
-    const scopeSum = chosen.map((cc) => `${ccName(cc)} (${full.includes(cc) ? "alle" : tops.includes(cc) ? "Sport + Top" : "Sport"})`).join(", ") || "keine Länder gewählt";
+    const scopeSum = (chosen.map((cc) => `${ccName(cc)} (${full.includes(cc) ? "alle" : tops.includes(cc) ? "Sport + Top" : "Sport"})`).join(", ") || "keine Länder gewählt")
+      + (chosen.length ? ` · ${cfg.top_count || 100} Top-Sender` : "");
     const favNames = Object.fromEntries((lu.catalog || []).map((x) => [x.key, x.name]));
     const favSum = (cfg.favorites || []).map((k) => favNames[k] || k).join(" › ") || "keine – Sportsender nach Anbieter";
-    const lookSum = [cfg.logo_style === "transparent" ? "Logos freigestellt" : "Logos als Kachel", cfg.quality_tag ? "Qualität im Namen" : "", cfg.no_247 ? "ohne 24/7" : "mit 24/7"].filter(Boolean).join(" · ");
+    const lookSum = [cfg.logo_style === "transparent" ? "Logos freigestellt" : "Logos als Kachel", cfg.quality_tag ? "Qualität im Namen" : "", cfg.no_247 ? "ohne 24/7" : "mit 24/7", cfg.no_replay !== false ? "ohne Replays" : ""].filter(Boolean).join(" · ");
     const accessSum = pl.access?.count ? `zuletzt abgerufen ${rel(pl.access.last)}` : "noch von keinem Player abgerufen";
     el.innerHTML = `<h2>Kuratierte Playlist ${st.running ? `<span class="pill run">${esc(st.detail || "Läuft")}</span>` : st.error ? `<span class="pill bad">Fehler</span>` : `<span class="pill ok">Aktiv</span>`}</h2>
       ${st.error ? `<div class="err">${esc(st.error)} – Details im Tab Debug.</div>` : ""}
@@ -1136,7 +1165,12 @@ class XtreamEpgPanel extends HTMLElement {
       <div class="l-scopes">${scope}</div>` : ""}
       ${full.some((cc) => chosen.includes(cc)) ? `<h3 class="l-h">Gruppen</h3>
       <div class="hint" style="margin:0 0 8px">Gilt für Länder mit „Alle Sender“. Abgewählte Gruppen fallen samt Sendern weg (einzelne Sender, die du in eine andere Gruppe verschoben hast, bleiben).</div>
-      <div class="controls">${genreChips}</div>` : ""}`, !chosen.length)}
+      <div class="controls">${genreChips}</div>
+      <h3 class="l-h">Top-Sender</h3>
+      <div class="hint" style="margin:0 0 8px">Die wichtigsten Sender nach einer festen Rangliste (in Deutschland rund 100: erst das frei empfangbare Angebot, dann Sky, Warner, Discovery …). Alle übrigen landen in ihrer Inhalts-Gruppe, meist <i>Unterhaltung</i>. Einzelne Sender nimmst du mit ☆/★ in der Senderliste auf oder heraus.</div>
+      <div class="controls"><label class="l-check">Anzahl <select data-lu="top_count" aria-label="Anzahl Top-Sender">${[20, 35, 50, 75, 100, 150].map((n) => `<option value="${n}" ${n === (cfg.top_count || 100) ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+        ${(cfg.top_add || []).length || (cfg.top_del || []).length ? `<span class="small muted">${fmt((cfg.top_add || []).length)} eigene, ${fmt((cfg.top_del || []).length)} herausgenommen</span>` : ""}</div>
+      ${regionBlock}` : ""}`, !chosen.length)}
       ${sec("sport", "Lieblings-Sport", esc(favSum), favs)}
       ${sec("look", "Darstellung", esc(lookSum), `
       <h3 class="l-h" style="margin-top:0">Logos</h3>
@@ -1149,6 +1183,7 @@ class XtreamEpgPanel extends HTMLElement {
       <div class="controls">
         <label class="l-check"><input type="checkbox" data-lu="quality_tag" ${cfg.quality_tag ? "checked" : ""}/> Gemessene Qualität im Namen (SD, HD, FHD, 4K)</label>
         <label class="l-check"><input type="checkbox" data-lu="no_247" ${cfg.no_247 ? "checked" : ""}/> 24/7-Kanäle weglassen</label>
+        <label class="l-check"><input type="checkbox" data-lu="no_replay" ${cfg.no_replay !== false ? "checked" : ""}/> Replays weglassen (Bundesliga Replay, LaLiga Replay …)</label>
       </div>`)}
       ${sec("measure", "Bildqualität", `${fmt(m.done || 0)} von ${fmt(m.total || 0)} gemessen${qs.running ? " · misst gerade" : ""}`, `
       <div class="hint" style="margin:0 0 8px">Nur gemessene Qualität kommt in den Namen – die Angabe des Anbieters stimmt oft nicht. Gemessen wird die beste Quelle jedes festen Senders; eine Ersatzquelle nur, wenn sie mehr verspricht oder die beste nicht läuft. Events und ausgeblendete Gruppen bleiben außen vor – mit 📏 an einer Gruppe misst du nur diese. Die Messung belegt deine Verbindung zum Anbieter; bereits Gemessenes wird nicht wiederholt.</div>
@@ -1215,7 +1250,7 @@ class XtreamEpgPanel extends HTMLElement {
             <span class="opt">${c.q ? `<span class="tag" title="${c.measured ? "gemessen" : "laut Name"}">${esc(c.q)}${c.measured ? " ✓" : ""}</span>` : ""}</span>
             <span class="opt small ${c.has_epg ? "c-ok" : "c-mut"}">${c.has_epg ? "EPG ✓" : "kein EPG"}</span>
             <select data-lu="move" aria-label="Gruppe für ${esc(c.name)}">${c.moved ? `<option value="__auto">↺ automatisch</option>` : ""}${opts}<option value="__new">Neue Gruppe …</option></select>
-            <span class="l-actions"><button class="flat" data-lu="rename">Umbenennen</button><button class="flat" data-lu="logo">Logo</button>
+            <span class="l-actions">${c.ev ? "" : `<button class="flat l-star ${c.top ? "on" : ""}" data-lu="top" title="${c.top ? "Aus den Top-Sendern nehmen" : "Zu den Top-Sendern"}" aria-pressed="${!!c.top}">${c.top ? "★" : "☆"}</button>`}<button class="flat" data-lu="rename">Umbenennen</button><button class="flat" data-lu="logo">Logo</button>
               <label title="In der Playlist zeigen"><input type="checkbox" data-lu="hide" ${c.hidden ? "" : "checked"}/></label></span>
           </div>`;
         }
