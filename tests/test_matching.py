@@ -673,16 +673,22 @@ def test_openligadb_darts_session_and_merge():
     e, start, stop = _prog("Darts: WM", 0.75, 3.5)  # Session 12:45-16:15 -> zwei Partien, Abendpartie nicht
     assert en(e, start, stop) and e.findtext("sub-title") == "Peter Wright vs. Henry Coates · Ryan Joyce vs. Leon Weber"
     # Session wird je Partie zerlegt: Paarung im Titel (TV-Apps zeigen oft nur den Titel)
-    # Vorbericht 12:45-13:00 behaelt den Originaltitel
-    assert [p.findtext("title") for p in en.pieces] == ["Darts: WM", "Peter Wright vs. Henry Coates – PDC Darts WM",
+    # 15 min Vorlauf (12:45-13:00) gehoeren zur ersten Partie - sonst stuende dort nur "Darts"
+    assert [p.findtext("title") for p in en.pieces] == ["Peter Wright vs. Henry Coates – PDC Darts WM",
                                                         "Ryan Joyce vs. Leon Weber – PDC Darts WM"]
-    pre, first, second = en.pieces
-    assert pre.get("stop") == first.get("start") == (NOW + timedelta(hours=1)).strftime("%Y%m%d%H%M%S +0000")
+    first, second = en.pieces
+    assert first.get("start") == start.strftime("%Y%m%d%H%M%S +0000")
     assert first.get("stop") == second.get("start")
     assert second.get("stop") == stop.strftime("%Y%m%d%H%M%S +0000")
     assert first.findtext("sub-title") == "Darts: WM · Partie 1/2"
     e, start, stop = _prog("Darts Features", 0.75, 2)
     assert en(e, start, stop) is None
+    # langer Vorlauf (12:15-13:00): eigene Sendung "Vorbericht" statt nur "Darts"
+    e, start, stop = _prog("Live: Darts", 0.25, 4)
+    assert en(e, start, stop)
+    assert en.pieces[0].findtext("title") == "Live: PDC Darts WM – Vorbericht"
+    assert en.pieces[0].get("stop") == (NOW + timedelta(hours=1)).strftime("%Y%m%d%H%M%S +0000")
+    assert en.pieces[1].findtext("title") == "Live: Peter Wright vs. Henry Coates – PDC Darts WM"
     # OpenLigaDB vor ESPN; doppelte Spiele (zwei Turnierlisten) nur einmal
     espn = {"soccer/ger.1": parse_scoreboard(SCOREBOARD)[1:], "soccer/esp.1": parse_scoreboard(SCOREBOARD)[:1]}
     olg = {"soccer/ger.1": [Match(NOW, "FC Bayern München", "SV Werder Bremen")] * 2}
@@ -1115,3 +1121,38 @@ def test_country_rules_for_feeds_states_and_language_variants():
                      names={f"sender{i}": [f"S{i}.es"] for i in range(30)})
     infer_source_countries([plain, es])
     assert plain.default_country == "es" and es.default_country == ""
+
+
+def test_replay_from_description():
+    """Keine Partie zur Sendezeit, aber die Beschreibung nennt ein gespieltes Spiel -> "Wdhl.: Paarung"."""
+    from xtream_epg.sports import Enricher, parse_openligadb
+    en = Enricher({"ol/del": parse_openligadb(DEL_DAY)})
+    e, start, stop = _prog("Eishockey: PENNY DEL", 30, 2.5)
+    ET.SubElement(e, "desc").text = "Kölner Haie - Adler Mannheim. Das Spiel vom Wochenende in voller Länge."
+    assert en(e, start, stop)
+    assert e.findtext("title") == "Wdhl.: Kölner Haie vs. Adler Mannheim – DEL"
+    # ohne Paarung in der Beschreibung bleibt es beim Originaltitel
+    e, start, stop = _prog("Eishockey: PENNY DEL", 30, 2.5)
+    ET.SubElement(e, "desc").text = "Spiele der Deutschen Eishockey Liga."
+    assert en(e, start, stop) is None and e.findtext("title") == "Eishockey: PENNY DEL"
+    # das Spiel liegt noch in der Zukunft: keine Wiederholung
+    e, start, stop = _prog("Eishockey: PENNY DEL", 1, 2.5)
+    ET.SubElement(e, "desc").text = "Kölner Haie - Adler Mannheim"
+    en(e, start, stop)
+    assert not e.findtext("title").startswith("Wdhl.")
+
+
+def test_detailed_source_first_when_programmes_agree(tmp_path):
+    """Zwei Quellen, gleiches Programm: die mit Beschreibungen ("FC Barcelona - Real Sociedad") kommt zuerst,
+    auch wenn sie in der Prioritaet hinten steht."""
+    plain = xmltv({"DAZN1.de": "DAZN 1"}, {"DAZN1.de": SPORT})
+    rich = xmltv({"DAZN1.de": "DAZN 1"}, {"DAZN1.de": SPORT}).replace(
+        b"</title></programme>", b"</title><desc>FC Barcelona - Real Sociedad</desc></programme>")
+    _, rep = build(tmp_path, [plain, rich], [chan(1, "DE: DAZN 1", epg="DAZN1.de")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[0] for m in e["m"]] == [1] and [(r[0], r[5]) for r in e["r"]] == [(0, "detail")]
+    descs = [p.findtext("desc") for p in ET.parse(tmp_path / "out.xml").getroot().iter("programme")]
+    assert descs and all(d == "FC Barcelona - Real Sociedad" for d in descs)
+    # gleicher Detailgrad: eingestellte Reihenfolge bleibt
+    _, rep = build(tmp_path, [plain, plain], [chan(1, "DE: DAZN 1", epg="DAZN1.de")])
+    assert [m[0] for m in rep["epg"][rep["channels"][0]["out"]]["m"]] == [0, 1]

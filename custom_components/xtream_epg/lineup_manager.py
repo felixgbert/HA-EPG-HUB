@@ -19,10 +19,10 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from yarl import URL
 
-from . import lineup_epg, logos
+from . import lineup_epg, logos, tmdb
 from .events import name_programmes
 from .const import DOMAIN, HTTP_HEADERS
-from .lineup import build_live, build_vod, country_categories, merge_old_genres
+from .lineup import _vod_brand, build_live, build_vod, country_categories, merge_old_genres
 from .lineup_rules import EVENTS_PREFIX, GENRES, REGIONS, TOP, TOP_COUNT, VOD_LANG
 from .net import get_safe, is_internal_host, read_limited
 from .quality import RANK, claimed
@@ -34,7 +34,7 @@ from .xtream import XtreamError
 
 # Hochzaehlen, wenn sich die Regeln fuer Namen/Gruppen aendern: nach einem Update baut HA die Playlist
 # dann beim Start aus den gespeicherten Listen neu, statt bis zum naechsten EPG-Lauf den alten Stand zu zeigen.
-RULES_VERSION = 11
+RULES_VERSION = 12
 
 if TYPE_CHECKING:
     from .coordinator import XtreamEpgCoordinator
@@ -58,8 +58,10 @@ DEFAULTS: dict[str, Any] = {
     "top_count": TOP_COUNT,  # so viele Sender der Rangliste kommen in "Top-Sender"
     "top_add": [], "top_del": [],  # eigene Top-Sender / aus den Top-Sendern genommen (Schluessel)
     "regions": [],  # Regionalsender nur dieser Regionen (lineup_rules.REGIONS); leer = alle
+    "sport_only": [],  # Laender (nicht in "full"), die nur Sport bekommen - ohne Top-Sender-Gruppe
     "event_filter": True,  # beendete Events, leere Slots, Platzhalter und Events > 7 Tage voraus weglassen
     "proxy": True,  # Streams ueber Home Assistant durchreichen (Anbieter sieht nur HA, z. B. dessen VPN)
+    "tmdb_key": "",  # eigener TMDB-Schluessel: Serien aus Sammelgruppen ("DE 4K") nach Streaming-Dienst einordnen
     "hourly": True,  # stuendlich die Senderliste abgleichen (neue Events, umbenannte Slots), ohne EPG-Lauf
 }
 REMEASURE_AFTER = timedelta(days=1)  # fehlgeschlagene Messungen fruehestens dann wiederholen
@@ -138,6 +140,14 @@ class Lineup:
         base = coord.hass.config.path(DOMAIN)
         self.path = os.path.join(base, f"{entry_id}_lineup.json")
         self.vod_path = os.path.join(base, f"{entry_id}_vod.json")
+        self.tmdb_path = os.path.join(base, f"{entry_id}_tmdb.json")
+        self.tmdb_cache: dict[str, Any] = {}  # "Sprache|Titel" -> {"s": Dienst oder "", "t": Zeitpunkt}
+        self._tmdb_services: dict[str, str] = {}  # frische Eintraege (Abbild fuer den Bau im Executor)
+        self._tmdb_todo: list[tuple[str, str, str, str]] = []
+        self._tmdb_task: Any = None
+        self._tmdb_rev = 0
+        self._tmdb_pause = 0.0  # nach einem Fehler (Netz, Schluessel) erst nach einer Stunde wieder fragen
+        self.tmdb_state: dict[str, Any] = {}
         self.epg_path = os.path.join(base, f"{entry_id}_playlist_epg.xml")  # nur die Playlist-Sender
         self.logo_dir = os.path.join(base, "logos")
         self.logo_index_path = os.path.join(base, "logo_index.json")
@@ -200,6 +210,8 @@ class Lineup:
         self.access = {"last": None, "count": 0, "clients": {}, **(stored.get("access") or {})}
         if not stored.get("password"):
             self._save()
+        self.tmdb_cache = await self._hass.async_add_executor_job(_read, self.tmdb_path) or {}
+        self._tmdb_snapshot()
         if self.cfg["enabled"]:
             self.logo_map = await self._hass.async_add_executor_job(_read, self.logo_map_path) or {}
             self.epg_index = await self._hass.async_add_executor_job(
@@ -337,6 +349,7 @@ class Lineup:
                 self._hass, self._coord.async_update_storage(), "xtream_epg_storage")
             self._push(running=False, detail="", rev=self.state["rev"] + 1, generated=data["generated"])
             self.schedule_logos()
+            self._schedule_tmdb()
 
     def _sport_counts(self) -> dict[str, dict[str, int]]:
         """Wettbewerbe je EPG-Kanal - nur nach einem neuen EPG neu zaehlen (nicht bei jedem Klick im Panel)."""
@@ -387,7 +400,7 @@ class Lineup:
         data = {
             "generated": dt_util.utcnow().isoformat(timespec="seconds"),
             "rules": RULES_VERSION,
-            "live": {"categories": live["categories"], "streams": live["streams"]},
+            "live": {"categories": live["categories"], "streams": live["streams"], "cat_cc": live["cat_cc"]},
             "vod": {"categories": vod["categories"], "items": vod["items"]},
             "series": {"categories": series["categories"], "items": series["items"]},
             "preview": preview,
@@ -404,20 +417,59 @@ class Lineup:
             mtime = None
         cfg = self.cfg
         langs = list(cfg["vod_langs"])
-        key = (mtime, tuple(langs), cfg["movies"], cfg["series"], tuple(cfg["vod_hidden"]))
+        services = self._tmdb_services if cfg["tmdb_key"] else None
+        key = (mtime, tuple(langs), cfg["movies"], cfg["series"], tuple(cfg["vod_hidden"]),
+               self._tmdb_rev if services is not None else -1)
         if self._vod_cache and self._vod_cache[0] == key:
             return self._vod_cache[1]
         raw = _read(self.vod_path) or {}
         hidden = set(cfg["vod_hidden"])
-        empty = {"categories": [], "items": [], "preview": [], "ids": set()}
+        empty = {"categories": [], "items": [], "preview": [], "ids": set(), "unresolved": []}
         vod = build_vod(raw.get("vod") or [], raw.get("vod_categories") or [], id_field="stream_id",
                         langs=langs, hidden_groups=hidden, cat_ids=self.cat_ids, prefix="m:") \
             if cfg["movies"] else empty
         series = build_vod(raw.get("series") or [], raw.get("series_categories") or [], id_field="series_id",
-                           langs=langs, hidden_groups=hidden, cat_ids=self.cat_ids, prefix="s:") \
+                           langs=langs, hidden_groups=hidden, cat_ids=self.cat_ids, prefix="s:",
+                           services=services) \
             if cfg["series"] else empty
+        self._tmdb_todo = series["unresolved"] if services is not None else []
         self._vod_cache = (key, (vod, series))
         return vod, series
+
+    # ---------- TMDB: Serien aus Sammelgruppen nach Streaming-Dienst ----------
+    def _tmdb_snapshot(self) -> None:
+        now = time.time()
+        self._tmdb_services = {k: v.get("s") or "" for k, v in self.tmdb_cache.items() if tmdb.fresh(v, now)}
+        self._tmdb_rev += 1
+
+    @callback
+    def _schedule_tmdb(self) -> None:
+        if not self.cfg["tmdb_key"] or not self._tmdb_todo or (self._tmdb_task and not self._tmdb_task.done()) \
+                or time.time() < self._tmdb_pause:
+            return
+        self._tmdb_task = self._coord.config_entry.async_create_background_task(
+            self._hass, self._async_tmdb(), "xtream_epg_tmdb")
+
+    async def _async_tmdb(self) -> None:
+        todo, key = list(self._tmdb_todo), self.cfg["tmdb_key"]
+        cache = dict(self.tmdb_cache)
+        done, found, error = await tmdb.resolve(self._coord.session, key, todo, cache, _vod_brand)
+        self.tmdb_state = {"time": dt_util.utcnow().isoformat(timespec="seconds"), "asked": done, "found": found,
+                           "open": max(0, len(todo) - done), "error": error}
+        if error:
+            self._tmdb_pause = time.time() + 3600
+        if not done:
+            if error:
+                _LOGGER.warning("TMDB: %s", error)
+            return
+        self.tmdb_cache = cache
+        try:
+            await self._hass.async_add_executor_job(_write, self.tmdb_path, cache)
+        except OSError as err:
+            _LOGGER.warning("TMDB-Zwischenspeicher nicht geschrieben: %s", describe_error(err))
+        self._tmdb_snapshot()
+        _LOGGER.info("TMDB: %d Serien abgefragt, %d einem Dienst zugeordnet", done, found)
+        self.schedule_rebuild()  # neue Zuordnungen einsortieren; noch offene Titel folgen danach
 
     # ---------- Playlist-EPG ----------
     def _write_epg(self, streams: list[dict[str, Any]]) -> None:
@@ -659,7 +711,8 @@ class Lineup:
     # ---------- Panel ----------
     def panel(self, preview: bool = True) -> dict[str, Any]:
         """preview=False: ohne Sender-Vorschau (mehrere MB) - fuer Antworten auf Einstellungen."""
-        return {"config": self.cfg, "state": self.state, "username": self.username, "password": self.password,
+        cfg = {k: v for k, v in self.cfg.items() if k != "tmdb_key"} | {"tmdb_set": bool(self.cfg["tmdb_key"])}
+        return {"config": cfg, "tmdb": self.tmdb_state, "state": self.state, "username": self.username, "password": self.password,
                 **({"preview": self.data.get("preview") or {}} if preview else {}),
                 "generated": self.data.get("generated"),
                 "counts": {"live": len(self.live_by_id), "vod": len(self.vod_ids), "series": len(self.series_ids)},
@@ -723,12 +776,13 @@ class Lineup:
             c = self.cfg
             return (c["enabled"], list(c["countries"]), c["movies"], c["series"], list(c["full"]), c["quality_tag"],
                     list(c["vod"]), c["no_247"], list(c["vod_langs"]), list(c["drop_genres"]), list(c["favorites"]),
-                    c["logo_style"], c["no_replay"], c["top_count"], list(c["regions"]), c["event_filter"])
+                    c["logo_style"], c["no_replay"], c["top_count"], list(c["regions"]), c["event_filter"],
+                    list(c["sport_only"]))
         old = snap()
         for key in ("enabled", "movies", "series", "quality_tag", "no_247", "no_replay", "event_filter", "hourly", "proxy"):
             if key in changes:
                 self.cfg[key] = bool(changes[key])
-        for key in ("countries", "full", "vod"):
+        for key in ("countries", "full", "vod", "sport_only"):
             if key in changes:
                 self.cfg[key] = [str(c).lower() for c in dict.fromkeys(changes[key])][:30]
         if "vod_langs" in changes:
@@ -742,6 +796,14 @@ class Lineup:
         if "regions" in changes:
             known = {"none"} | {k for rules in REGIONS.values() for k, _, _ in rules}  # "none": keine Region
             self.cfg["regions"] = [r for r in dict.fromkeys(changes["regions"]) if r in known]
+        if "tmdb_key" in changes:
+            new_key = str(changes["tmdb_key"] or "").strip()
+            if new_key != self.cfg["tmdb_key"]:
+                self.cfg["tmdb_key"] = new_key
+                self.tmdb_state = {}
+                self._tmdb_pause = 0.0
+                self._vod_cache = None
+                self.schedule_rebuild()  # baut neu und fragt danach TMDB
         if changes.get("logo_style") in logos.STYLES:
             self.cfg["logo_style"] = changes["logo_style"]
         self._save()
@@ -872,6 +934,15 @@ class Lineup:
         self._save()
         self._push()
 
+    def _tmdb_text(self) -> str:
+        if not self.cfg["tmdb_key"]:
+            return "aus"
+        hits = sum(bool(v) for v in self._tmdb_services.values())
+        st = self.tmdb_state
+        last = (f", zuletzt {st['time']}: {st['asked']} abgefragt, {st['found']} zugeordnet, {st['open']} offen"
+                + (f", Fehler: {st['error']}" if st.get("error") else "")) if st else ""
+        return f"{hits} Serien zugeordnet, {len(self._tmdb_todo)} noch offen{last}"
+
     # ---------- Debug-Report ----------
     def debug_text(self) -> str:
         """Playlist-Abschnitt fuer den Debug-Report (Markdown). Ohne Zugangsdaten und ohne IP-Adressen."""
@@ -902,6 +973,7 @@ class Lineup:
             f" (gefunden: {', '.join(f'{k or 'ohne'} {n}' for k, n in sorted(preview.get('regions', {}).items())) or '–'})",
             f"- Event-Filter: {cfg['event_filter']} (weggelassen: "
             f"{', '.join(f'{k} {n}' for k, n in sorted(self.event_drops.items(), key=lambda kv: -kv[1])) or '–'})"
+            f" · TMDB: {self._tmdb_text()}"
             f" · Streams über HA: {cfg['proxy']} · stündlicher Abgleich: {cfg['hourly']} (zuletzt: {self._coord.light_info()})",
             f"- Lieblings-Sport: {', '.join(NAMES.get(f, f) for f in cfg['favorites']) or '–'}",
             f"- Anpassungen: {len(cfg['renames'])} umbenannt, {len(cfg['moves'])} verschoben, {len(cfg['hidden'])} "
@@ -973,7 +1045,8 @@ class Lineup:
     async def json_bytes(self, key: str, build: Any) -> bytes:
         """Grosse Listen nur einmal je Stand serialisieren."""
         cache = self.json_cache  # ein Neubau waehrend des Serialisierens tauscht den Cache aus
-        if key not in cache and len(cache) >= 16:  # Schluessel enthaelt die Adresse des Players: nicht endlos wachsen
+        # Schluessel enthaelt Adresse des Players und Zugang (je Land): begrenzt, damit der Cache nicht endlos waechst
+        if key not in cache and len(cache) >= 48:
             cache.pop(next(iter(cache)))
         if key not in cache:
             cache[key] = await self._hass.async_add_executor_job(

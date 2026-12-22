@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.4.0] – 2026-12-22
+
+### Hinzugefügt
+- **Eine Playlist je Land:** mit dem Benutzernamen `<benutzer>-de`, `-es`, `-uk` … (gleicher Server, gleiches Passwort) liefert Home Assistant nur die Sender dieses Landes, mit `-vod` nur Filme und Serien. Player wie IPTV Deck zeigen jede Playlist als eigene, aufklappbare Überschrift. Die Benutzernamen stehen im Panel unter *Zugang für deinen Player*.
+- **Umfang „Nur Sport“** je Land: nur Sportsender und Sport-Events, ohne Top-Sender-Gruppe. Antippen wechselt: Alle Sender → Sport + Top-Sender → Nur Sport.
+- **Serien nach Streaming-Dienst per TMDB:** mit eigenem, kostenlosem TMDB-Schlüssel landen Serien aus Sammelgruppen wie „DE | 4K“ bei ihrem Abo-Dienst (Netflix, Apple TV+, Disney+ …). Ergebnisse werden zwischengespeichert, neue Titel kommen bei jedem Neubau dazu (höchstens 600 Abfragen auf einmal).
+
+### Verbessert
+- **Sport-EPG:** Darts-Sessions beginnen direkt mit der ersten Partie (ein kurzer Vorlauf heißt nicht mehr nur „Darts“), ein längerer Vorlauf heißt „Vorbericht“. Wiederholungen bekommen die Paarung, wenn die Beschreibung ein bereits gespieltes Spiel nennt: „Wdhl.: FC Barcelona vs. Real Sociedad – LaLiga“.
+- Liefern mehrere Quellen dasselbe Programm, gewinnt die deutlich ausführlichere (mit Beschreibungen) – sonst stand „LaLiga 26/27“ ohne Text da, obwohl eine andere Quelle die Paarung kannte.
+- Mit Streams über Home Assistant fragen Player bei Filmen die Größe beim Anbieter ab (fürs Vorspulen).
+- Panel: der Hinweis zu VPN beschreibt jetzt, worüber die Streams tatsächlich laufen.
+
 ## [2.3.1] – 2026-12-22
 
 ### Behoben

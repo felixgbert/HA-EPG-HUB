@@ -45,6 +45,7 @@ const REASON = {
   empty: "Leer", disagree: "Abweichend", duplicate: "Doppelt", override: "Überstimmt (manuell)",
   placeholder: "Nur Platzhalter", copy: "Kopiertes Programm", foreign: "Gleiches Programm, anderes Land",
   foreign_only: "Nur in anderem Land – vermutlich anderes Programm",
+  detail: "Gleiches Programm, andere Quelle ausführlicher",
 };
 const hhmm = (sec) => new Date(sec * 1000).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const MAX_ROWS = 1500;
@@ -951,7 +952,16 @@ class XtreamEpgPanel extends HTMLElement {
       const cc = t.closest("[data-cc]").dataset.cc;
       const list = cfg.countries || [];
       this._luCall({ type: "xtream_epg/lineup/config", countries: list.includes(cc) ? list.filter((c) => c !== cc) : [...list, cc] });
-    } else if (act === "full" || act === "vod") {
+    } else if (act === "full") {
+      // Umfang je Land im Kreis: Alle Sender -> Sport + Top-Sender (falls Top-Liste) -> Nur Sport -> Alle Sender
+      const cc = t.closest("[data-cc]").dataset.cc;
+      const full = cfg.full || [], sport = cfg.sport_only || [];
+      const hasTop = (this._lu?.top_countries || []).includes(cc);
+      const without = (l) => l.filter((c) => c !== cc);
+      if (full.includes(cc)) this._luCall({ type: "xtream_epg/lineup/config", full: without(full), sport_only: hasTop ? without(sport) : [...without(sport), cc] });
+      else if (!sport.includes(cc) && hasTop) this._luCall({ type: "xtream_epg/lineup/config", sport_only: [...sport, cc] });
+      else this._luCall({ type: "xtream_epg/lineup/config", full: [...full, cc], sport_only: without(sport) });
+    } else if (act === "vod") {
       const cc = t.closest("[data-cc]").dataset.cc;
       const list = cfg[act] || [];
       this._luCall({ type: "xtream_epg/lineup/config", [act]: list.includes(cc) ? list.filter((c) => c !== cc) : [...list, cc] });
@@ -1007,6 +1017,11 @@ class XtreamEpgPanel extends HTMLElement {
       this._renderLineupMain();
     } else if (act === "measure-stop") {
       this._qualityStop(t);
+    } else if (act === "tmdb-save") {
+      const v = (this.shadowRoot.getElementById("tmdb-key")?.value || "").trim();
+      if (v) this._luCall({ type: "xtream_epg/lineup/config", tmdb_key: v });
+    } else if (act === "tmdb-clear") {
+      if (confirm("TMDB-Schlüssel entfernen? Serien aus Sammelgruppen kommen dann wieder dorthin zurück.")) this._luCall({ type: "xtream_epg/lineup/config", tmdb_key: "" });
     } else if (act === "password") {
       if (confirm("Neues Passwort erzeugen? Der Player muss danach neu angemeldet werden.")) this._luCall({ type: "xtream_epg/lineup/password" });
     } else if (act === "rename") {
@@ -1101,7 +1116,7 @@ class XtreamEpgPanel extends HTMLElement {
     const full = cfg.full || [];
     const tops = lu.top_countries || [];
     const scope = chosen.map((cc) => `<div class="l-scope" data-cc="${esc(cc)}"><b>${esc(ccName(cc))}</b>
-        <button class="chip ${full.includes(cc) ? "active" : ""}" data-lu="full" aria-pressed="${full.includes(cc)}">${full.includes(cc) ? "Alle Sender" : tops.includes(cc) ? "Sport + Top-Sender" : "nur Sport"}</button></div>`).join("");
+        <button class="chip ${full.includes(cc) ? "active" : ""}" data-lu="full" aria-pressed="${full.includes(cc)}">${full.includes(cc) ? "Alle Sender" : tops.includes(cc) && !(cfg.sport_only || []).includes(cc) ? "Sport + Top-Sender" : "Nur Sport"}</button></div>`).join("");
     const dropped = cfg.drop_genres || [];
     const genreChips = (lu.genres || []).map((g) => `<button class="chip ${dropped.includes(g) ? "" : "active"}" data-lu="genre" data-genre="${esc(g)}" aria-pressed="${!dropped.includes(g)}">${esc(g)}</button>`).join("");
     const favs = this._renderFavorites(lu);
@@ -1154,14 +1169,22 @@ class XtreamEpgPanel extends HTMLElement {
         ${main ? row("M3U", `${main}/get.php?${q(pw)}&type=m3u_plus&output=ts`, `${main}/get.php?${show ? q(pw) : q(hidden, true)}&type=m3u_plus&output=ts`) : ""}
         ${main ? row("EPG", `${main}/xmltv.php?${q(pw)}`, `${main}/xmltv.php?${show ? q(pw) : q(hidden, true)}`) : ""}
       </div>
-      <div class="hint">🔒 <b>Mit VPN:</b> Im Player die <b>externe</b> Adresse eintragen – das Heimnetz ist mit aktivem VPN meist nicht erreichbar. Listen, Film- und Serien-Infos holt Home Assistant von zu Hause beim Anbieter; die Streams selbst leitet es an den Anbieter weiter, sie laufen also über dein VPN. Manche Anbieter erlauben nur eine IP gleichzeitig – dann kann die Anmeldung von zwei Orten (zu Hause und VPN) auffallen.<br>
-        🔑 Die Stream-Adresse enthält <b>deine Zugangsdaten beim Anbieter</b> (Weiterleitung) – den Playlist-Zugang nur auf eigenen Geräten nutzen.<br>
+      <h3 class="l-h">Eine Playlist je Land</h3>
+      <div class="hint" style="margin:0 0 6px">Viele Player (z. B. IPTV Deck) zeigen jede eingetragene Playlist als eigene, aufklappbare Überschrift. Mit diesen Benutzernamen (gleicher Server, gleiches Passwort) liefert Home Assistant nur die Sender eines Landes bzw. nur Filme und Serien – jedes Land für sich. Der Benutzer oben enthält weiterhin alles.</div>
+      <div class="l-grid" style="margin:0 0 8px">
+        ${chosen.map((cc) => row(esc(ccName(cc)), `${user}-${cc}`)).join("")}
+        ${(cfg.movies || cfg.series) ? row("Filme & Serien", `${user}-vod`) : ""}
+      </div>
+      <div class="hint">${cfg.proxy !== false
+        ? `🌐 <b>Streams laufen über Home Assistant</b> – der Anbieter sieht nur den Internetanschluss von Home Assistant, nicht ein VPN auf dem Player-Gerät. Abschaltbar unter „Aussehen“ (dann spielt der Player direkt beim Anbieter).<br>`
+        : `🔒 <b>Streams direkt beim Anbieter:</b> Home Assistant leitet weiter, die Streams laufen über die Verbindung des Players (z. B. dessen VPN). Die Stream-Adresse enthält <b>deine Zugangsdaten beim Anbieter</b> – den Playlist-Zugang nur auf eigenen Geräten nutzen.<br>`}
+        Mit VPN auf dem Player die <b>externe</b> Adresse eintragen – das Heimnetz ist mit aktivem VPN meist nicht erreichbar. Listen, Film- und Serien-Infos holt Home Assistant immer selbst beim Anbieter.<br>
         🧩 <b>IPTV Deck:</b> Der Connector muss <b>Home Assistant und den Server deines Anbieters</b> erreichen dürfen.</div>`, !pl.access?.count)}
       ${sec("scope", "Länder & Umfang", esc(scopeSum), `
       <div class="hint" style="margin:0 0 8px">Zahl = Sender des Landes beim Anbieter. EPG wird nur für die gewählten Länder gesucht (schneller); Änderungen starten einen neuen Lauf.</div>
       <div class="controls">${chips || `<span class="muted small">Länder erscheinen nach dem ersten Lauf.</span>`}</div>
       ${scope ? `<h3 class="l-h">Umfang je Land</h3>
-      <div class="hint" style="margin:0 0 8px"><b>Sport + Top-Sender</b> = eine Gruppe mit den wichtigsten 10–20 Sendern des Landes (wie ARD, ZDF, RTL) und eine mit allen Sportsendern, dazu die Sport-Events nach Anbieter. Länder ohne hinterlegte Top-Liste bekommen nur Sport. Antippen wechselt.</div>
+      <div class="hint" style="margin:0 0 8px"><b>Sport + Top-Sender</b> = eine Gruppe mit den wichtigsten 10–20 Sendern des Landes (wie ARD, ZDF, RTL) und eine mit allen Sportsendern, dazu die Sport-Events nach Anbieter. <b>Nur Sport</b> = nur Sportsender und Sport-Events. Antippen wechselt: Alle Sender → Sport + Top-Sender → Nur Sport.</div>
       <div class="l-scopes">${scope}</div>` : ""}
       ${full.some((cc) => chosen.includes(cc)) ? `<h3 class="l-h">Gruppen</h3>
       <div class="hint" style="margin:0 0 8px">Gilt für Länder mit „Alle Sender“. Abgewählte Gruppen fallen samt Sendern weg (einzelne Sender, die du in eine andere Gruppe verschoben hast, bleiben).</div>
@@ -1309,7 +1332,12 @@ class XtreamEpgPanel extends HTMLElement {
         <button class="flat" data-lu="vod-lang-all">Alle</button><button class="flat" data-lu="vod-lang-none">Keine</button></div>
       <h3 class="l-h">Kategorien</h3>
       <div class="hint" style="margin:0">Nach Streaming-Dienst gebündelt, je Sprache. Titel sind bereinigt („The Batman (2022)“), doppelte Filme erscheinen nur einmal in der besten Qualität. Häkchen entfernen = Kategorie ausblenden.</div>
-      ${list("Filme", p.vod) + list("Serien", p.series) || `<div class="empty">Noch nichts geladen – Filme und Serien kommen nach dem nächsten Lauf.</div>`}`;
+      ${list("Filme", p.vod) + list("Serien", p.series) || `<div class="empty">Noch nichts geladen – Filme und Serien kommen nach dem nächsten Lauf.</div>`}
+      <h3 class="l-h">Serien nach Streaming-Dienst (TMDB)</h3>
+      <div class="hint" style="margin:0 0 8px">Serien aus Sammelgruppen wie „DE | 4K“ ordnet Home Assistant mit einem eigenen, kostenlosen <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">TMDB-Schlüssel</a> dem Dienst zu, bei dem sie im Abo laufen (Netflix, Apple TV+, Disney+ …). Ergebnisse werden gespeichert; neue Titel kommen bei jedem Neubau dazu. Der Schlüssel wird nicht angezeigt.</div>
+      <div class="controls">${cfg.tmdb_set
+        ? `<span class="pill ok">Schlüssel gespeichert</span>${this._lu?.tmdb?.time ? `<span class="small muted">Zuletzt: ${fmt(this._lu.tmdb.asked)} abgefragt, ${fmt(this._lu.tmdb.found)} zugeordnet${this._lu.tmdb.open ? `, ${fmt(this._lu.tmdb.open)} folgen` : ""}${this._lu.tmdb.error ? ` – <span class="err">${esc(this._lu.tmdb.error)}</span>` : ""}</span>` : ""}<button class="flat" data-lu="tmdb-clear">Entfernen</button>`
+        : `<input id="tmdb-key" type="password" autocomplete="off" placeholder="API-Key (v3) oder Lesetoken (v4)" style="min-width:280px" aria-label="TMDB-Schlüssel" /><button data-lu="tmdb-save">Speichern</button>`}</div>`;
   }
 
   // ---------- Bildqualität ----------

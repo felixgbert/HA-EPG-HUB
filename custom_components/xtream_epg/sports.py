@@ -113,6 +113,7 @@ KICKOFF_BEFORE = timedelta(minutes=20)  # Anstoss darf so lange VOR Sendungsbegi
 KICKOFF_AFTER = timedelta(minutes=60)   # ... bzw. so lange danach (Vorberichte vor dem Spiel)
 MIN_LENGTH = timedelta(minutes=75)      # kuerzere Sendungen sind keine Spieluebertragungen
 MAX_LISTED = 6
+PRE_MIN = timedelta(minutes=20)  # Darts: kuerzerer Vorlauf vor der ersten Partie wird ihr zugeschlagen
 SESSION_SPORTS = {"darts"}
 SPORT_DE = {"soccer": "Fußball", "hockey": "Eishockey", "basketball": "Basketball", "football": "American Football",
             "baseball": "Baseball", "darts": "Darts", "handball": "Handball", "rugby": "Rugby"}
@@ -634,7 +635,11 @@ class Enricher:
                         if start - KICKOFF_BEFORE <= m.kickoff <= start + KICKOFF_AFTER
                         and (stop is None or m.kickoff < stop - timedelta(minutes=30))]
             if not hits:
-                return None, f"kein {label}-Spiel zur Sendezeit (Wiederholung?)"
+                replay = _replay(matches, desc, start) if sport not in SESSION_SPORTS else None
+                if replay is None:
+                    return None, f"kein {label}-Spiel zur Sendezeit (Wiederholung?)"
+                self._sport = SPORT_DE.get(sport, "")
+                return (f"Wdhl.: {replay.label} – {label}", (title if not sub else "")), None
             if len(hits) > 1 and desc and sport not in SESSION_SPORTS:
                 # Einzelspiel-Kanaele (Magenta Sport 3-8): "Aus dem Eisstadion am Pulverturm in Straubing" -> Heimteam
                 at_home = [m for m in hits if _venue_match(m.home, desc)]
@@ -654,6 +659,20 @@ class Enricher:
         return None, ""
 
 
+REPLAY_WITHIN = timedelta(days=IDENT_DAYS)
+
+
+def _replay(matches: list[Match], desc: str, start: datetime) -> Match | None:
+    """Wiederholung: die Beschreibung nennt beide Teams eines bereits gespielten Spiels ("FC Barcelona - Real
+    Sociedad LaLiga 26/27.") -> das juengste solche Spiel vor der Sendung."""
+    if not desc:
+        return None
+    norm = _norm(desc[:300])
+    done = [m for m in matches if start - REPLAY_WITHIN <= m.kickoff <= start - timedelta(hours=2)
+            and any(k in norm for k in m.home_keys) and any(k in norm for k in m.away_keys)]
+    return max(done, key=lambda m: m.kickoff) if done else None
+
+
 def _xmltv_ts(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S +0000")
 
@@ -666,12 +685,16 @@ def _split_session(elem: ET.Element, title: str, start: datetime, stop: datetime
     live = "Live: " if _LIVE_RE.search(title) else ""
     out: list[ET.Element] = []
     first = max(hits[0].kickoff, start)
-    if first - start >= timedelta(minutes=10):  # Vorbericht behaelt Originaltitel (+ Paarungen im Untertitel)
+    comp = hits[0].comp or label
+    if first - start >= PRE_MIN:  # Vorbericht: eigener Titel (+ Paarungen im Untertitel)
         pre = _copy(elem)
         pre.set("stop", _xmltv_ts(first))
+        for t in pre.findall("title"):
+            t.text = f"{live}{comp} – Vorbericht"
         out.append(pre)
     for i, m in enumerate(hits):
-        p_start = max(m.kickoff, start)
+        # kurzer Vorlauf (Begruessung, Walk-on) gehoert zur ersten Partie - sonst stuende dort nur "Darts"
+        p_start = start if i == 0 and first - start < PRE_MIN else max(m.kickoff, start)
         p_stop = min(hits[i + 1].kickoff, end) if i + 1 < len(hits) else end
         if p_stop <= p_start:
             continue

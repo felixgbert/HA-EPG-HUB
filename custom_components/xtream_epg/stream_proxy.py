@@ -80,6 +80,19 @@ def rewrite_playlist(text: str, src_url: str, base: str, key: bytes, now: float 
     return "\n".join(out) + "\n"
 
 
+async def head(session: aiohttp.ClientSession, request: web.Request, url: str) -> web.Response:
+    """HEAD fuer Filme/Folgen: Groesse und Spulbarkeit vom Anbieter (Player brauchen das fuers Vorspulen) - ohne
+    Download. Antwortet der Anbieter nicht, genuegt ein 200."""
+    headers = {h: request.headers[h] for h in ("User-Agent",) if h in request.headers}
+    try:
+        async with session.head(url, headers=headers, allow_redirects=True,
+                                timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            passed = {h: resp.headers[h] for h in _RESP_HEADERS if h in resp.headers}
+            return web.Response(status=resp.status if resp.status < 400 else 200, headers={**CORS, **passed})
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return web.Response(status=200, headers=CORS)
+
+
 def _is_playlist(resp: aiohttp.ClientResponse) -> bool:
     ctype = resp.headers.get("Content-Type", "").lower()
     return "mpegurl" in ctype or resp.url.path.lower().endswith(".m3u8")

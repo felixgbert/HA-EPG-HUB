@@ -63,6 +63,11 @@ class Probe:
     real: int = 0  # davon echte Sendungen (keine Platzhalter wie "No Data")
     heap: list = field(default_factory=list)  # (-start_ts, title) -> die fruehesten kommenden
     copy: bool = False  # gleiche Daten wie bei mehreren anderen Sendern derselben Quelle
+    desc: int = 0  # echte Sendungen mit Beschreibung (bei gleichem Programm: die ausfuehrlichere Quelle zuerst)
+
+    def detail(self) -> int:
+        """Anteil der Sendungen mit Beschreibung in Vierteln (0-4) - grob, damit nur deutliche Unterschiede zaehlen."""
+        return self.desc * 4 // self.real if self.real else 0
 
     def upcoming(self, n: int = SHOWN) -> list[tuple[int, str]]:
         return sorted((-ts, t) for ts, t in self.heap)[:n]
@@ -136,6 +141,8 @@ def probe_sources(
                         title = title_of(block)[:80]
                         if not is_placeholder(title):
                             p.real += 1
+                            if b"<desc" in block:
+                                p.desc += 1
                         if end.timestamp() > now_ts:
                             item = (-int(start.timestamp()), title)
                             if any(h[0] == item[0] for h in p.heap):
@@ -469,6 +476,17 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
         pick = best_of([c for c in usable if c.source_idx == si])
         chosen.append(pick)
         rejected += [(c, "duplicate") for c in usable if c.source_idx == si and c is not pick]
+    # Quellen mit demselben Programm: eine deutlich ausfuehrlichere (Beschreibungen mit Paarung, Stadion ...) geht
+    # vor - sonst steht "LaLiga 26/27" ohne Text statt "FC Barcelona - Real Sociedad". Der Build fuellt in
+    # Quellen-Reihenfolge (spaetere nur nach dem Ende der frueheren), daher fallen die knapperen davor weg -
+    # nur wenn die ausfuehrliche fast genauso weit reicht, sonst gingen Tage verloren.
+    if len(chosen) > 1 and not any(c.method == "override" for c in chosen):  # manuelle Zuordnung gilt immer
+        detail = {c.source_idx: probes[c.key].detail() for c in chosen}
+        top = max(chosen, key=lambda c: (detail[c.source_idx], -c.source_idx))
+        if top is not chosen[0] and probes[top.key].real * 5 >= max(probes[c.key].real for c in chosen) * 4:
+            weaker = [c for c in chosen if c.source_idx < top.source_idx and detail[c.source_idx] < detail[top.source_idx]]
+            chosen = [c for c in chosen if c not in weaker]
+            rejected += [(c, "detail") for c in weaker]
     for members in ranked[1:]:
         rejected += [(c, "disagree") for c in members]
 

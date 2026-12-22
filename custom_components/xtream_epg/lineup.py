@@ -382,6 +382,7 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
     top_n = int(cfg.get("top_count") or TOP_COUNT)  # so viele aus der Rangliste kommen in "Top-Sender"
     top_add, top_del = set(cfg.get("top_add") or []), set(cfg.get("top_del") or [])
     regions = set(cfg.get("regions") or [])  # leer = alle
+    sport_only = set(cfg.get("sport_only") or [])  # Laender ohne Top-Sender-Gruppe: nur Sport und Sport-Events
     region_counts: dict[str, int] = {}
     event_drops: dict[str, int] = {}
     ev_filter = now is not None and cfg.get("event_filter", True)
@@ -455,8 +456,8 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         top_rank = entry["top"] if entry["top"] is not None else NO_ORDER
         if entry["kind"] == "event":  # nach Anbieter-Paket: "DE | Events: DAZN"
             group, rank = event_group(cat_names.get(str(best.get("cat") or ""), "")), NO_ORDER
-        elif cc not in full:  # "Sport + Top": eine Gruppe wichtigste Sender, eine Gruppe Sport
-            if in_top:
+        elif cc not in full:  # "Sport + Top": eine Gruppe wichtigste Sender, eine Gruppe Sport ("Nur Sport": ohne Top)
+            if in_top and cc not in sport_only:
                 group, rank = TOP_GROUP, top_rank
             elif entry["top"] is not None and not is_sport(entry["text"]):
                 continue  # aus den Top-Sendern genommen: in diesem Land gibt es sonst keine Gruppe dafuer
@@ -527,6 +528,7 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
     order = {label: i for i, label in enumerate(cfg.get("group_order") or [])}
     ordered = sorted(groups.values(), key=lambda g: (order.get(g["label"], NO_ORDER), default_pos(g)))
     live_cats, live, num = [], [], 0
+    cat_cc: dict[str, str] = {}  # Kategorie -> Land (eigener Player-Zugang je Land)
     for g in ordered:
         # Sender ohne EPG ans Ende ihrer Gruppe (nicht bei den Top-Sendern: deren Reihenfolge ist fest)
         top = g["label"].split(" | ", 1)[-1] == TOP_GROUP
@@ -538,13 +540,14 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
             continue
         cid = stable_cat(g["label"])
         live_cats.append({"category_id": str(cid), "category_name": g["label"], "parent_id": 0})
+        cat_cc[str(cid)] = g["cc"]
         for c in visible:
             num += 1
             name = with_quality(c["name"], c["q"], c["measured"]) if tag else c["name"]
             live.append({"num": num, "id": c["id"], "key": c["key"], "name": name, "cat": cid, "icon": c["icon"],
                          "ev": c["ev"], **({"raw": c["raw"]} if "raw" in c else {}),
                          "epg": c["epg"], "src": c["src"], "arch": c["arch"], "archd": c["archd"]})
-    return {"categories": live_cats, "streams": live, "groups": ordered, "countries": found, "rights": rights,
+    return {"categories": live_cats, "cat_cc": cat_cc, "streams": live, "groups": ordered, "countries": found, "rights": rights,
             "regions": region_counts, "event_drops": event_drops}
 
 
@@ -573,11 +576,18 @@ def vod_language(name: str) -> str:
     return VOD_LANG_WORDS.get(first, "EN")
 
 
+RESOLVE_GROUPS = {"4K"}  # Sammelgruppen ohne Dienst: mit TMDB nach Streaming-Dienst aufloesen
+_YEAR_TAIL = re.compile(r"\s*\((\d{4})\)\s*$")
+
+
 def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, id_field: str,
-              langs: list[str], hidden_groups: set[str], cat_ids: dict[str, int], prefix: str) -> dict[str, Any]:
+              langs: list[str], hidden_groups: set[str], cat_ids: dict[str, int], prefix: str,
+              services: dict[str, str] | None = None) -> dict[str, Any]:
     """Filme (id_field="stream_id") oder Serien ("series_id"): nur Kategorien der gewaehlten Sprachen (eigene Auswahl,
     unabhaengig von den Live-Laendern), nach Dienst gebuendelt, Titel bereinigt, Doppelte (gleicher Titel und Jahr)
-    nur einmal - in bester Qualitaet. "available": Titel je Sprache beim Anbieter (fuer die Auswahl im Panel)."""
+    nur einmal - in bester Qualitaet. "available": Titel je Sprache beim Anbieter (fuer die Auswahl im Panel).
+    services: "Sprache|Titel" -> Dienst-Gruppe (TMDB) fuer Titel aus Sammelgruppen ("DE 4K", Kategorien ohne Dienst);
+    "unresolved": solche Titel ohne Eintrag [(Schluessel, Titel ohne Jahr, Jahr, Sprache)] fuer die naechste Abfrage."""
     langs = [str(x).upper() for x in dict.fromkeys(langs)]
     info: dict[str, tuple[str, str, int]] = {}  # Kategorie-ID -> (Sprache, Gruppe, Rang)
     cat_lang: dict[str, str] = {}
@@ -623,6 +633,19 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
                 label, r = f"{lang} | {group}", rank
             best[key] = (s, it, label, r)
 
+    brand_rank = {g: i for i, (g, _) in enumerate(_VOD_BRANDS)}
+    unresolved: list[tuple[str, str, str, str]] = []
+    for key, (s, item, label, rank) in list(best.items()):
+        lang, group = label.split(" | ", 1)
+        if group not in RESOLVE_GROUPS and rank != NO_ORDER:
+            continue
+        svc = (services or {}).get(key)
+        if svc and svc in brand_rank:
+            best[key] = (s, item, f"{lang} | {svc}", brand_rank[svc])
+        elif svc is None:
+            m = _YEAR_TAIL.search(item["name"])
+            unresolved.append((key, _YEAR_TAIL.sub("", item["name"]), m.group(1) if m else "", lang))
+
     by_label: dict[str, list[dict[str, Any]]] = {}
     ranks: dict[str, tuple] = {}
     for _, item, label, rank in best.values():
@@ -642,4 +665,4 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
             item = {k: v for k, v in item.items() if k not in ("num", "category_ids")}
             out.append({**item, "num": n, "category_id": str(cid), "category_ids": [cid]})
     return {"categories": cats, "items": out, "preview": preview, "ids": {str(i.get(id_field)) for i in out},
-            "available": available}
+            "available": available, "unresolved": unresolved}
