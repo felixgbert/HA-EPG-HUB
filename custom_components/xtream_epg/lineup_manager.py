@@ -32,7 +32,7 @@ from .xtream import XtreamError
 
 # Hochzaehlen, wenn sich die Regeln fuer Namen/Gruppen aendern: nach einem Update baut HA die Playlist
 # dann beim Start aus den gespeicherten Listen neu, statt bis zum naechsten EPG-Lauf den alten Stand zu zeigen.
-RULES_VERSION = 9
+RULES_VERSION = 10
 
 if TYPE_CHECKING:
     from .coordinator import XtreamEpgCoordinator
