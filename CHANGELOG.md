@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.5.1] – 2026-12-22
+
+### Behoben
+- **Neu konfigurieren mit VPN-Adresse des Anbieters:** Die Anmeldung wird über den Proxy geprüft. Vorher kam „Benutzername oder Passwort falsch“, weil die Prüfung von der Heim-IP lief. Der Proxy lässt sich direkt im selben Formular eintragen.
+
 ## [2.5.0] – 2026-12-22
 
 ### Hinzugefügt

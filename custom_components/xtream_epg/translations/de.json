@@ -27,7 +27,11 @@
         "data": {
           "server": "Server-URL (z. B. http://host:port)",
           "username": "Benutzername",
-          "password": "Neues Passwort (optional)"
+          "password": "Neues Passwort (optional)",
+          "provider_proxy": "Proxy für Verbindungen zum Anbieter (optional)"
+        },
+        "data_description": {
+          "provider_proxy": "Für VPN-Adressen des Anbieters: HTTP-Proxy des Gluetun-Add-ons, z. B. http://192.168.178.165:8888. Die Anmeldung wird dann schon über den Proxy geprüft."
         }
       }
     },
@@ -35,7 +39,8 @@
       "cannot_connect": "Server nicht erreichbar",
       "invalid_auth": "Benutzername/Passwort falsch",
       "unknown": "Unbekannter Fehler",
-      "invalid_url": "Ungültige Server-URL"
+      "invalid_url": "Ungültige Server-URL",
+      "invalid_proxy": "Ungültige Proxy-Adresse – erwartet http://host:port"
     },
     "abort": {
       "already_configured": "Diese Playlist ist bereits eingerichtet",

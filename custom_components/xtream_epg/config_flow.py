@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector, NumberSelector, NumberSelectorConfig, NumberSelectorMode,
     TextSelector, TextSelectorConfig,
@@ -27,8 +27,10 @@ from .xtream import XtreamAuthError, XtreamClient, XtreamError, normalize_server
 class XtreamEpgConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
-    async def _validate(self, server: str, user: str, pw: str) -> str | None:
-        client = XtreamClient(async_get_clientsession(self.hass), server, user, pw)
+    async def _validate(self, server: str, user: str, pw: str, proxy: str = "") -> str | None:
+        # Mit Proxy (VPN) pruefen, wenn einer eingestellt ist - VPN-Adressen der Anbieter lehnen die Heim-IP ab
+        session = async_create_clientsession(self.hass, auto_cleanup=False, proxy=proxy) if proxy else None
+        client = XtreamClient(session or async_get_clientsession(self.hass), server, user, pw)
         try:
             await client.authenticate()
         except XtreamAuthError:
@@ -37,6 +39,9 @@ class XtreamEpgConfigFlow(ConfigFlow, domain=DOMAIN):
             return "cannot_connect"
         except Exception:  # noqa: BLE001
             return "unknown"
+        finally:
+            if session is not None:
+                await session.close()
         return None
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -69,7 +74,8 @@ class XtreamEpgConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reauth_entry()
         errors: dict[str, str] = {}
         if user_input:
-            err = await self._validate(entry.data[CONF_SERVER], entry.data[CONF_USERNAME], user_input[CONF_PASSWORD])
+            err = await self._validate(entry.data[CONF_SERVER], entry.data[CONF_USERNAME], user_input[CONF_PASSWORD],
+                                       str(entry.options.get(OPT_PROVIDER_PROXY) or ""))
             if err:
                 errors["base"] = err
             else:
@@ -88,8 +94,10 @@ class XtreamEpgConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input:
             server = normalize_server(user_input[CONF_SERVER])
             password = user_input.get(CONF_PASSWORD) or entry.data[CONF_PASSWORD]
+            proxy = str(user_input.get(OPT_PROVIDER_PROXY) or "").strip()
             err = None if is_valid_source(server) else "invalid_url"
-            err = err or await self._validate(server, user_input[CONF_USERNAME], password)
+            err = err or (None if not proxy or is_proxy_url(proxy) else "invalid_proxy")
+            err = err or await self._validate(server, user_input[CONF_USERNAME], password, proxy)
             if err:
                 errors["base"] = err
             else:
@@ -105,11 +113,13 @@ class XtreamEpgConfigFlow(ConfigFlow, domain=DOMAIN):
                     entry, unique_id=uid, title=title,
                     data_updates={CONF_SERVER: server, CONF_USERNAME: user_input[CONF_USERNAME],
                                   CONF_PASSWORD: password},
+                    options={**entry.options, OPT_PROVIDER_PROXY: proxy},
                 )
         schema = vol.Schema({
             vol.Required(CONF_SERVER, default=entry.data[CONF_SERVER]): str,
             vol.Required(CONF_USERNAME, default=entry.data[CONF_USERNAME]): str,
             vol.Optional(CONF_PASSWORD): TextSelector(TextSelectorConfig(type="password")),
+            vol.Optional(OPT_PROVIDER_PROXY, default=entry.options.get(OPT_PROVIDER_PROXY, "")): TextSelector(),
         })
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
 
