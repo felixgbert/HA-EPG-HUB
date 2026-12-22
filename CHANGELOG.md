@@ -2,6 +2,18 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.6.1] – 2026-12-22
+
+### Behoben
+- **Doppelte, sich überlappende Sendungen** (betraf rund 140 Sender, z. B. ProSieben, sixx, Eurosport 1): Manche Quellen, auch das Anbieter-EPG, führen zwei leicht versetzte Fassungen desselben Programms. Jetzt kommt je Sender und Quelle nur eine Sendung pro Zeitraum ins EPG.
+- **DAZN Bar 1** zeigte das allgemeine DAZN-EPG (der Anbieter vergibt die Kennung „DAZN.de“) statt des Programms von DAZN 1. Nennt der Name eine Nummer und die Anbieter-Kennung nur die Marke, gewinnt der genauere Namenstreffer.
+- **Events mit Datum im Format „2026-12-22 | 00:30 (GMT)“** wurden nicht erkannt („Sendezeit unbekannt“); jetzt mit Termin, und vorbei heißt vorbei.
+
+### Verbessert
+- **Event-Titel** nennen auch ohne bekannte Liga die Angaben des Anbieters: „Ski Alpin: Courchevel – Slalom, 1. Lauf“, „Darts-WM – Tag 11 (Session 2)“. Zusätze wie „(Originalkommentar)“ fallen weg.
+- **Sportarten:** Slalom, Abfahrt, Super-G → Ski Alpin; Handball-Vereine (HSG, ThSV, TVB, THW …) → Handball.
+- **Spielpläne:** Eishockey-Oberliga Nord und Champions Hockey League (OpenLigaDB) für Liga und Paarung.
+
 ## [2.6.0] – 2026-12-22
 
 ### Geändert

@@ -73,7 +73,16 @@ _EVENT_WORDS = frozenset({"ppv", "payperview", "event", "events"})
 _ALIASES = [
     (re.compile(r"^magentasport(\d+)$"), r"sport\1myteamtv"),  # Magenta Sport N = "Sport N - myTeamTV"
     (re.compile(r"^telekomsport(\d+)$"), r"sport\1myteamtv"),
+    (re.compile(r"^daznbar(\d+)$"), r"dazn\1"),  # DAZN Bar N (Gastronomie) zeigt das Programm von DAZN N
 ]
+
+
+def less_specific_id(key: str, epg_id: str) -> bool:
+    """Anbieter-ID nennt nur die Marke, der Name die Nummer: "DAZN BAR 1" mit ID "DAZN.de" -> ein Namenstreffer
+    ("DAZN1.de") ist genauer als die ID."""
+    m = re.search(r"\d+$", key or "")
+    local = re.sub(r"[^a-z0-9]", "", (epg_id or "").split(".")[0].lower())
+    return bool(m and local) and not re.search(r"\d", local) and key.startswith(local) and len(key) > len(local)
 # Hochgestellte/kleine Zusatz-Tags der Anbieter (ᴿᴬᵂ, ᴴᴰ, ⁶⁰ᶠᵖˢ, ⱽᴵᴾ, ᶜᶦᵗʸ) - nie Teil des Sendernamens
 _SUP_RANGES = ((0x02B0, 0x02FF), (0x1D2C, 0x1D6A), (0x1D78, 0x1D78), (0x1D9B, 0x1DBF), (0x2070, 0x209F),
                (0x2C7C, 0x2C7D), (0xA770, 0xA770), (0xA7F8, 0xA7F9), (0x00B2, 0x00B3), (0x00B9, 0x00B9))
@@ -655,6 +664,8 @@ def find_candidates(
         epg_l = epg_raw.lower()
         keys = name_keys(ch.name)
         key = keys[0] if keys else ""
+        if epg_l and less_specific_id(key, epg_l) and any(k in s.names for s in sources for k in keys):
+            epg_raw = epg_l = ""  # "DAZN BAR 1" mit ID "DAZN.de": der Name ("DAZN1.de") ist genauer
         if "." in epg_l:
             keys += [k for k in name_keys(epg_l.rsplit(".", 1)[0]) if k not in keys]
         keys += [k for k in callsign_keys(ch.name) if k not in keys]  # US-Lokalsender

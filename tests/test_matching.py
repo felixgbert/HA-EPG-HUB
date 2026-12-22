@@ -611,9 +611,9 @@ def test_build_generates_event_epg(tmp_path):
     assert stats["events_without"] == {"Termin vorbei": 1, "kein Termin im Namen": 1}
     xml = (tmp_path / "o.xml").read_text(encoding="utf-8")
     assert 'start="20261218135000 +0000" stop="20261218165000 +0000" channel="xtream.1"' in xml
-    assert "<title lang=\"de\">Demnächst: Dänemark - Niederlande</title>" in xml
+    assert "<title lang=\"de\">Demnächst: Dänemark - Niederlande – Spiel um Platz 5</title>" in xml
     rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
-    assert rep["epg"]["xtream.1"]["g"][-1][2:] == ["Dänemark - Niederlande", "Spiel um Platz 5"]
+    assert rep["epg"]["xtream.1"]["g"][-1][2:] == ["Dänemark - Niederlande – Spiel um Platz 5", "Spiel um Platz 5"]
     assert rep["epg"]["xtream.2"]["x"].startswith("Termin vorbei")
     assert stats["coverage"] == 100.0  # Events zaehlen weiter nicht in die Abdeckung
     assert "## Events/PPV ohne Treffer: 1 mit EPG" in (tmp_path / "d.md").read_text(encoding="utf-8")
@@ -834,7 +834,8 @@ def test_undated_events_and_sport_in_description(tmp_path):
     lo, hi = NOW - timedelta(days=1), NOW + timedelta(days=7)
     items = undated_programmes(ev, NOW + timedelta(minutes=20), lo, hi, "Rugby")
     assert len(items) == 8 and items[0][0] == NOW and items[-1][1] == NOW + timedelta(hours=24)
-    assert items[0][2] == "Rugby: " + ev.title and "Sendezeit unbekannt" in items[0][3]  # Sportart im Titel
+    assert items[0][2] == "Rugby: " + ev.title + " – Investec Champions Cup"  # Sportart und Wettbewerb im Titel
+    assert "Sendezeit unbekannt" in items[0][3]
     assert items[0][4].startswith("Rugby · Investec Champions Cup\n") and items[0][5] == "Rugby"
     soon = undated_programmes(parse_undated("NEXT | A-Team - B-Team | DE: PPV 1"), NOW, lo, hi)
     assert soon[0][2] == "Demnächst: A-Team - B-Team"
@@ -1156,3 +1157,54 @@ def test_detailed_source_first_when_programmes_agree(tmp_path):
     # gleicher Detailgrad: eingestellte Reihenfolge bleibt
     _, rep = build(tmp_path, [plain, plain], [chan(1, "DE: DAZN 1", epg="DAZN1.de")])
     assert [m[0] for m in rep["epg"][rep["channels"][0]["out"]]["m"]] == [0, 1]
+
+
+def test_reported_event_names():
+    """Faelle aus dem Alltag: ISO-Datum mit "|" und "(GMT)", Ski Alpin, Handball, Kommentar-Zusatz."""
+    from datetime import datetime, timezone
+    from xtream_epg.events import drop_reason, parse_event, parse_undated, titles
+    from xtream_epg.sports import guess_sport
+    now = datetime(2026, 12, 22, 18, 40, tzinfo=timezone.utc)
+    aruba = "Next | Estrella vs. RCA | Division di Honor - Aruba | 2026-12-22 | 00:30 (GMT) | 8K EXCLUSIVE | DE: DAZN PPV 1"
+    ev, _ = parse_event(aruba, now)
+    assert ev.start == datetime(2026, 12, 22, 0, 30, tzinfo=timezone.utc) and "00:30" not in ev.sub
+    assert drop_reason(aruba, now) == "beendet"
+    ski = "LIVE | COURCHEVEL | SLALOM | 1. LAUF | Tue 22 Dec 17:30 CET (DE) | 8K EXCLUSIVE | DE: DPLUS PPV 3"
+    ev, _ = parse_event(ski, now)
+    assert titles(ev, guess_sport(ski), "")[0] == "Ski Alpin: Courchevel – Slalom, 1. Lauf"
+    hb = "LIVE | THSV EISENACH - HSG WETZLAR | Tue 22 Dec 18:45 CET (DE) | 8K EXCLUSIVE | DE: DYN PPV 4"
+    ev, _ = parse_event(hb, now)
+    assert titles(ev, guess_sport(hb), "")[0] == "Handball: THSV Eisenach - HSG Wetzlar"
+    darts = "Live | Darts-WM | Tag 11 (Session 2) (Originalkommentar) | Paddy Power World Darts Championship | DE: DAZN PPV 3"
+    ev = parse_undated(darts)
+    assert titles(ev, "Darts", "")[0] == "Darts-WM – Tag 11 (Session 2)"
+
+
+def test_numbered_name_beats_brand_only_provider_id():
+    from xtream_epg.matcher import ProviderChannel, SourceIndex, find_candidates, less_specific_id
+    assert less_specific_id("daznbar1", "DAZN.de") and not less_specific_id("sport1", "Sport1.de")
+    assert not less_specific_id("daserste", "DasErste.de")
+    src = SourceIndex(0, "s", ids={"dazn.de": "DAZN.de", "dazn1.de": "DAZN1.de"},
+                      names={"dazn": ["DAZN.de"], "dazn1": ["DAZN1.de"]})
+    groups, _ = find_candidates([ProviderChannel(1, "DE: DAZN BAR 1 HEVC", epg_id="DAZN.de", hint="de")], [src])
+    assert [c.src_id for c in groups[0].cands.values()] == ["DAZN1.de"]
+    # ohne Namenstreffer bleibt die ID
+    src2 = SourceIndex(0, "s", ids={"dazn.de": "DAZN.de"}, names={"dazn": ["DAZN.de"]})
+    groups, _ = find_candidates([ProviderChannel(1, "DE: DAZN BAR 1 HEVC", epg_id="DAZN.de", hint="de")], [src2])
+    assert [c.src_id for c in groups[0].cands.values()] == ["DAZN.de"]
+
+
+def test_overlapping_copies_in_one_source(tmp_path):
+    """Anbieter-EPG mit zwei versetzten Fassungen desselben Programms -> keine zwei Sendungen gleichzeitig."""
+    def p(h1, m1, h2, m2, title):
+        return (f'<programme start="20261218{h1:02d}{m1:02d}00 +0000" stop="20261218{h2:02d}{m2:02d}00 +0000" '
+                f'channel="pro7.a"><title>{title}</title></programme>')
+    data = ('<?xml version="1.0" encoding="UTF-8"?><tv><channel id="pro7.a"><display-name>ProSieben</display-name>'
+            '</channel>' + p(12, 0, 13, 0, "Simpsons") + p(13, 0, 14, 0, "Galileo") + p(14, 0, 15, 0, "TV total")
+            + p(12, 20, 13, 20, "Simpsons") + p(13, 20, 14, 20, "Galileo") + p(15, 0, 16, 0, "Film")
+            + '</tv>').encode()
+    _, rep = build(tmp_path, [data], [chan(1, "DE: ProSieben")])
+    root = ET.parse(tmp_path / "out.xml").getroot()
+    titles = [(e.get("start")[:12], e.findtext("title")) for e in root.iter("programme")]
+    assert titles == [("202612181200", "Simpsons"), ("202612181300", "Galileo"), ("202612181400", "TV total"),
+                      ("202612181500", "Film")]

@@ -42,7 +42,7 @@ _TZ = {**dict.fromkeys(("cet", "cest", "mez", "mesz"), "Europe/Berlin"),
 
 _WD = (r"(?:\b(?P<wd>mon|tue|wed|thu|fri|sat|sun|mo|di|mi|do|fr|sa|so)"
        r"(?:day|sday|nesday|rsday|urday|ntag|nstag|ttwoch|nnerstag|eitag|mstag|nnabend|s|r|rs|urs)?\.?,?\s+)?")
-_TIME = r"(?:um\s+|@\s*|at\s+)?(?P<h>\d{1,2})[:.h](?P<mi>\d{2})\s*(?P<ap>[ap]\.?m\.?)?\s*(?:uhr\s*)?(?P<tz>[a-z]{2,4}\b)?"
+_TIME = r"(?:um\s+|@\s*|at\s+)?(?P<h>\d{1,2})[:.h](?P<mi>\d{2})\s*(?P<ap>[ap]\.?m\.?)?\s*(?:uhr\s*)?\(?(?P<tz>[a-z]{2,4}\b)?\)?"
 _DATE_PATTERNS = [
     # "Fri 18 Dec 14:50 CET", "18. Dez 2026 20:15"
     re.compile(_WD + r"(?P<d>\d{1,2})\.?\s+(?P<mon>[a-zä]{3})[a-zä]*\.?\s+(?:(?P<y>\d{4})\s+)?" + _TIME, re.I),
@@ -50,8 +50,8 @@ _DATE_PATTERNS = [
     re.compile(_WD + r"(?P<mon>[a-zä]{3})[a-zä]*\.?\s+(?P<d>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(?P<y>\d{4})\s+)?" + _TIME, re.I),
     # "Sa 19.12. 20:30", "19.12.2026 um 20:30 Uhr"
     re.compile(_WD + r"(?P<d>\d{1,2})\.(?P<m>\d{1,2})\.(?P<y>\d{2,4})?,?\s+" + _TIME, re.I),
-    # "2026-12-19 20:30"
-    re.compile(r"(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})[ T]" + _TIME, re.I),
+    # "2026-12-19 20:30", "2026-12-22 | 00:30 (GMT)"
+    re.compile(r"(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})(?:[ T]|\s*[|│┃·,]\s*)" + _TIME, re.I),
 ]
 _STATUS = re.compile(r"^(?P<s>live|next|upcoming|now|soon|coming up|replay|ended|finished|jetzt|gleich|demnächst)"
                      r"(?:\s*[:\-–]\s*|$)", re.I)
@@ -68,7 +68,8 @@ _JUNK_RE = re.compile(r"^\d+(?:fps|p|k)$", re.I)
 _ABBR = {"ufc", "bbc", "nba", "nfl", "nhl", "mlb", "wwe", "aew", "pfl", "fc", "sc", "sv", "vfb", "vfl", "bvb", "psg", "usa",
          "uk", "wm", "em", "dfb", "uefa", "fifa", "ehf", "ihf", "f1", "f2", "gp", "tsg", "rb", "ac", "ssc", "afc",
          "ii", "iii", "iv", "ncaa", "pdc", "ny", "tv", "ppv", "dfl", "atp", "wta", "mma", "ko", "cf", "cd",
-         "ud", "sd", "us", "dyn", "bkfc", "ksw", "ibf", "wbc", "wba", "wbo", "ufc", "nrl", "afl", "ipl"}
+         "ud", "sd", "us", "dyn", "bkfc", "ksw", "ibf", "wbc", "wba", "wbo", "ufc", "nrl", "afl", "ipl", "hsg",
+         "thsv", "tvb", "thw", "hc", "ehc", "ev", "esv", "sg", "dhfk", "mt", "chl"}
 _SMALL = {"vs", "vs.", "v", "v.", "und", "and", "de", "del", "der", "die", "das", "of", "the", "um", "im", "in", "at",
           "von", "zu", "gegen", "en", "et"}
 
@@ -209,8 +210,9 @@ def _segments(name: str, m, channel: str) -> tuple[str, str, list[str]]:
     for seg in _SEP.split(name):
         seg_start = name.find(seg, pos)
         pos = max(pos, seg_start + len(seg))
-        if m is not None and seg_start <= m.start() < seg_start + max(len(seg), 1):  # Datum aus dem Segment entfernen
-            seg = (name[seg_start:m.start()] + " " + name[m.end():seg_start + len(seg)])
+        seg_end = seg_start + max(len(seg), 1)
+        if m is not None and seg_start < m.end() and m.start() < seg_end:  # Datum (auch ueber "|" hinweg) entfernen
+            seg = name[seg_start:max(seg_start, m.start())] + " " + name[min(seg_end, m.end()):seg_start + len(seg)]
             seg = re.sub(r"\(\s*[A-Za-z]{2,3}\s*\)", " ", seg)
         seg = seg.strip(" -–:,·")
         if not seg:
@@ -246,13 +248,23 @@ def when_label(dt: datetime, local: str = "Europe/Berlin") -> str:
     return f"{('Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So')[when.weekday()]}. {when:%d.%m. %H:%M}"
 
 
+_NOISE = re.compile(r"\s*\((?:original ?kommentar|original commentary|ohne kommentar|multi ?audio)\)", re.I)
+
+
 def titles(ev: Event, sport: str = "", league: str = "") -> tuple[str, str]:
     """-> (Titel der Sendung, Kern ohne Sportart). Viele Player zeigen nur den Titel - deshalb stehen Sportart und
     Wettbewerb dort: "Rugby: Stade Français - Northampton Saints – Champions Cup". Titel mit eigenem Vorspann
     ("UFC 310: Pantoja vs Asakura") bleiben unveraendert."""
-    core = ev.title
+    core = _NOISE.sub("", ev.title).strip()
     if league and league.lower() not in core.lower() and core.lower() not in league.lower():
         core = f"{core} – {league}"
+    elif not league and ev.sub:  # ohne bekannte Liga: Angaben des Anbieters ("Courchevel – Slalom, 1. Lauf")
+        extra: list[str] = []
+        for part in (_NOISE.sub("", p).strip() for p in ev.sub.split(" · ")):
+            if part and part.lower() not in core.lower() and len(", ".join(extra + [part])) <= 45:
+                extra.append(part)
+        if extra:
+            core = f"{core} – {', '.join(extra)}"
     if sport and ":" not in ev.title and sport.lower() not in ev.title.lower():
         return f"{sport}: {core}", core
     return core, core

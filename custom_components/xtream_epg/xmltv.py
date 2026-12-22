@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gzip
 import logging
+from bisect import bisect_left, insort
 import os
 import re
 import uuid
@@ -283,6 +284,17 @@ def _is_duplicate(seen: dict[int, str], minute: int, title_key: str) -> bool:
     return any(seen.get(minute + d) == title_key for d in range(-DUP_MINUTES, DUP_MINUTES + 1) if d)
 
 
+OVERLAP_TOLERANCE = 300  # Sekunden: kleine Ueberschneidungen (gerundete Zeiten) sind normal
+
+
+def _overlaps(taken: list[tuple[float, float]], start: float, stop: float) -> bool:
+    """Ragt [start, stop) deutlich in eine schon geschriebene Sendung (sortierte Liste)?"""
+    i = bisect_left(taken, (start, stop))
+    if i and taken[i - 1][1] > start + OVERLAP_TOLERANCE:
+        return True
+    return i < len(taken) and taken[i][0] < stop - OVERLAP_TOLERANCE
+
+
 def _attr(value: str) -> bytes:
     return escape(xml_text(value), {'"': "&quot;"}).encode("utf-8")
 
@@ -320,6 +332,9 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
         wmap = wanted[si]
         snapshot = dict(covered)  # Abdeckung durch hoeher priorisierte Quellen
         starts: dict[str, dict[int, str]] = {}  # Kanal -> {Startminute: Titel} (Doppel-Eintraege der Quelle)
+        # Kanal -> geschriebene Zeitraeume dieser Quelle: manche Quellen (auch Anbieter-EPGs) fuehren zwei versetzte
+        # Fassungen desselben Programms - sonst stuenden zwei Sendungen gleichzeitig im EPG
+        taken: dict[str, list[tuple[float, float]]] = {}
         written = 0
         seen = [0]
         label = (labels or {}).get(si, f"#{si}")
@@ -360,6 +375,10 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
                         seen_starts = starts.setdefault(oid, {})
                         if _is_duplicate(seen_starts, minute, title_key):
                             continue  # "14:29 The Iris Affair" zweimal + "14:30 The Iris Affair"
+                        span = (o_start.timestamp(), (o_stop or o_start).timestamp())
+                        oid_taken = taken.setdefault(oid, [])
+                        if _overlaps(oid_taken, *span):
+                            continue
                         if not prepared:
                             prepared = True
                             body = _checked(block, checker, compact)
@@ -412,6 +431,7 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
                         written += count
                         pc = per_channel.setdefault(oid, {})
                         pc[si] = pc.get(si, 0) + count
+                        insort(oid_taken, span)
                         end = o_stop or o_start
                         if covered.get(oid, end) <= end:
                             covered[oid] = end

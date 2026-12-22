@@ -83,6 +83,8 @@ LEAGUES: list[tuple[str, str, re.Pattern, str]] = [(p, n, re.compile(r, re.I), s
     ("football/college-football", "College Football", r"college football|\bncaa ?f\b|ncaa football", "football"),
     ("basketball/nbl", "NBL", r"\bnbl\b", "basketball"),
     ("hockey/nhl", "NHL", r"\bnhl\b", "hockey"),
+    ("ol/oln", "Oberliga Nord", r"eishockey[- ]oberliga|oberliga nord (?:eishockey|hockey)", "hockey"),  # Fussball hat auch eine
+    ("ol/chl", "Champions Hockey League", r"\bchl\b|champions hockey league", "hockey"),
     ("ol/del2", "DEL2", r"(?-i:\bDEL\s?-?2\b)|\bdel2\b", "hockey"),
     # "DEL" nur in Grossbuchstaben - "del" ist Spanisch ("Copa del Rey", "Resumen del partido"); und nicht mitten in
     # einem Titel in Grossbuchstaben ("EL REGRESO DEL GATO", "LA BANDA DEL ANTRAX")
@@ -132,7 +134,7 @@ _SPORT_GUESS = [(re.compile(r, re.I), sp) for r, sp in (
     (r"\b(?:feldhockey|hallenhockey|hockey[- ]?bundesliga|fih|hockey pro league|field hockey)\b", "Hockey"),
     (r"\b(?:eishockey|ice hockey|hockey|nhl|ahl|khl|del2?|ice tigers|eisbären|pinguins)\b", "Eishockey"),
     (r"\b(?:basketball|nba|wnba|bbl|euroleague|eurocup|baskets|ncaab)\b", "Basketball"),
-    (r"\b(?:handball|ehf|hbl)\b", "Handball"),
+    (r"\b(?:handball|ehf|hbl|hsg|thsv|tvb|thw|dhfk|füchse berlin|rhein-neckar löwen|mt melsungen)\b", "Handball"),
     (r"\b(?:volleyball|volley|superlega|cev)\b", "Volleyball"),
     (r"\b(?:tennis|atp|wta|davis cup|wimbledon|roland garros|us open)\b", "Tennis"),
     (r"\b(?:nfl|ncaaf|super bowl|american football)\b", "American Football"),
@@ -141,6 +143,8 @@ _SPORT_GUESS = [(re.compile(r, re.I), sp) for r, sp in (
      "Motorsport"),
     (r"\b(?:golf|pga|lpga|dp world tour|ryder cup|liv golf)\b", "Golf"),
     (r"\b(?:cycling|radsport|tour de|giro|vuelta|cyclocross|bahnrad)\b", "Radsport"),
+    (r"\b(?:ski alpin|alpine skiing|slalom|riesenslalom|abfahrt|super-?g|alpine kombination|downhill|giant slalom)\b",
+     "Ski Alpin"),
     (r"\b(?:ski|biathlon|skispringen|ski jumping|langlauf|rodeln|bobsport|eiskunstlauf|figure skating|snowboard|"
      r"eisschnelllauf)\b", "Wintersport"),
     (r"\b(?:cricket|ipl|t20|test match)\b", "Cricket"),
@@ -419,7 +423,7 @@ def _season(dt: datetime) -> int:
 
 
 # Ligen mit festem OpenLigaDB-Kuerzel; Darts-Turniere werden aus der Ligenliste gesucht (wechseln staendig)
-_OL_FIXED = {"ol/del": "del", "ol/del2": "del2", "soccer/ger.1": "bl1", "soccer/ger.2": "bl2",
+_OL_FIXED = {"ol/del": "del", "ol/del2": "del2", "ol/oln": "oln", "ol/chl": "chl", "soccer/ger.1": "bl1", "soccer/ger.2": "bl2",
              "soccer/ger.dfb_pokal": "dfb", "soccer/uefa.champions": "ucl"}
 _OL_DARTS = re.compile(r"^pdc", re.I)
 MAX_DARTS_LEAGUES = 40
