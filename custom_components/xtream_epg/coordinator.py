@@ -38,6 +38,8 @@ from .const import (
 from .engine import run_build
 from .matcher import normalize
 from .net import InvalidDownload, ResponseTooLarge, check_xmltv, get_safe, is_transient
+from .lineup_manager import Lineup
+from .quality_check import QualityChecker
 from .sports import fetch_fixtures
 from .util import describe_error, is_valid_source, redact_url
 from .xtream import XtreamAuthError, XtreamClient, XtreamError
@@ -47,7 +49,8 @@ MAX_DOWNLOAD_BYTES = 1024**3  # 1 GiB pro Quelle
 # Anteil der Phasen am Gesamtfortschritt (Prozent von/bis)
 STAGES = {
     "playlist": (0, 4), "download": (4, 34), "sports": (34, 35), "index": (35, 42), "match": (42, 47),
-    "probe": (47, 70), "decide": (70, 72), "build": (72, 97), "compress": (97, 100),
+    "probe": (47, 70), "decide": (70, 72), "build": (72, 93), "compress": (93, 95),
+    "lineup": (95, 100),  # Playlist: Filme/Serien laden, Sender zusammenstellen, Playlist-EPG schreiben
 }
 MAX_SOURCES = 30
 MAX_URL_LEN = 2048
@@ -92,6 +95,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self._lock = asyncio.Lock()
+        self.quality = QualityChecker(self)
+        self.lineup = Lineup(self)
         self.channels: list[dict[str, Any]] = []
         self.categories: list[list[str]] = []  # [[category_id, name], ...] in Anbieter-Reihenfolge
         self.overrides: dict[str, str] = {}
@@ -113,6 +118,9 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.debug_path = os.path.join(base, f"{entry.entry_id}_debug.md")
         self._statuses: list[dict[str, Any]] = []
         self._failures = 0  # fehlgeschlagene Laeufe in Folge (fuer den Reparatur-Hinweis)
+        self._fresh_channels = False  # Kanalliste in diesem Lauf frisch vom Anbieter
+        self.account: dict[str, Any] = {}  # Konto beim Anbieter: Ablauf, Verbindungen (je Lauf abgefragt)
+        self.storage: dict[str, int] = {}  # Speicherbedarf in Bytes je Teil
         self._unsub_start: CALLBACK_TYPE | None = None
         self._have_output = False  # EPG-Dateien beim Laden vorhanden (fuer async_start, ohne I/O im Event-Loop)
         # Live-Statistik des laufenden Builds (Panel): run = ganzer Lauf, now = aktuelle Phase
@@ -121,6 +129,10 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._t_run = 0.0
         self._t_stage = 0.0
         self._stage_times: dict[str, float] = {}
+
+    @property
+    def session(self) -> aiohttp.ClientSession:
+        return self._session
 
     # ---------- Persistenz ----------
     async def async_load(self) -> None:
@@ -134,6 +146,12 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.sources = stored.get("sources") or self._sources_from_options()
         self.excluded_categories = set(stored.get("excluded_categories", []))
         self.data = stored.get("stats") or {}
+        self.account = stored.get("account") or {}
+        await self.quality.async_load()
+        await self.lineup.async_load()
+        if not self.account and self.lineup.provider:  # bis zum ersten Lauf: Stand aus der Playlist
+            self.account = dict(self.lineup.provider)
+        await self.async_update_storage()
         self._have_output = await self.hass.async_add_executor_job(
             lambda: os.path.isfile(self.epg_path) and os.path.isfile(self.gz_path))
 
@@ -152,6 +170,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _snapshot(self) -> dict[str, Any]:
         return {"channels": self.channels, "categories": self.categories, "overrides": self.overrides,
+                "account": self.account,
                 "sources": self.sources, "excluded_categories": sorted(self.excluded_categories),
                 "stats": self.data}
 
@@ -162,6 +181,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Ausstehende Aenderungen sofort schreiben (beim Entladen) - sonst liest ein Reload kurz nach einem
         Lauf den alten Stand und baut unnoetig alles neu."""
         await self._store.async_save(self._snapshot())
+        await self.quality.async_flush()
+        await self.lineup.async_flush()
 
     # ---------- Quellenverwaltung (Panel) ----------
     def _source_names(self) -> dict[str, str]:
@@ -368,6 +389,10 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "urls": self.urls,
             "source_config": self.source_list(),
             "excluded_categories": sorted(self.excluded_categories),
+            "quality": self.quality.state,
+            "lineup": self.lineup.state,
+            "auto_excluded": sorted(self.lineup.auto_excluded()),
+            "system": {"storage": self.storage, "account": self.account, "playlist": self.lineup.summary()},
         }
 
     # ---------- URLs ----------
@@ -546,15 +571,19 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._statuses = []
             self._run, self._now, self._stage_times = {}, {}, {}
             self._t_run = self._t_stage = time.monotonic()
+            self._fresh_channels = False
             try:
                 result = await self._build()
             except (UpdateFailed, ConfigEntryAuthFailed) as err:
                 if not self._cancel.is_set():  # Abbruch durch Reload: letzten echten Report behalten
                     await self.hass.async_add_executor_job(self._write_failure_debug, str(err) or type(err).__name__)
                     self._note_failure(str(err) or type(err).__name__)
+                    self._lineup_after_failure()
                 raise
             except Exception as err:  # noqa: BLE001 - unerwarteter Fehler: trotzdem Debug-Report schreiben
                 _LOGGER.exception("EPG-Lauf mit unerwartetem Fehler abgebrochen")
+                if not self._cancel.is_set():
+                    self._lineup_after_failure()
                 msg = f"Interner Fehler: {type(err).__name__}: {describe_error(err)}"
                 if not self._cancel.is_set():
                     await self.hass.async_add_executor_job(self._write_failure_debug, msg)
@@ -571,6 +600,29 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # Entitaeten (Status-Sensor) immer aktualisieren - HA tut das bei Fehler-auf-Fehler nicht selbst,
                 # sonst bliebe der Status nach dem 2. Fehlschlag auf "laeuft" stehen
                 self.hass.loop.call_soon(self.async_update_listeners)
+
+    async def _run_lineup(self) -> None:
+        """Playlist im Lauf bauen (Fehler darin brechen das EPG nicht ab - die Playlist meldet sie selbst)."""
+        if not self.lineup.cfg["enabled"]:
+            return
+        self._set_progress("lineup", 0, "Filme und Serien laden")
+        await self.lineup.async_after_build(
+            progress=lambda frac, detail: self._set_progress("lineup", frac, detail))
+
+    @callback
+    def _schedule_lineup(self) -> None:
+        """Filme/Serien laden und Playlist bauen, ohne das EPG aufzuhalten."""
+        if self.lineup.cfg["enabled"]:
+            self.config_entry.async_create_background_task(
+                self.hass, self.lineup.async_after_build(), "xtream_epg_lineup")
+
+    @callback
+    def _lineup_after_failure(self) -> None:
+        """EPG gescheitert, die Senderliste kam aber frisch vom Anbieter: Playlist trotzdem aktualisieren -
+        neue oder entfernte Sender sollen nicht bis zum naechsten erfolgreichen Lauf warten."""
+        if self._fresh_channels:
+            self._save()  # neue Kanalliste auch ueber einen Neustart behalten
+            self._schedule_lineup()
 
     @property
     def issue_id(self) -> str:
@@ -604,9 +656,32 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except OSError:
             _silent_remove(tmp)
 
+    async def async_update_storage(self) -> None:
+        """Speicherbedarf fuer die Uebersicht (im Executor - der Cache kann viele Dateien haben)."""
+        lu = self.lineup
+        files = {"epg": self.epg_path, "epg_gz": self.gz_path, "report": self.report_path, "debug": self.debug_path,
+                 "playlist": lu.path, "vod": lu.vod_path, "playlist_epg": lu.epg_path,
+                 "playlist_epg_gz": lu.epg_path + ".gz"}
+        self.storage = await self.hass.async_add_executor_job(
+            _storage, files, {"cache": self.cache_dir, "logos": lu.logo_dir})
+
+    async def fetch_account(self) -> None:
+        """Ablaufdatum und Verbindungen - nur fuer die Anzeige, ein Fehler stoert den Lauf nicht."""
+        try:
+            info = (await self.client.authenticate()).get("user_info") or {}
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - nur Anzeige
+            _LOGGER.debug("Kontodaten nicht abrufbar: %s", describe_error(err))
+            return
+        self.account = {k: info.get(k) for k in ("status", "exp_date", "max_connections", "active_cons",
+                                                  "created_at", "is_trial")}
+        self.account["checked"] = dt_util.utcnow().isoformat(timespec="seconds")
+
     async def _build(self) -> dict[str, Any]:
         t0 = time.monotonic()
         self._set_progress("playlist", 0, "Kanalliste vom Anbieter laden")
+        await self.fetch_account()
         try:
             raw = await self.client.live_streams()
         except XtreamAuthError as err:
@@ -619,9 +694,11 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.channels = [
                 {"id": s.get("stream_id"), "name": s.get("name") or "",
                  "epg": s.get("epg_channel_id") or "", "icon": s.get("stream_icon") or "",
-                 "cat": str(s.get("category_id") or "")}
+                 "cat": str(s.get("category_id") or ""),
+                 "arch": _int(s.get("tv_archive")), "archd": _int(s.get("tv_archive_duration"))}
                 for s in raw if isinstance(s, dict)
             ]
+            self._fresh_channels = True
             self._set_progress("playlist", 0.6, "Kategorien laden", {"run": {"channels": len(self.channels)}})
             try:
                 cats = await self.client.live_categories()
@@ -688,6 +765,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if path:
                 sources.append({**info, "path": path})
         await self.hass.async_add_executor_job(_cleanup_cache, self.cache_dir, self.config_entry.entry_id, keep)
+        await self.lineup.async_update_excluded()  # nur Kategorien der Playlist-Laender brauchen ein EPG
         if not sources:
             raise UpdateFailed("Keine EPG-Quelle verfuegbar")
 
@@ -710,7 +788,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             stats = await self.hass.async_add_executor_job(partial(
                 run_build, channels=self.channels, sources=sources, overrides=dict(self.overrides),
                 opts=opts, out_path=self.epg_path, gz_path=self.gz_path, report_path=self.report_path,
-                categories=list(self.categories), excluded_categories=frozenset(self.excluded_categories),
+                categories=list(self.categories),
+                excluded_categories=frozenset(self.excluded_categories | self.lineup.auto_excluded()),
                 progress=self._progress_threadsafe, debug_path=self.debug_path, meta=await self._meta(),
                 fixtures=fixtures,
                 configured_urls=[s["url"] for s in self.sources if s.get("url")],
@@ -726,6 +805,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             built.get(st["order"], {**st, "channels": 0, "programmes_used": 0, "matched": 0}) for st in statuses
         ]
         stats["categories"] = len(self.categories)
+        await self._run_lineup()  # Teil des Laufs: ein Fortschritt fuer EPG und Playlist
         stats["duration"] = round(time.monotonic() - t0)
         stats["last_update"] = dt_util.utcnow().isoformat()
         stats["config_sig"] = self.config_signature()
@@ -736,9 +816,28 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         stats["stage_seconds"] = times
         self.data = stats
         self._save()
+        await self.async_update_storage()
         _LOGGER.info("EPG fertig: %s%% Abdeckung (%s Kanaele, %s Programme)",
                      stats["coverage"], stats["unique_channels"], stats["programmes"])
         return stats
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _storage(files: dict[str, str], dirs: dict[str, str]) -> dict[str, int]:
+    sizes = {key: _file_size(path) for key, path in files.items()}
+    for key, top in dirs.items():
+        total = 0
+        for root, _dirs, names in os.walk(top):
+            total += sum(_file_size(os.path.join(root, n)) for n in names)
+        sizes[key] = total
+    sizes["total"] = sum(sizes.values())
+    return sizes
 
 
 def _file_size(path: str) -> int:

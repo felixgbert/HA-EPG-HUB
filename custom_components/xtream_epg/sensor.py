@@ -8,8 +8,9 @@ from typing import Any
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription, SensorStateClass
 from homeassistant.util import dt as dt_util
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE
-from homeassistant.core import HomeAssistant
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfInformation
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -22,6 +23,7 @@ from .coordinator import XtreamEpgCoordinator
 class XtreamSensorDescription(SensorEntityDescription):
     value_fn: Callable[[XtreamEpgCoordinator], Any]
     attrs_fn: Callable[[XtreamEpgCoordinator], dict[str, Any]] | None = None
+    push: bool = False  # auch zwischen den Laeufen aktualisieren (Playlist, Player-Abrufe)
 
 
 def _d(c: XtreamEpgCoordinator) -> dict[str, Any]:
@@ -45,6 +47,23 @@ def _state_attrs(c: XtreamEpgCoordinator) -> dict[str, Any]:
             "sources_with_problems": failed, "last_update": _d(c).get("last_update")}
 
 
+def _pl(c: XtreamEpgCoordinator) -> dict[str, Any]:
+    return c.lineup.summary()
+
+
+def _ts(value: Any) -> Any:
+    """Unix-Zeit (Anbieter) oder ISO-Text -> datetime."""
+    if value in (None, "", "null"):
+        return None
+    if str(value).isdigit():
+        return dt_util.utc_from_timestamp(int(value))
+    return dt_util.parse_datetime(str(value))
+
+
+def _mb(n: Any) -> float | None:
+    return round(n / 1_000_000, 1) if isinstance(n, int) else None
+
+
 SENSORS = (
     XtreamSensorDescription(
         key="status", translation_key="status", device_class=SensorDeviceClass.ENUM,
@@ -65,6 +84,29 @@ SENSORS = (
     XtreamSensorDescription(
         key="programmes", translation_key="programmes", state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda c: _d(c).get("programmes"),
+    ),
+    XtreamSensorDescription(
+        key="playlist_channels", translation_key="playlist_channels", state_class=SensorStateClass.MEASUREMENT,
+        push=True, value_fn=lambda c: _pl(c).get("live"),
+        attrs_fn=lambda c: {k: _pl(c).get(k) for k in ("events", "groups", "vod", "series", "with_epg", "countries",
+                                                        "generated")} | {"provider_channels": len(c.channels)},
+    ),
+    XtreamSensorDescription(
+        key="storage", translation_key="storage", device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.MEGABYTES, suggested_display_precision=0,
+        entity_category=EntityCategory.DIAGNOSTIC, push=True,
+        value_fn=lambda c: _mb(c.storage.get("total")),
+        attrs_fn=lambda c: {f"{k}_mb": _mb(v) for k, v in c.storage.items() if k != "total"},
+    ),
+    XtreamSensorDescription(
+        key="account_expiry", translation_key="account_expiry", device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda c: _ts(c.account.get("exp_date")),
+        attrs_fn=lambda c: {k: c.account.get(k) for k in ("status", "max_connections", "active_cons", "checked")},
+    ),
+    XtreamSensorDescription(
+        key="player_access", translation_key="player_access", device_class=SensorDeviceClass.TIMESTAMP, push=True,
+        value_fn=lambda c: _ts((_pl(c).get("access") or {}).get("last")),
+        attrs_fn=lambda c: {"requests": (_pl(c).get("access") or {}).get("count")},
     ),
 )
 
@@ -96,6 +138,15 @@ class XtreamSensor(CoordinatorEntity[XtreamEpgCoordinator], SensorEntity):
         if self.entity_description.key == "status":
             return True
         return bool(self.coordinator.data) or super().available
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self.entity_description.push:
+            self.async_on_remove(async_dispatcher_connect(self.hass, self.coordinator.signal, self._pushed))
+
+    @callback
+    def _pushed(self) -> None:
+        self.async_write_ha_state()
 
     @property
     def native_value(self) -> Any:

@@ -105,6 +105,18 @@
       },
       "programmes": {
         "name": "Programmes"
+      },
+      "playlist_channels": {
+        "name": "Playlist channels"
+      },
+      "storage": {
+        "name": "Storage used"
+      },
+      "account_expiry": {
+        "name": "Provider account expires"
+      },
+      "player_access": {
+        "name": "Last player access"
       }
     },
     "button": {

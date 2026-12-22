@@ -11,10 +11,13 @@ const STAGE = {
   sports: "Spielpläne laden",
   build: "EPG erstellen",
   compress: "Komprimieren",
+  lineup: "Playlist bauen",
 };
-const STAGE_ORDER = ["playlist", "download", "sports", "index", "match", "probe", "decide", "build", "compress"];
+const STAGE_ORDER = ["playlist", "download", "sports", "index", "match", "probe", "decide", "build", "compress", "lineup"];
 const SRC_STATUS = { ok: "OK", unchanged: "OK (unverändert)", cached: "Cache (Download fehlgeschlagen)", failed: "Fehlgeschlagen" };
-const TABS = [["overview", "Übersicht"], ["sources", "Quellen"], ["channels", "Kanäle"], ["debug", "Debug"]];
+// Hauptbereiche zuerst; das EPG ist Mittel zum Zweck und steht unter "Details"
+const TABS = [["lineup", "Playlist"], ["overview", "Status"], ["sources", "EPG-Quellen", true], ["channels", "EPG-Zuordnung", true], ["quality", "Bildqualität", true], ["debug", "Debug", true]];
+const TAB_KEY = "xtream_epg_tab2"; // neuer Schluessel: nach dem Umbau startet jeder einmal in der Playlist
 const FILTERS = [
   ["all", "Alle"],
   ["ok", "Mit EPG"],
@@ -45,6 +48,39 @@ const REASON = {
 };
 const hhmm = (sec) => new Date(sec * 1000).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const MAX_ROWS = 1500;
+const CC_NAME = {
+  de: "Deutschland", at: "Österreich", ch: "Schweiz", uk: "Großbritannien", us: "USA", es: "Spanien", fr: "Frankreich",
+  it: "Italien", nl: "Niederlande", pl: "Polen", tr: "Türkei", pt: "Portugal", ca: "Kanada", ar: "Arabisch",
+  ex: "Ex-Jugoslawien", ru: "Russland", in: "Indien", latam: "Lateinamerika", mx: "Mexiko", br: "Brasilien",
+  se: "Schweden", dk: "Dänemark", no: "Norwegen", fi: "Finnland", is: "Island", be: "Belgien", ie: "Irland",
+  gr: "Griechenland", cz: "Tschechien", sk: "Slowakei", hu: "Ungarn", ro: "Rumänien", bg: "Bulgarien",
+  hr: "Kroatien", rs: "Serbien", si: "Slowenien", ba: "Bosnien", mk: "Nordmazedonien", al: "Albanien",
+  ua: "Ukraine", il: "Israel", ir: "Iran", ku: "Kurdisch", af: "Afghanistan", pk: "Pakistan", ph: "Philippinen",
+  id: "Indonesien", au: "Australien", nz: "Neuseeland", za: "Südafrika", afr: "Afrika", asia: "Asien",
+  nordic: "Skandinavien", lu: "Luxemburg", lt: "Litauen", lv: "Lettland", ee: "Estland", am: "Armenien",
+};
+const ccName = (cc) => CC_NAME[cc] || cc.toUpperCase();
+const LANG_NAME = {
+  DE: "Deutsch", EN: "Englisch", ES: "Spanisch", FR: "Französisch", IT: "Italienisch", TR: "Türkisch", PT: "Portugiesisch",
+  NL: "Niederländisch", PL: "Polnisch", AR: "Arabisch", IN: "Indisch", LATAM: "Latino", NORDIC: "Skandinavisch",
+  SE: "Schwedisch", DK: "Dänisch", NO: "Norwegisch", FI: "Finnisch", IS: "Isländisch", GR: "Griechisch", RO: "Rumänisch",
+  RU: "Russisch", AL: "Albanisch", EX: "Ex-Jugoslawien", BG: "Bulgarisch", HU: "Ungarisch", KU: "Kurdisch", IR: "Persisch",
+  IL: "Hebräisch", PH: "Philippinisch", AFR: "Afrika", ASIA: "Asiatisch", PK: "Pakistanisch", SO: "Somali", BE: "Belgien",
+  MT: "Maltesisch", CZ: "Tschechisch", SK: "Slowakisch", HR: "Kroatisch", UA: "Ukrainisch", BR: "Brasilianisch",
+};
+const langName = (l) => LANG_NAME[l] || l;
+const L_ROWS = 400;
+const Q_MAX = 500; // Sender pro Prüfung (wie MAX_CHECK im Backend)
+const Q_ROWS = 300;
+const Q_VERDICT = {
+  lower: ["bad", "Schlechter als im Namen"],
+  higher: ["run", "Besser als im Namen"],
+  untagged: ["", "Name ohne Angabe"],
+  match: ["ok", "Stimmt"],
+  err: ["warn", "Nicht prüfbar"],
+  open: ["", "Ungeprüft"],
+};
+const Q_FILTERS = [["all", "Alle"], ...Object.entries(Q_VERDICT).map(([k, v]) => [k, v[1]])];
 
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -60,6 +96,14 @@ function ago(iso) {
   const rel = s < 60 ? "gerade eben" : s < 3600 ? `vor ${Math.round(s / 60)} min` : s < 86400 ? `vor ${Math.round(s / 3600)} h` : `vor ${Math.round(s / 86400)} Tagen`;
   return `${d.toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" })} (${rel})`;
 }
+
+// nur die relative Zeit: "vor 10 min" (fuer knappe Kacheln; das Datum steht im Tooltip)
+function rel(iso) {
+  if (!iso) return "–";
+  const s = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+  return s < 60 ? "gerade eben" : s < 3600 ? `vor ${Math.round(s / 60)} min` : s < 86400 ? `vor ${Math.round(s / 3600)} h` : `vor ${Math.round(s / 86400)} Tagen`;
+}
+const size = (b) => (b == null ? "–" : b < 1e6 ? "<1 MB" : b >= 1e9 ? `${(b / 1e9).toLocaleString("de-DE", { maximumFractionDigits: 2 })} GB` : `${Math.round(b / 1e6).toLocaleString("de-DE")} MB`);
 
 function dur(sec) {
   if (sec == null) return "–";
@@ -136,6 +180,15 @@ const STYLES = `
   background:var(--app-header-background-color, var(--primary-color,#03a9f4)); color:var(--app-header-text-color,#fff); }
 .tabs button { background:transparent; color:inherit; border-radius:0; padding:10px 14px; opacity:.75; border-bottom:2px solid transparent; white-space:nowrap; }
 .tabs button[aria-selected=true] { opacity:1; border-bottom-color:currentColor; font-weight:500; }
+.tabs .tab-sep { align-self:center; margin:0 2px 0 10px; padding-left:12px; border-left:1px solid currentColor; font-size:11px; opacity:.6; text-transform:uppercase; letter-spacing:.05em; white-space:nowrap; }
+.tabs button.detail { font-size:13px; }
+.l-sec.box { border:1px solid var(--divider-color,#e0e0e0); border-radius:10px; padding:2px 12px; margin:8px 0; }
+.l-sec.box > summary { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; padding:10px 0; list-style:none; }
+.l-sec.box > summary::-webkit-details-marker { display:none; }
+.l-sec.box > summary::before { content:"▶"; font-size:10px; transition:transform .15s; }
+.l-sec.box[open] > summary::before { transform:rotate(90deg); }
+.l-sec.box > summary .sum { color:var(--secondary-text-color,#727272); font-size:13px; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.l-sec.box > .body { padding:0 0 12px; }
 .tabs .badge { display:inline-block; min-width:18px; margin-left:6px; padding:0 5px; border-radius:9px; font-size:11px; line-height:18px;
   background:var(--warn); color:#fff; text-align:center; }
 section { display:flex; flex-direction:column; gap:16px; min-width:0; }
@@ -193,6 +246,20 @@ td.num, th.num { text-align:right; white-space:nowrap; }
 .chip { border:1px solid var(--divider-color,#e0e0e0); background:transparent; color:var(--primary-text-color,#212121); border-radius:999px; padding:4px 12px; font-size:13px; }
 .chip.active { background:var(--primary-color,#03a9f4); color:var(--text-primary-color,#fff); border-color:var(--primary-color,#03a9f4); }
 .chip .n { opacity:.7; margin-left:4px; }
+.l-scopes { display:grid; gap:6px; margin-bottom:8px; }
+.l-h { margin:16px 0 6px; font-size:15px; font-weight:500; }
+.l-sec { margin:8px 0; } .l-sec > summary { cursor:pointer; padding:6px 0; }
+.l-foot { border-top:1px solid var(--divider-color,#e0e0e0); margin-top:12px; padding-top:8px; }
+.sys { margin-top:12px; } .sys h2 { margin-top:0; }
+.sys .rowline { font-size:13px; color:var(--secondary-text-color,#727272); margin-top:8px; }
+.l-scope { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.l-scope b { min-width:110px; font-weight:500; }
+.l-favs { display:grid; gap:4px; }
+.l-fav { display:grid; grid-template-columns:minmax(140px,220px) minmax(0,1fr) auto; gap:10px; align-items:center; padding:4px 0; border-top:1px solid var(--divider-color,#eee); }
+.l-fav-btn { display:flex; gap:2px; }
+.l-name { display:flex; gap:8px; align-items:center; min-width:0; }
+.l-name > div { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.l-logo { width:32px; height:32px; flex:none; border-radius:6px; background:var(--secondary-background-color,#eee); object-fit:contain; }
 .cat { border-bottom:1px solid var(--divider-color,#e0e0e0); }
 .cat-h { display:flex; align-items:center; gap:10px; padding:10px 4px; cursor:pointer; user-select:none; }
 .cat-h:hover { background:var(--secondary-background-color,#f5f5f5); }
@@ -246,10 +313,25 @@ tr.rej td { color:var(--secondary-text-color,#727272); }
 .toolbar button, .toolbar select { flex:none; }
 .table-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; max-width:100%; }
 .toolbar .short { display:none; }
+.l-grid { display:grid; grid-template-columns:110px minmax(0,1fr) auto; gap:6px 10px; align-items:center; }
+.l-grid code { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:var(--secondary-background-color,#f5f5f5); padding:4px 8px; border-radius:4px; font-size:12px; min-width:0; }
+.l-check { display:inline-flex; gap:6px; align-items:center; cursor:pointer; }
+.controls .l-check input { flex:none; min-width:0; width:auto; }
+.l-row select { min-width:0; max-width:100%; font:inherit; }
+.l-row { display:grid; grid-template-columns:minmax(0,2fr) 70px 70px minmax(0,1.4fr) auto; gap:10px; align-items:center; padding:6px 4px; border-top:1px solid var(--divider-color,#eee); font-size:14px; }
+.l-row.off { opacity:.5; } .l-row .sub { font-size:11px; color:var(--secondary-text-color,#727272); }
+.l-row > * { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.l-actions { display:flex; gap:4px; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
+.l-actions select { max-width:150px; }
+.cat-h .icon-btn { padding:0 6px; }
+@media (max-width:700px) { .l-grid { grid-template-columns:minmax(0,1fr) auto; } .l-grid .lab { grid-column:1 / -1; font-size:12px; }
+  .l-row { grid-template-columns:minmax(0,1fr) auto; } .l-row .opt { display:none; } }
+.q-table .pill { display:inline-block; } .q-table td { vertical-align:middle; }
 .row:focus-visible, .cat-h:focus-visible { outline:2px solid var(--primary-color,#03a9f4); outline-offset:-2px; }
 .row.open { background:var(--secondary-background-color,#f5f5f5); }
 @media (max-width:700px) {
-  .tabs { padding:0; gap:0; } .tabs button { padding:10px 4px; flex:1 1 auto; font-size:14px; }
+  .tabs { padding:0; gap:0; } .tabs button { padding:10px 6px; flex:1 0 auto; font-size:14px; }
+  .tabs .tab-sep { font-size:0; margin:0 4px; padding-left:4px; height:20px; }
   .tabs .badge { margin-left:3px; }
   .src-table .pill { white-space:normal; }
   .hint-item { align-items:flex-start; }
@@ -314,6 +396,19 @@ class XtreamEpgPanel extends HTMLElement {
     this._open = new Set();
     this._detail = new Set();
     this._narrow = false;
+    this._q = {}; // Bildqualität: Stream-ID -> Messung
+    this._qRev = null;
+    this._qFilter = "all";
+    this._qSearch = "";
+    this._qCat = "";
+    this._lu = null; // Playlist: Vorschau + Zugang
+    this._luOpen = new Set();
+    try {
+      this._luSec = JSON.parse(localStorage.getItem("xtream_epg_lu_sec") || "{}") || {};
+    } catch (e) {
+      this._luSec = {};
+    }
+    this._luSearch = "";
   }
 
   set hass(hass) {
@@ -370,10 +465,16 @@ class XtreamEpgPanel extends HTMLElement {
     this._rows = null;
     this._open.clear();
     this._detail.clear();
+    this._q = {};
+    this._qRev = null;
+    this._qCat = "";
+    this._lu = null;
+    this._luKey = null;
     this._renderAll();
     this._subscribe();
     this._loadReport();
     if (this._tab === "debug") this._showDebug();
+    if (this._tab === "lineup") this._loadLineup();
   }
 
   _subscribe() {
@@ -401,10 +502,12 @@ class XtreamEpgPanel extends HTMLElement {
     this._renderTiles();
     this._renderSources();
     if (!this._rows) this._renderList();
+    this._onQuality(s.quality);
+    this._onLineup(s.lineup);
     if ((wasRunning && !s.progress.running) || (prevUpdate && prevUpdate !== s.stats?.last_update)) {
       this._loadReport();
       if (this._tab === "debug") this._showDebug();
-      if (wasRunning && !s.progress.running) this._toast(s.error ? "EPG-Lauf fehlgeschlagen" : "EPG neu erstellt ✓");
+      if (wasRunning && !s.progress.running) this._toast(s.error ? "Lauf fehlgeschlagen" : "Lauf fertig – EPG und Playlist aktuell ✓");
     }
   }
 
@@ -427,6 +530,8 @@ class XtreamEpgPanel extends HTMLElement {
     this._renderSources();
     this._renderFilters();
     this._renderList();
+    this._renderQualityCats();
+    this._renderQuality();
   }
 
   _buildRows() {
@@ -497,20 +602,46 @@ class XtreamEpgPanel extends HTMLElement {
         <span id="menu"></span>
         <div class="title">EPG Hub</div>
         <select id="entry" hidden aria-label="Playlist wählen"></select>
-        <button id="refresh" disabled title="EPG jetzt neu erstellen" aria-label="Jetzt aktualisieren"><span class="long">Jetzt aktualisieren</span><span class="short">↻</span></button>
+        <button id="refresh" disabled title="Senderliste, EPG und Playlist jetzt neu erstellen" aria-label="Jetzt aktualisieren"><span class="long">Jetzt aktualisieren</span><span class="short">↻</span></button>
       </div>
-      <div class="tabs" role="tablist" id="tabs">${TABS.map(([k, l]) =>
-        `<button role="tab" id="tab-${k}" data-tab="${k}" aria-controls="panel-${k}" aria-selected="false">${l}<span class="badge" hidden></span></button>`).join("")}</div>
+      <div class="tabs" role="tablist" id="tabs">${TABS.map(([k, l, detail], i) =>
+        `${detail && !TABS[i - 1][2] ? `<span class="tab-sep" aria-hidden="true">Details</span>` : ""}<button role="tab" id="tab-${k}" data-tab="${k}" aria-controls="panel-${k}" aria-selected="false" class="${detail ? "detail" : ""}">${l}<span class="badge" hidden></span></button>`).join("")}</div>
       <div class="content">
         <div id="fatal"></div>
         <div class="card status" id="status"><span class="muted">Lade …</span></div>
         <section id="panel-overview" data-panel="overview" role="tabpanel" aria-labelledby="tab-overview">
           <div class="card"><h2>Hinweise</h2><div class="hints" id="hints"><span class="muted">Lade …</span></div></div>
-          <div class="tiles" id="tiles"></div>
-          <details class="more"><summary>Weitere Kennzahlen</summary><div class="tiles" id="tiles2"></div></details>
+          <div class="card" id="pl-card"></div>
+          <div class="card"><h2>EPG-Zuordnung <span class="small muted">– welche Sender ein Programm haben</span></h2>
+            <div class="tiles" id="tiles"></div>
+            <details class="more"><summary>Weitere Kennzahlen</summary><div class="tiles" id="tiles2"></div></details></div>
+          <div class="card sys" id="system"></div>
         </section>
         <section id="panel-sources" data-panel="sources" role="tabpanel" aria-labelledby="tab-sources" hidden>
           <div class="card" id="sources"></div>
+        </section>
+        <section id="panel-lineup" data-panel="lineup" role="tabpanel" aria-labelledby="tab-lineup" hidden>
+          <div class="card" id="lu-main"></div>
+          <div class="card" id="lu-live"></div>
+          <div class="card" id="lu-vod"></div>
+        </section>
+        <section id="panel-quality" data-panel="quality" role="tabpanel" aria-labelledby="tab-quality" hidden>
+          <div class="card">
+            <h2>Bildqualität prüfen</h2>
+            <div class="hint" style="margin:0 0 12px">Jeder Sender wird kurz geöffnet, um die echte Auflösung zu messen (meist 1–3 MB, bei 4K mehr). Während der Prüfung ist eine Verbindung deines Anbieters belegt. Hier siehst du alle Sender deines Anbieters. Die Ergebnisse nutzt die kuratierte Playlist (beste Quelle, gemessene Qualität im Namen) – für sie misst du am besten direkt im Tab Playlist.</div>
+            <div class="controls">
+              <input id="q-search" type="search" placeholder="Sender suchen, z. B. DAZN …" aria-label="Sender suchen" />
+              <select id="q-cat" aria-label="Kategorie"><option value="">Alle Kategorien</option></select>
+            </div>
+            <div class="controls" id="q-filters"></div>
+            <div class="controls">
+              <button id="q-start" disabled>Prüfen</button>
+              <button class="flat" id="q-stop" hidden>Stoppen</button>
+              <button class="flat" id="q-copy" title="Gefilterte Sender als Tabelle in die Zwischenablage">Liste kopieren</button>
+            </div>
+            <div id="q-state" aria-live="polite"></div>
+            <div class="table-wrap" id="q-list"></div>
+          </div>
         </section>
         <section id="panel-debug" data-panel="debug" role="tabpanel" aria-labelledby="tab-debug" hidden>
           <div class="card" id="debug"></div>
@@ -558,7 +689,9 @@ class XtreamEpgPanel extends HTMLElement {
       this._setTab(next);
       root.getElementById(`tab-${next}`).focus();
     });
-    root.getElementById("hints").addEventListener("click", (ev) => {
+    root.getElementById("panel-overview").addEventListener("click", (ev) => {
+      const cp = ev.target.closest("[data-copy]");
+      if (cp) return this._copy(cp.dataset.copy, cp);
       const b = ev.target.closest("[data-goto]");
       if (!b) return;
       if (b.dataset.filter) {
@@ -572,7 +705,51 @@ class XtreamEpgPanel extends HTMLElement {
       if (ev.target.id === "debug-copy") this._copy(root.getElementById("debug-text").value, ev.target);
       if (ev.target.id === "debug-reload") this._showDebug();
     });
-    this._setTab(localStorage.getItem("xtream_epg_tab") || "overview");
+    root.getElementById("panel-quality").addEventListener("click", (ev) => {
+      const f = ev.target.closest("[data-qfilter]");
+      const one = ev.target.closest("[data-qcheck]");
+      if (f) {
+        this._qFilter = f.dataset.qfilter;
+        this._renderQuality();
+      } else if (one) this._qualityStart([one.dataset.qcheck]);
+      else if (ev.target.id === "q-start") this._qualityStart(this._qualityTodo());
+      else if (ev.target.id === "q-stop") this._qualityStop(ev.target);
+      else if (ev.target.id === "q-copy") this._copy(this._qualityTsv(), ev.target);
+    });
+    const lu = root.getElementById("panel-lineup");
+    lu.addEventListener("click", (ev) => this._lineupClick(ev));
+    lu.addEventListener("change", (ev) => this._lineupChange(ev));
+    lu.addEventListener("toggle", (ev) => {
+      const sec = ev.target.dataset?.sec;
+      // nur echte Klicks merken - nicht das Oeffnen/Schliessen beim Neuzeichnen
+      if (sec && ev.target.open !== (ev.target.dataset.init === "1")) {
+        ev.target.dataset.init = ev.target.open ? "1" : "0";
+        this._luSec[sec] = ev.target.open;
+        localStorage.setItem("xtream_epg_lu_sec", JSON.stringify(this._luSec));
+      }
+    }, true);
+    let lt;
+    lu.addEventListener("input", (ev) => {
+      if (ev.target.id !== "lu-search") return;
+      clearTimeout(lt);
+      lt = setTimeout(() => {
+        this._luSearch = ev.target.value.trim().toLowerCase();
+        this._renderLineupLive();
+      }, 200);
+    });
+    root.getElementById("q-cat").addEventListener("change", (ev) => {
+      this._qCat = ev.target.value;
+      this._renderQuality();
+    });
+    let qt;
+    root.getElementById("q-search").addEventListener("input", (ev) => {
+      clearTimeout(qt);
+      qt = setTimeout(() => {
+        this._qSearch = ev.target.value.trim().toLowerCase();
+        this._renderQuality();
+      }, 200);
+    });
+    this._setTab(localStorage.getItem(TAB_KEY) || "lineup");
     root.getElementById("entry").addEventListener("change", (ev) => this._selectEntry(ev.target.value));
     let t;
     root.getElementById("search").addEventListener("input", (ev) => {
@@ -681,9 +858,9 @@ class XtreamEpgPanel extends HTMLElement {
   }
 
   _setTab(tab) {
-    if (!TABS.some(([k]) => k === tab)) tab = "overview";
+    if (!TABS.some(([k]) => k === tab)) tab = "lineup";
     this._tab = tab;
-    localStorage.setItem("xtream_epg_tab", tab);
+    localStorage.setItem(TAB_KEY, tab);
     const root = this.shadowRoot;
     for (const [k] of TABS) {
       root.getElementById(`panel-${k}`).hidden = k !== tab;
@@ -692,6 +869,540 @@ class XtreamEpgPanel extends HTMLElement {
       b.tabIndex = k === tab ? 0 : -1;
     }
     if (tab === "debug" && this._entryId) this._showDebug();
+    if (tab === "quality") this._renderQuality();
+    if (tab === "lineup" && this._entryId) this._loadLineup();
+  }
+
+  // ---------- Playlist ----------
+  _onLineup(st) {
+    if (!st) return;
+    const key = JSON.stringify([st.rev, st.running, st.error]);
+    if (key === this._luKey) return;
+    const reload = this._luKey !== null && st.rev !== JSON.parse(this._luKey)[0];
+    this._luKey = key;
+    if (this._tab === "lineup" && (reload || !this._lu)) this._loadLineup();
+    else this._renderLineupMain();
+  }
+
+  async _loadLineup() {
+    const id = this._entryId;
+    if (!id) return; // noch kein Eintrag gewaehlt
+    if (this._luLoading === id) {
+      this._luAgain = true; // laeuft schon: danach einmal frisch laden (neuer Stand waehrend der Abfrage)
+      return;
+    }
+    this._luLoading = id;
+    this._luAgain = false;
+    try {
+      const r = await this._hass.callWS({ type: "xtream_epg/lineup", entry_id: id });
+      if (id !== this._entryId) return;
+      this._lu = r;
+    } catch (e) {
+      if (id === this._entryId) this._toast(`Playlist nicht lesbar: ${e.message || e}`);
+      return;
+    } finally {
+      if (this._luLoading === id) this._luLoading = null;
+      if (this._luAgain && id === this._entryId) setTimeout(() => this._loadLineup(), 0);
+    }
+    this._renderLineup();
+  }
+
+  async _luCall(msg) {
+    try {
+      const r = await this._hass.callWS({ entry_id: this._entryId, ...msg });
+      if (r && r.config) {
+        // Antworten auf Einstellungen enthalten keine Vorschau (mehrere MB) - die kommt mit dem Neubau
+        this._lu = { ...r, preview: r.preview || this._lu?.preview };
+        this._renderLineup();
+      }
+      return r;
+    } catch (e) {
+      this._toast(e.message || String(e));
+    }
+  }
+  _luEdit(op, key, value) {
+    return this._luCall({ type: "xtream_epg/lineup/edit", op, key, value });
+  }
+
+  _lineupGroups() {
+    return this._lu?.preview?.groups || [];
+  }
+
+  _lineupClick(ev) {
+    const t = ev.target;
+    const act = t.closest("[data-lu]")?.dataset.lu;
+    const copy = t.closest("[data-copy]");
+    if (copy) return this._copy(copy.dataset.copy, copy);
+    if (!act) {
+      const h = t.closest(".cat-h");
+      if (h && !t.closest("input,button,select")) {
+        const label = h.parentElement.dataset.group;
+        this._luOpen.has(label) ? this._luOpen.delete(label) : this._luOpen.add(label);
+        this._renderLineupLive();
+      }
+      return;
+    }
+    const key = t.closest("[data-key]")?.dataset.key;
+    const label = t.closest("[data-group]")?.dataset.group;
+    const cfg = this._lu?.config || {};
+    if (act === "enable" || act === "disable") this._luCall({ type: "xtream_epg/lineup/config", enabled: act === "enable" });
+    else if (act === "country") {
+      const cc = t.closest("[data-cc]").dataset.cc;
+      const list = cfg.countries || [];
+      this._luCall({ type: "xtream_epg/lineup/config", countries: list.includes(cc) ? list.filter((c) => c !== cc) : [...list, cc] });
+    } else if (act === "full" || act === "vod") {
+      const cc = t.closest("[data-cc]").dataset.cc;
+      const list = cfg[act] || [];
+      this._luCall({ type: "xtream_epg/lineup/config", [act]: list.includes(cc) ? list.filter((c) => c !== cc) : [...list, cc] });
+    } else if (act === "genre") {
+      const g = t.closest("[data-genre]").dataset.genre;
+      const list = cfg.drop_genres || [];
+      this._luCall({ type: "xtream_epg/lineup/config", drop_genres: list.includes(g) ? list.filter((x) => x !== g) : [...list, g] });
+    } else if (act === "fav-up" || act === "fav-down" || act === "fav-del") {
+      const k = t.closest("[data-fav]").dataset.fav;
+      const list = [...(cfg.favorites || [])];
+      const i = list.indexOf(k);
+      if (act === "fav-del") list.splice(i, 1);
+      else {
+        const j = act === "fav-up" ? i - 1 : i + 1;
+        if (j < 0 || j >= list.length) return;
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      this._luCall({ type: "xtream_epg/lineup/config", favorites: list });
+    } else if (act === "vod-lang") {
+      const l = t.closest("[data-lang]").dataset.lang;
+      const list = cfg.vod_langs || [];
+      this._luCall({ type: "xtream_epg/lineup/config", vod_langs: list.includes(l) ? list.filter((x) => x !== l) : [...list, l] });
+    } else if (act === "vod-lang-all") {
+      this._luCall({ type: "xtream_epg/lineup/config", vod_langs: [...new Set([...(cfg.vod_langs || []), ...Object.keys(this._lu?.preview?.vod_langs || {})])] });
+    } else if (act === "vod-lang-none") {
+      this._luCall({ type: "xtream_epg/lineup/config", vod_langs: [] });
+    } else if (act === "logo") {
+      const ch = this._findLu(key);
+      const v = prompt(`Logo-Adresse für „${ch?.name}“ (https://…, leer = automatisch):`, "");
+      if (v !== null) this._luEdit("logo", key, v.trim() || null);
+    } else if (act === "measure" || act === "measure-group") {
+      const btn = t.closest("button");
+      btn.disabled = true;
+      const msg = { type: "xtream_epg/lineup/measure", entry_id: this._entryId, ...(act === "measure-group" ? { groups: [label] } : {}) };
+      this._hass.callWS(msg)
+        .then((r) => this._toast(`Messung gestartet: ${fmt(r.queued)} Quellen`))
+        .catch((e) => { btn.disabled = false; this._toast(e.message || String(e)); });
+    } else if (act === "show-pw") {
+      this._luShowPw = !this._luShowPw;
+      this._renderLineupMain();
+    } else if (act === "measure-stop") {
+      this._qualityStop(t);
+    } else if (act === "password") {
+      if (confirm("Neues Passwort erzeugen? Der Player muss danach neu angemeldet werden.")) this._luCall({ type: "xtream_epg/lineup/password" });
+    } else if (act === "rename") {
+      const ch = this._findLu(key);
+      const v = prompt(`Name für „${ch?.auto_name}“ (leer = automatisch):`, ch?.name || "");
+      if (v !== null) this._luEdit("rename", key, v.trim() || null);
+    } else if (act === "group-rename") {
+      const v = prompt(`Neuer Name für die Gruppe „${label}“ (z. B. „DE | Kino“):`, label);
+      if (v !== null && v.trim() && v.trim() !== label) this._luEdit("group_name", label, v.trim());
+    } else if (act === "up" || act === "down") {
+      const labels = this._lineupGroups().map((g) => g.label);
+      const i = labels.indexOf(label);
+      const j = act === "up" ? i - 1 : i + 1;
+      if (i < 0 || j < 0 || j >= labels.length) return;
+      [labels[i], labels[j]] = [labels[j], labels[i]];
+      const gs = this._lineupGroups();
+      [gs[i], gs[j]] = [gs[j], gs[i]]; // sofort anzeigen, der Neubau folgt
+      this._renderLineupLive();
+      this._luEdit("group_order", "", labels);
+    } else if (act === "reset") {
+      if (confirm("Alle eigenen Namen, Verschiebungen, ausgeblendeten Sender und die Gruppen-Reihenfolge zurücksetzen?")) this._luEdit("reset", "", null);
+    }
+  }
+
+  _lineupChange(ev) {
+    const t = ev.target;
+    const act = t.dataset.lu;
+    const key = t.closest("[data-key]")?.dataset.key;
+    const label = t.closest("[data-group]")?.dataset.group;
+    if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
+    else if (act === "logo_style") this._luCall({ type: "xtream_epg/lineup/config", logo_style: t.value });
+    else if (act === "fav-add") {
+      if (t.value) this._luCall({ type: "xtream_epg/lineup/config", favorites: [...(this._lu?.config?.favorites || []), t.value] });
+    }
+    else if (act === "hide") this._luEdit("hide", key, !t.checked);
+    else if (act === "hide-group") this._luEdit("hide_group", label, !t.checked);
+    else if (act === "hide-vod") this._luEdit("hide_vod", t.dataset.label, !t.checked);
+    else if (act === "move") {
+      let v = t.value;
+      if (v === "__new") {
+        v = prompt("Name der neuen Gruppe (z. B. „DE | Kino“):", label) || "";
+        if (!v.trim()) return this._renderLineupLive();
+      }
+      this._luEdit("move", key, v === "__auto" ? null : v.trim());
+    }
+  }
+
+  _findLu(key) {
+    for (const g of this._lineupGroups()) for (const c of g.channels) if (c.key === key) return c;
+    return null;
+  }
+
+  _renderLineup() {
+    this._renderLineupMain();
+    this._renderLineupLive();
+    this._renderLineupVod();
+  }
+
+  _renderLineupMain() {
+    const el = this.shadowRoot?.getElementById("lu-main");
+    if (!el || this._tab !== "lineup") return;
+    const lu = this._lu;
+    if (!lu) {
+      el.innerHTML = `<span class="muted">Lade …</span>`;
+      return;
+    }
+    const cfg = lu.config;
+    const st = this._status?.lineup || lu.state || {};
+    if (!cfg.enabled) {
+      el.innerHTML = `<h2>Kuratierte Playlist</h2>
+        <p>Aus deiner kompletten Anbieter-Liste entsteht eine aufgeräumte Playlist: nur deine Länder, gleiche Sender aus verschiedenen Paketen nur einmal (in der besten Qualität), saubere Namen und Logos, Gruppen nach Inhalt, Sportsender nach deinen Lieblings-Wettbewerben – dazu Filme und Serien nach Streaming-Dienst. <b>Jeder Sender bekommt automatisch sein passendes EPG.</b> Dein Player meldet sich bei Home Assistant an wie bei einem Anbieter; alles bleibt bei jedem Lauf aktuell.</p>
+        <button data-lu="enable">Playlist einschalten</button>
+        <div class="hint">Ohne Playlist baut EPG Hub nur ein EPG für die komplette Liste deines Anbieters (Adresse unter Status → System).</div>`;
+      return;
+    }
+    const user = lu.username;
+    const pw = lu.password;
+    const urls = Object.entries(lu.urls || {});
+    const main = (lu.urls || {}).external || (lu.urls || {}).internal || "";
+    const q = (p, raw = false) => `username=${encodeURIComponent(user)}&password=${raw ? p : encodeURIComponent(p)}`;
+    const show = this._luShowPw;
+    const hidden = "•".repeat(12);
+    // Zugangsdaten nur auf Wunsch sichtbar (Bildschirmfreigabe, Screenshots) - Kopieren geht immer
+    const row = (label, value, shown = value, extra = "") =>
+      `<span class="lab small muted">${label}</span><code>${esc(shown)}</code><span>${extra}<button class="flat" data-copy="${esc(value)}">Kopieren</button></span>`;
+    const countries = Object.entries(lu.preview?.countries || {}).sort((a, b) => b[1] - a[1]);
+    const chosen = cfg.countries || [];
+    for (const cc of chosen) if (!countries.some(([c]) => c === cc)) countries.unshift([cc, 0]);
+    const chips = countries.slice(0, 40).map(([cc, n]) =>
+      `<button class="chip ${chosen.includes(cc) ? "active" : ""}" data-lu="country" data-cc="${esc(cc)}" aria-pressed="${chosen.includes(cc)}" title="${fmt(n)} Sender beim Anbieter">${esc(ccName(cc))}<span class="n">${fmt(n)}</span></button>`).join("");
+    const full = cfg.full || [];
+    const tops = lu.top_countries || [];
+    const scope = chosen.map((cc) => `<div class="l-scope" data-cc="${esc(cc)}"><b>${esc(ccName(cc))}</b>
+        <button class="chip ${full.includes(cc) ? "active" : ""}" data-lu="full" aria-pressed="${full.includes(cc)}">${full.includes(cc) ? "Alle Sender" : tops.includes(cc) ? "Sport + Top-Sender" : "nur Sport"}</button></div>`).join("");
+    const dropped = cfg.drop_genres || [];
+    const genreChips = (lu.genres || []).map((g) => `<button class="chip ${dropped.includes(g) ? "" : "active"}" data-lu="genre" data-genre="${esc(g)}" aria-pressed="${!dropped.includes(g)}">${esc(g)}</button>`).join("");
+    const favs = this._renderFavorites(lu);
+    const m = lu.measure || {};
+    const qs = this._status?.quality || {};
+    const eta = m.eta_min ? (m.eta_min < 60 ? `ca. ${m.eta_min} min` : `ca. ${(m.eta_min / 60).toLocaleString("de-DE", { maximumFractionDigits: 1 })} h`) : "";
+    const measure = qs.running
+      ? `<span class="pill run">Misst ${fmt(qs.done || 0)} / ${fmt(qs.total || 0)}</span> <span class="small muted">${esc(qs.current || "")}</span> <button class="flat" data-lu="measure-stop">Anhalten</button>`
+      : m.todo ? `<button data-lu="measure">Alle Gruppen messen (${fmt(m.todo)} Quellen, ${eta})</button>` : `<span class="small c-ok">Alles gemessen ✓</span>`;
+    const c = lu.counts || {};
+    const pl = this._status?.system?.playlist || {};
+    const fixedN = (pl.live || 0) - (pl.events || 0);
+    // einklappbarer Abschnitt mit Kurzfassung im Titel; offen/zu wird gemerkt
+    const sec = (id, title, sum, body, open = false) =>
+      `<details class="l-sec box" data-sec="${id}" ${(this._luSec[id] ?? open) ? 'open data-init="1"' : 'data-init="0"'}><summary><b>${title}</b><span class="sum">${sum}</span></summary><div class="body">${body}</div></details>`;
+    const scopeSum = chosen.map((cc) => `${ccName(cc)} (${full.includes(cc) ? "alle" : tops.includes(cc) ? "Sport + Top" : "Sport"})`).join(", ") || "keine Länder gewählt";
+    const favNames = Object.fromEntries((lu.catalog || []).map((x) => [x.key, x.name]));
+    const favSum = (cfg.favorites || []).map((k) => favNames[k] || k).join(" › ") || "keine – Sportsender nach Anbieter";
+    const lookSum = [cfg.logo_style === "transparent" ? "Logos freigestellt" : "Logos als Kachel", cfg.quality_tag ? "Qualität im Namen" : "", cfg.no_247 ? "ohne 24/7" : "mit 24/7"].filter(Boolean).join(" · ");
+    const accessSum = pl.access?.count ? `zuletzt abgerufen ${rel(pl.access.last)}` : "noch von keinem Player abgerufen";
+    el.innerHTML = `<h2>Kuratierte Playlist ${st.running ? `<span class="pill run">${esc(st.detail || "Läuft")}</span>` : st.error ? `<span class="pill bad">Fehler</span>` : `<span class="pill ok">Aktiv</span>`}</h2>
+      ${st.error ? `<div class="err">${esc(st.error)} – Details im Tab Debug.</div>` : ""}
+      <div class="tiles" style="margin-bottom:8px">
+        <div class="tile"><div class="v">${fmt(c.live)}</div><div class="l">Sender</div></div>
+        <div class="tile ${fixedN && pl.with_epg / fixedN < 0.8 ? "warn" : ""}" title="${fmt(pl.with_epg)} von ${fmt(fixedN)} festen Sendern (ohne Events)"><div class="v">${fixedN ? `${Math.round((100 * pl.with_epg) / fixedN)} %` : "–"}</div><div class="l">mit EPG</div></div>
+        <div class="tile"><div class="v">${fmt(c.vod)}</div><div class="l">Filme</div></div>
+        <div class="tile"><div class="v">${fmt(c.series)}</div><div class="l">Serien</div></div>
+        <div class="tile" title="${esc(ago(lu.generated))}"><div class="v" style="font-size:18px">${esc(rel(lu.generated))}</div><div class="l">Stand</div></div>
+      </div>
+      <div class="hint" style="margin:0 0 4px">Ein Lauf („Jetzt aktualisieren“ oder automatisch) lädt die Senderliste, ordnet jedem Sender sein EPG zu und baut daraus die Playlist samt eigenem EPG. Änderungen hier gelten nach etwa einer Sekunde; neue Länder starten einen Lauf.</div>
+      ${sec("access", "Zugang für deinen Player", esc(accessSum), `<div class="small muted">Im Player als „Xtream Codes“ eintragen.</div>
+      <div class="l-grid" style="margin:8px 0">
+        ${urls.map(([k, u]) => row(k === "external" ? "Server (extern)" : "Server (intern)", u)).join("") || `<span class="lab small muted">Server</span><span class="c-warn small">Keine Adresse in Home Assistant eingestellt</span><span></span>`}
+        ${row("Benutzer", user)}
+        ${row("Passwort", pw, show ? pw : hidden, `<button class="flat" data-lu="show-pw">${show ? "Verbergen" : "Zeigen"}</button> <button class="flat" data-lu="password">Neu</button> `)}
+        ${main ? row("M3U", `${main}/get.php?${q(pw)}&type=m3u_plus&output=ts`, `${main}/get.php?${show ? q(pw) : q(hidden, true)}&type=m3u_plus&output=ts`) : ""}
+        ${main ? row("EPG", `${main}/xmltv.php?${q(pw)}`, `${main}/xmltv.php?${show ? q(pw) : q(hidden, true)}`) : ""}
+      </div>
+      <div class="hint">🔒 <b>Mit VPN:</b> Im Player die <b>externe</b> Adresse eintragen – das Heimnetz ist mit aktivem VPN meist nicht erreichbar. Listen, Film- und Serien-Infos holt Home Assistant von zu Hause beim Anbieter; die Streams selbst leitet es an den Anbieter weiter, sie laufen also über dein VPN. Manche Anbieter erlauben nur eine IP gleichzeitig – dann kann die Anmeldung von zwei Orten (zu Hause und VPN) auffallen.<br>
+        🔑 Die Stream-Adresse enthält <b>deine Zugangsdaten beim Anbieter</b> (Weiterleitung) – den Playlist-Zugang nur auf eigenen Geräten nutzen.<br>
+        🧩 <b>IPTV Deck:</b> Der Connector muss <b>Home Assistant und den Server deines Anbieters</b> erreichen dürfen.</div>`, !pl.access?.count)}
+      ${sec("scope", "Länder & Umfang", esc(scopeSum), `
+      <div class="hint" style="margin:0 0 8px">Zahl = Sender des Landes beim Anbieter. EPG wird nur für die gewählten Länder gesucht (schneller); Änderungen starten einen neuen Lauf.</div>
+      <div class="controls">${chips || `<span class="muted small">Länder erscheinen nach dem ersten Lauf.</span>`}</div>
+      ${scope ? `<h3 class="l-h">Umfang je Land</h3>
+      <div class="hint" style="margin:0 0 8px"><b>Sport + Top-Sender</b> = eine Gruppe mit den wichtigsten 10–20 Sendern des Landes (wie ARD, ZDF, RTL) und eine mit allen Sportsendern, dazu die Sport-Events nach Anbieter. Länder ohne hinterlegte Top-Liste bekommen nur Sport. Antippen wechselt.</div>
+      <div class="l-scopes">${scope}</div>` : ""}
+      ${full.some((cc) => chosen.includes(cc)) ? `<h3 class="l-h">Gruppen</h3>
+      <div class="hint" style="margin:0 0 8px">Gilt für Länder mit „Alle Sender“. Abgewählte Gruppen fallen samt Sendern weg (einzelne Sender, die du in eine andere Gruppe verschoben hast, bleiben).</div>
+      <div class="controls">${genreChips}</div>` : ""}`, !chosen.length)}
+      ${sec("sport", "Lieblings-Sport", esc(favSum), favs)}
+      ${sec("look", "Darstellung", esc(lookSum), `
+      <h3 class="l-h" style="margin-top:0">Logos</h3>
+      <div class="hint" style="margin:0 0 8px">Jeder Sender bekommt ein quadratisches Logo – aus <b>tv-logos</b> (einheitlich, modern), sonst aus der <b>iptv-org</b>-Datenbank, sonst das Logo des Anbieters; ohne jedes Logo ein Kürzel. Home Assistant rendert sie einmal und liefert sie selbst aus. Eigene Logos: „Logo“ am Sender.</div>
+      <div class="controls">
+        <label class="l-check"><input type="radio" name="lu-logo" data-lu="logo_style" value="tile" ${cfg.logo_style !== "transparent" ? "checked" : ""}/> Kachel (hell/dunkel je nach Logo)</label>
+        <label class="l-check"><input type="radio" name="lu-logo" data-lu="logo_style" value="transparent" ${cfg.logo_style === "transparent" ? "checked" : ""}/> Freigestellt (ohne Hintergrund)</label>
+      </div>
+      <h3 class="l-h">Namen & Auswahl</h3>
+      <div class="controls">
+        <label class="l-check"><input type="checkbox" data-lu="quality_tag" ${cfg.quality_tag ? "checked" : ""}/> Gemessene Qualität im Namen (SD, HD, FHD, 4K)</label>
+        <label class="l-check"><input type="checkbox" data-lu="no_247" ${cfg.no_247 ? "checked" : ""}/> 24/7-Kanäle weglassen</label>
+      </div>`)}
+      ${sec("measure", "Bildqualität", `${fmt(m.done || 0)} von ${fmt(m.total || 0)} gemessen${qs.running ? " · misst gerade" : ""}`, `
+      <div class="hint" style="margin:0 0 8px">Nur gemessene Qualität kommt in den Namen – die Angabe des Anbieters stimmt oft nicht. Gemessen wird die beste Quelle jedes festen Senders; eine Ersatzquelle nur, wenn sie mehr verspricht oder die beste nicht läuft. Events und ausgeblendete Gruppen bleiben außen vor – mit 📏 an einer Gruppe misst du nur diese. Die Messung belegt deine Verbindung zum Anbieter; bereits Gemessenes wird nicht wiederholt.</div>
+      <div class="controls">
+        <span class="small">Gemessen: <b>${fmt(m.done || 0)}</b> von ${fmt(m.total || 0)} Sendern${m.failed ? `, ${fmt(m.failed)} nicht erreichbar` : ""}</span>
+        ${measure}
+      </div>`, !!qs.running)}
+      <div class="controls l-foot">
+        <span style="flex:1"></span>
+        <button class="flat" data-lu="reset">Anpassungen zurücksetzen</button>
+        <button class="flat" data-lu="disable">Playlist ausschalten</button>
+      </div>`;
+  }
+
+  _renderFavorites(lu) {
+    const favs = lu.config.favorites || [];
+    const cat = lu.catalog || [];
+    const names = Object.fromEntries(cat.map((c) => [c.key, c.name]));
+    const rights = lu.preview?.rights || {};
+    const ccs = Object.keys(rights);
+    const rows = favs.map((k, i) => {
+      const hits = ccs.flatMap((cc) => (rights[cc][k] || []).map(([fam, n, src]) => ({ cc, fam, n, src })));
+      const txt = hits.length
+        ? hits.slice(0, 5).map((h) => `${ccs.length > 1 ? `${h.cc.toUpperCase()}: ` : ""}${h.fam}${h.src === "epg" ? ` (${fmt(h.n)}×)` : " (laut Rechte-Liste)"}`).join(" · ")
+        : ccs.length ? "im EPG nichts gefunden" : "wird nach dem nächsten EPG-Lauf geprüft";
+      return `<div class="l-fav" data-fav="${esc(k)}"><b>${i + 1}. ${esc(names[k] || k)}</b>
+        <span class="small ${hits.length ? "" : "muted"}">${esc(txt)}</span>
+        <span class="l-fav-btn"><button class="icon-btn" data-lu="fav-up" title="Wichtiger" ${i === 0 ? "disabled" : ""}>▲</button><button class="icon-btn" data-lu="fav-down" title="Weniger wichtig" ${i === favs.length - 1 ? "disabled" : ""}>▼</button><button class="icon-btn" data-lu="fav-del" title="Entfernen">✕</button></span></div>`;
+    }).join("");
+    const bySport = {};
+    for (const c of cat) if (!favs.includes(c.key)) (bySport[c.sport || "Sonstiges"] ||= []).push(c);
+    const opts = Object.entries(bySport).map(([sp, list]) => `<optgroup label="${esc(sp)}">${list.map((c) => `<option value="${esc(c.key)}">${esc(c.name)}</option>`).join("")}</optgroup>`).join("");
+    return `<div class="hint" style="margin:0 0 8px">Deine Wettbewerbe in der Reihenfolge, wie wichtig sie dir sind. Nach jedem EPG-Lauf schaut das Tool in die Programme aller Sportsender, <b>wer welchen Wettbewerb gerade zeigt</b> (Zahl = Übertragungen in den nächsten Tagen), und sortiert danach: z. B. LaLiga → DAZN 1, DAZN 2 … zuerst, Bundesliga → Sky danach. Auch die Event-Gruppen der Anbieter rücken entsprechend nach vorne. Findet das EPG nichts (Sommerpause), gilt eine kleine Rechte-Liste.</div>
+      <div class="l-favs">${rows || `<span class="small muted">Noch keine Favoriten – die Sportsender bleiben nach Anbieter sortiert.</span>`}</div>
+      <div class="controls" style="margin-top:6px"><select data-lu="fav-add" aria-label="Wettbewerb hinzufügen"><option value="">+ Wettbewerb hinzufügen …</option>${opts}</select></div>`;
+  }
+
+  _renderLineupLive() {
+    const el = this.shadowRoot?.getElementById("lu-live");
+    if (!el || this._tab !== "lineup") return;
+    const groups = this._lineupGroups();
+    el.hidden = !this._lu?.config?.enabled;
+    if (el.hidden) return;
+    const search = this._luSearch;
+    const labels = groups.map((g) => g.label);
+    const qRunning = !!this._status?.quality?.running;
+    let shown = 0;
+    const html = groups.map((g, gi) => {
+      const rows = g.channels.filter((c) => !search || `${c.name} ${c.auto_name} ${(c.src_names || []).join(" ")}`.toLowerCase().includes(search));
+      if (!rows.length) return "";
+      const visible = g.channels.filter((c) => !c.hidden).length;
+      const fixed = g.hidden ? [] : g.channels.filter((c) => !c.hidden && !c.ev);
+      const measurable = fixed.length;
+      const measured = fixed.filter((c) => c.measured).length;
+      const open = this._luOpen.has(g.label) || (search && shown < L_ROWS);
+      let body = "";
+      if (open) {
+        for (const c of rows) {
+          if (shown++ >= L_ROWS) break;
+          const opts = labels.map((l) => `<option value="${esc(l)}" ${l === g.label ? "selected" : ""}>${esc(l)}</option>`).join("");
+          body += `<div class="l-row ${c.hidden ? "off" : ""}" data-key="${esc(c.key)}">
+            <div class="l-name">${c.logo ? `<img class="l-logo" src="/xtream_epg_logo/${esc(c.logo)}" alt="" loading="lazy" />` : `<span class="l-logo"></span>`}<div><b>${esc(c.name)}</b>${c.name !== c.auto_name ? `<div class="sub">automatisch: ${esc(c.auto_name)}</div>` : ""}
+              <div class="sub" title="${esc((c.src_names || []).join("\n"))}">${c.n === 1 ? "1 Quelle" : `${c.n} Quellen`}: ${esc((c.src_names || [])[0] || "")}</div></div></div>
+            <span class="opt">${c.q ? `<span class="tag" title="${c.measured ? "gemessen" : "laut Name"}">${esc(c.q)}${c.measured ? " ✓" : ""}</span>` : ""}</span>
+            <span class="opt small ${c.has_epg ? "c-ok" : "c-mut"}">${c.has_epg ? "EPG ✓" : "kein EPG"}</span>
+            <select data-lu="move" aria-label="Gruppe für ${esc(c.name)}">${c.moved ? `<option value="__auto">↺ automatisch</option>` : ""}${opts}<option value="__new">Neue Gruppe …</option></select>
+            <span class="l-actions"><button class="flat" data-lu="rename">Umbenennen</button><button class="flat" data-lu="logo">Logo</button>
+              <label title="In der Playlist zeigen"><input type="checkbox" data-lu="hide" ${c.hidden ? "" : "checked"}/></label></span>
+          </div>`;
+        }
+      }
+      return `<div class="cat ${open ? "open" : ""} ${g.hidden ? "off" : ""}" data-group="${esc(g.label)}">
+        <div class="cat-h" tabindex="0" role="button" aria-expanded="${open}"><span class="arrow" aria-hidden="true">▶</span>
+          <input type="checkbox" data-lu="hide-group" ${g.hidden ? "" : "checked"} title="Gruppe in der Playlist zeigen" aria-label="${esc(g.label)} zeigen" />
+          <span class="name">${esc(g.label)}</span>
+          <span class="counts"><span>${search ? `${rows.length} von ` : ""}${fmt(visible)}${visible !== g.channels.length ? ` / ${fmt(g.channels.length)}` : ""}</span></span>
+          <button class="icon-btn" data-lu="up" title="Nach oben" ${gi === 0 ? "disabled" : ""}>▲</button>
+          <button class="icon-btn" data-lu="down" title="Nach unten" ${gi === groups.length - 1 ? "disabled" : ""}>▼</button>
+          ${measurable ? `<button class="icon-btn" data-lu="measure-group" title="Bildqualität dieser Gruppe messen (${fmt(measured)} von ${fmt(measurable)} gemessen)" ${qRunning || measured >= measurable ? "disabled" : ""}>📏</button>` : `<span class="icon-btn" aria-hidden="true"></span>`}
+          <button class="icon-btn" data-lu="group-rename" title="Gruppe umbenennen">✎</button>
+        </div>${open ? `<div class="rows">${body}</div>` : ""}</div>`;
+    }).join("");
+    el.innerHTML = `<h2>Sender</h2>
+      <div class="controls"><input id="lu-search" type="search" placeholder="Sender suchen …" value="${esc(this._luSearch)}" aria-label="Sender suchen" /></div>
+      <div class="hint" style="margin:0 0 8px">Gleiche Sender aus mehreren Paketen sind zusammengefasst; abgespielt wird die beste Quelle (gemessen, sonst laut Name), die übrigen dienen als Ersatz. ✓ = Qualität gemessen. Änderungen gelten nach etwa einer Sekunde.</div>
+      ${html || `<div class="empty">${groups.length ? "Kein Sender gefunden." : "Noch keine Sender – die Liste entsteht nach dem nächsten Lauf."}</div>`}`;
+    const input = el.querySelector("#lu-search");
+    if (search && this.shadowRoot.activeElement !== input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+
+  _renderLineupVod() {
+    const el = this.shadowRoot?.getElementById("lu-vod");
+    if (!el || this._tab !== "lineup") return;
+    const p = this._lu?.preview || {};
+    const cfg = this._lu?.config || {};
+    el.hidden = !cfg.enabled;
+    if (el.hidden) return;
+    const toggles = `<div class="controls">
+        <label class="l-check"><input type="checkbox" data-lu="movies" ${cfg.movies ? "checked" : ""}/> Filme</label>
+        <label class="l-check"><input type="checkbox" data-lu="series" ${cfg.series ? "checked" : ""}/> Serien</label></div>`;
+    if (!(cfg.movies || cfg.series)) {
+      el.innerHTML = `<h2>Filme &amp; Serien</h2>${toggles}<div class="hint" style="margin:0">Aus – nur Live-Sender in der Playlist.</div>`;
+      return;
+    }
+    const list = (title, items) => items?.length ? `<h3 style="margin:12px 0 4px;font-size:15px;font-weight:500">${title}</h3>` +
+      items.map((v) => `<label class="l-row ${v.hidden ? "off" : ""}" style="grid-template-columns:auto 1fr auto;cursor:pointer">
+        <input type="checkbox" data-lu="hide-vod" data-label="${esc(v.label)}" ${v.hidden ? "" : "checked"}/>
+        <span>${esc(v.label)}</span><span class="small muted">${fmt(v.count)}</span></label>`).join("") : "";
+    const avail = Object.entries(p.vod_langs || {});
+    const chosenL = cfg.vod_langs || [];
+    for (const l of chosenL) if (!avail.some(([x]) => x === l)) avail.push([l, 0]);
+    const langChips = avail.map(([l, n]) => `<button class="chip ${chosenL.includes(l) ? "active" : ""}" data-lu="vod-lang" data-lang="${esc(l)}" aria-pressed="${chosenL.includes(l)}" title="${fmt(n)} Filme und Serien beim Anbieter">${esc(langName(l))}<span class="n">${fmt(n)}</span></button>`).join("");
+    el.innerHTML = `<h2>Filme &amp; Serien</h2>${toggles}
+      <h3 class="l-h">Sprachen</h3>
+      <div class="hint" style="margin:0 0 8px">Unabhängig von den Live-Ländern. Zahl = Filme und Serien in dieser Sprache beim Anbieter. Kategorien ohne Sprachangabe („NETFLIX SERIES“) zählen als Englisch.</div>
+      <div class="controls">${langChips || `<span class="muted small">Sprachen erscheinen, sobald Filme und Serien geladen sind.</span>`}
+        <button class="flat" data-lu="vod-lang-all">Alle</button><button class="flat" data-lu="vod-lang-none">Keine</button></div>
+      <h3 class="l-h">Kategorien</h3>
+      <div class="hint" style="margin:0">Nach Streaming-Dienst gebündelt, je Sprache. Titel sind bereinigt („The Batman (2022)“), doppelte Filme erscheinen nur einmal in der besten Qualität. Häkchen entfernen = Kategorie ausblenden.</div>
+      ${list("Filme", p.vod) + list("Serien", p.series) || `<div class="empty">Noch nichts geladen – Filme und Serien kommen nach dem nächsten Lauf.</div>`}`;
+  }
+
+  // ---------- Bildqualität ----------
+  _onQuality(q) {
+    if (!q) return;
+    if (this._qRev !== null && q.last && q.rev === this._qRev + 1) {
+      this._q[q.last[0]] = q.last[1];
+      this._qRev = q.rev;
+    } else if (this._qRev !== q.rev) this._loadQuality(); // erster Aufruf oder Meldung verpasst
+    const key = JSON.stringify([q.running, q.done, q.current, q.error, this._qRev]);
+    if (key !== this._qKey) {
+      this._qKey = key;
+      this._renderQuality();
+      if (this._tab === "lineup" && this._lu) this._renderLineupMain();
+    }
+  }
+
+  async _loadQuality() {
+    if (this._qLoading) return;
+    const id = this._entryId;
+    this._qLoading = true;
+    try {
+      const r = await this._hass.callWS({ type: "xtream_epg/quality", entry_id: id });
+      if (id === this._entryId) {
+        this._q = r.results;
+        this._qRev = r.rev;
+      }
+    } catch (e) {
+      this._toast(`Messungen nicht lesbar: ${e.message || e}`);
+    }
+    this._qLoading = false;
+    this._renderQuality();
+  }
+
+  _qState(row) {
+    const q = this._q[row.sid];
+    return !q ? "open" : q.err ? "err" : q.verdict;
+  }
+
+  _qualityBase() {
+    return (this._rows || []).filter((r) =>
+      (!this._qCat || r.cat === this._qCat) && (!this._qSearch || r.name.toLowerCase().includes(this._qSearch)));
+  }
+  _qualityRows() {
+    return this._qualityBase().filter((r) => this._qFilter === "all" || this._qState(r) === this._qFilter);
+  }
+  // Ungeprüfte zuerst: so arbeitet sich wiederholtes Klicken durch große Kategorien
+  _qualityTodo() {
+    const rows = this._qualityRows();
+    const open = rows.filter((r) => this._qState(r) === "open");
+    return (open.length ? open : rows).slice(0, Q_MAX).map((r) => String(r.sid));
+  }
+
+  async _qualityStart(ids) {
+    if (!ids.length) return;
+    try {
+      await this._hass.callWS({ type: "xtream_epg/quality/start", entry_id: this._entryId, stream_ids: ids });
+    } catch (e) {
+      this._toast(e.message || String(e));
+    }
+  }
+  async _qualityStop(btn) {
+    btn.disabled = true;
+    try {
+      await this._hass.callWS({ type: "xtream_epg/quality/stop", entry_id: this._entryId });
+    } catch (e) {
+      btn.disabled = false;
+      this._toast(e.message || String(e));
+    }
+  }
+
+  _qualityTsv() {
+    const lines = [["Sender", "Laut Name", "Gemessen", "Auflösung", "Ergebnis", "Vorschlag"].join("\t")];
+    for (const r of this._qualityRows()) {
+      const q = this._q[r.sid] || {};
+      lines.push([r.name, q.claim, q.q, q.w ? `${q.w}x${q.h}` : "", q.err || Q_VERDICT[this._qState(r)][1], q.suggest]
+        .map((v) => String(v ?? "").replace(/[\t\n]/g, " ")).join("\t"));
+    }
+    return lines.join("\n");
+  }
+
+  _renderQualityCats() {
+    const el = this.shadowRoot.getElementById("q-cat");
+    if (!(this._groups || []).some((g) => g.id === this._qCat)) this._qCat = "";
+    el.innerHTML = `<option value="">Alle Kategorien</option>` + (this._groups || []).filter((g) => g.id !== "__none")
+      .map((g) => `<option value="${esc(g.id)}" ${g.id === this._qCat ? "selected" : ""}>${esc(g.name)} (${fmt(g.rows.length)})</option>`).join("");
+  }
+
+  _renderQuality() {
+    const root = this.shadowRoot;
+    const list = root?.getElementById("q-list");
+    if (!list || this._tab !== "quality") return;
+    const st = this._status?.quality || {};
+    const counts = { all: 0 };
+    for (const r of this._qualityBase()) {
+      counts.all++;
+      const k = this._qState(r);
+      counts[k] = (counts[k] || 0) + 1;
+    }
+    root.getElementById("q-filters").innerHTML = Q_FILTERS.map(([k, l]) =>
+      `<button class="chip ${this._qFilter === k ? "active" : ""}" data-qfilter="${k}" aria-pressed="${this._qFilter === k}">${l}<span class="n">${fmt(counts[k] || 0)}</span></button>`).join("");
+
+    const rows = this._qualityRows();
+    const todo = this._qualityTodo();
+    const again = todo.length > 0 && !rows.some((r) => this._qState(r) === "open");
+    const start = root.getElementById("q-start");
+    start.disabled = !!st.running || !todo.length;
+    start.textContent = todo.length ? `${fmt(todo.length)} Sender ${again ? "erneut " : ""}prüfen` : "Prüfen";
+    const stop = root.getElementById("q-stop");
+    if (stop.hidden) stop.disabled = false;
+    stop.hidden = !st.running;
+    const pct = st.total ? Math.round((100 * (st.done || 0)) / st.total) : 0;
+    root.getElementById("q-state").innerHTML = st.running
+      ? `<div class="status"><div class="status-line"><span class="pill run">Läuft</span><b>${fmt(st.done)} / ${fmt(st.total)}</b><span class="muted">${esc(st.current || "Verbindung prüfen …")}</span></div>
+         <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span class="fill" style="width:${pct}%"></span></div></div>`
+      : st.error ? `<div class="err">${esc(st.error)}</div>` : "";
+
+    if (!rows.length) {
+      list.innerHTML = `<div class="empty">${this._rows ? "Keine Sender für diese Auswahl." : "Noch keine Kanalliste – sie entsteht beim ersten EPG-Lauf."}</div>`;
+      return;
+    }
+    list.innerHTML = `<table class="q-table"><thead><tr><th>Sender</th><th>Laut Name</th><th>Gemessen</th><th>Ergebnis</th><th>Vorschlag</th><th></th></tr></thead><tbody>${
+      rows.slice(0, Q_ROWS).map((r) => {
+        const q = this._q[r.sid] || {};
+        const [cls, label] = Q_VERDICT[this._qState(r)];
+        const real = q.q ? `<b>${esc(q.q)}</b><div class="small muted">${esc(q.w)}×${esc(q.h)}${q.fps ? ` · ${esc(fmt(q.fps))} fps` : ""} · ${esc(q.codec)}</div>` : "–";
+        return `<tr><td>${esc(r.name)}</td><td>${esc(q.claim || "–")}</td><td title="${q.ts ? `Geprüft: ${esc(ago(q.ts))}` : ""}">${real}</td>
+          <td><span class="pill ${cls}">${label}</span>${q.err ? `<div class="small muted">${esc(q.err)}</div>` : ""}</td>
+          <td>${q.suggest && q.suggest !== r.name ? esc(q.suggest) : "–"}</td>
+          <td><button class="flat" data-qcheck="${esc(r.sid)}" aria-label="${esc(r.name)} prüfen" ${st.running ? "disabled" : ""}>Prüfen</button></td></tr>`;
+      }).join("")}</tbody></table>${rows.length > Q_ROWS ? `<div class="hint">${fmt(Q_ROWS)} von ${fmt(rows.length)} angezeigt – mit Suche oder Kategorie eingrenzen.</div>` : ""}`;
   }
 
   _toast(message) {
@@ -732,6 +1443,7 @@ class XtreamEpgPanel extends HTMLElement {
     }
     const p = s.progress || {};
     const st = s.stats || {};
+    const pl = s.system?.playlist || {};
     btn.disabled = !!p.running;
     let html;
     if (p.running) {
@@ -755,10 +1467,11 @@ class XtreamEpgPanel extends HTMLElement {
           ${st.duration != null ? `<span class="muted">Dauer ${dur(st.duration)}</span>` : ""}
           ${next ? `<span class="muted">· nächste ca. ${next.toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" })}</span>` : ""}
         </div>
+        ${pl.enabled ? `<div class="small">Playlist: <b>${fmt(pl.live)}</b> Sender${pl.live - pl.events ? `, ${Math.round((100 * pl.with_epg) / (pl.live - pl.events))} % mit EPG` : ""} · ${fmt(pl.vod)} Filme · ${fmt(pl.series)} Serien · Stand ${esc(rel(pl.generated))}${s.lineup?.error ? ` · <span class="c-bad">${esc(s.lineup.error)}</span>` : ""}</div>` : ""}
         ${s.error ? `<div class="err">${esc(s.error)}</div>` : ""}`;
     }
     const urls = s.urls || {};
-    const urlRows = [
+    const urlRows = pl.enabled ? [] : [ // mit Playlist bekommt der Player das EPG ueber die Playlist (Status -> System)
       ["Intern", urls.internal_xml],
       ["Extern", urls.external_xml],
     ].filter(([, u]) => u);
@@ -811,6 +1524,60 @@ class XtreamEpgPanel extends HTMLElement {
     badge.hidden = !srcBad;
     badge.textContent = srcBad;
     this._renderHints(c, srcBad);
+    this._renderSystem();
+  }
+
+  _renderSystem() {
+    const el = this.shadowRoot?.getElementById("system");
+    if (!el) return;
+    const s = this._status || {};
+    const sys = s.system || {};
+    const pl = sys.playlist || {};
+    const acc = sys.account || {};
+    const sto = sys.storage || {};
+    const tile = (v, l, title = "", cls = "") => `<div class="tile ${cls}" ${title ? `title="${esc(title)}"` : ""}><div class="v">${v}</div><div class="l">${l}</div></div>`;
+    const card = this.shadowRoot.getElementById("pl-card");
+    if (pl.enabled) {
+      const pm = pl.measure || {};
+      const fixed = pl.live - pl.events;
+      const cc = Object.entries(pl.countries || {}).map(([k, n]) => `${esc(k)} ${fmt(n)}`).join(" · ");
+      card.innerHTML = `<h2>Playlist ${s.lineup?.running ? `<span class="pill run">${esc(s.lineup.detail || "Läuft")}</span>` : s.lineup?.error ? `<span class="pill bad">Fehler</span>` : `<span class="pill ok">Aktiv</span>`}</h2>
+        <div class="tiles">${[
+          tile(fmt(pl.live), `Sender${pl.events ? ` (${fmt(pl.events)} Events)` : ""}`, `aus ${fmt(s.stats?.provider_channels)} Sendern beim Anbieter`),
+          tile(fixed ? `${Math.round((100 * pl.with_epg) / fixed)} %` : "–", "Feste Sender mit EPG", `${fmt(pl.with_epg)} von ${fmt(fixed)} festen Sendern (ohne Events)`, fixed && pl.with_epg / fixed < 0.8 ? "warn" : ""),
+          tile(fmt(pl.groups), "Gruppen"),
+          tile(fmt(pl.vod), "Filme"), tile(fmt(pl.series), "Serien"),
+          tile(`${fmt(pm.done)}<span class="small muted"> / ${fmt(pm.total)}</span>`, "Qualität gemessen"),
+          tile(`<span style="font-size:18px">${esc(rel(pl.generated))}</span>`, "Stand", `${ago(pl.generated)}${pl.build_s != null ? ` · gebaut in ${pl.build_s} s` : ""}`),
+          tile(`<span style="font-size:18px">${esc(rel(pl.access?.last))}</span>`, `Letzter Abruf durch Player (${fmt(pl.access?.count)} insgesamt)`, ago(pl.access?.last)),
+        ].join("")}</div>
+        ${cc ? `<div class="rowline" style="margin-top:8px">Sender je Land: ${cc}</div>` : ""}
+        <div class="controls" style="margin-top:8px"><button class="flat" data-goto="lineup">Playlist bearbeiten</button></div>`;
+    } else {
+      card.innerHTML = `<h2>Playlist <span class="pill">Aus</span></h2>
+        <div class="hint" style="margin:0 0 8px">Mit eingeschalteter Playlist bekommt dein Player eine aufgeräumte Senderliste mit Logos, Filmen, Serien und passendem EPG direkt von Home Assistant.</div>
+        <button data-goto="lineup">Zur Playlist</button>`;
+    }
+    const tiles = [tile(fmt(s.stats?.provider_channels), "Sender beim Anbieter")];
+    if (acc.exp_date) {
+      const exp = new Date(Number(acc.exp_date) * 1000);
+      const days = Math.floor((exp - Date.now()) / 86400000);
+      tiles.push(tile(`${fmt(days)} Tage`, `Konto gültig bis ${exp.toLocaleDateString("de-DE")}`, "", days < 14 ? "warn" : ""));
+    }
+    if (acc.max_connections != null) tiles.push(tile(`${fmt(acc.active_cons)} / ${fmt(acc.max_connections)}`, "Verbindungen belegt", `Stand ${ago(acc.checked)}`));
+    if (sto.total != null) tiles.push(tile(size(sto.total), "Speicher auf Home Assistant"));
+    const parts = [["epg", "EPG (XML)"], ["epg_gz", "EPG (gz)"], ["cache", "Cache der Quellen"], ["vod", "Filme & Serien"], ["playlist", "Playlist"], ["playlist_epg", "Playlist-EPG"], ["playlist_epg_gz", "Playlist-EPG (gz)"], ["logos", "Logos"], ["report", "Bericht"], ["debug", "Debug"]]
+      .filter(([k]) => sto[k]).map(([k, l]) => `${l} ${size(sto[k])}`).join(" · ");
+    const clients = Object.entries(pl.access?.clients || {}).sort((a, b) => b[1].localeCompare(a[1]))
+      .map(([ip, ts]) => `${esc(ip)} (${esc(rel(ts))})`).join(" · ");
+    const urls = s.urls || {};
+    const epgUrls = [["Intern", urls.internal_xml], ["Extern", urls.external_xml]].filter(([, u]) => u);
+    el.innerHTML = `<h2>System</h2><div class="tiles">${tiles.join("")}</div>
+      ${parts ? `<div class="rowline">Speicher: ${parts}</div>` : ""}
+      ${pl.enabled && epgUrls.length ? `<details class="more" style="margin-top:8px"><summary>EPG-Adresse für andere Player (komplette Anbieter-Liste, ohne Playlist)</summary>
+        ${epgUrls.map(([l, u]) => `<div class="url"><span class="small muted" style="width:44px">${l}</span><code>${esc(u)}</code><button class="flat" data-copy="${esc(u)}">Kopieren</button></div>`).join("")}
+        <div class="small muted">Geheim halten; <code>.xml.gz</code> ebenfalls verfügbar. Für die Playlist brauchst du sie nicht – der Player bekommt sein EPG über den Playlist-Zugang.</div></details>` : ""}
+      ${clients ? `<div class="rowline">Letzte Player-Adressen: ${clients} – unbekannte Adresse? Dann im Tab Playlist ein neues Passwort erzeugen.</div>` : ""}`;
   }
 
   _renderHints(c, srcBad) {
@@ -822,6 +1589,11 @@ class XtreamEpgPanel extends HTMLElement {
     const items = [];
     const go = (tab, label, filter) =>
       `<button class="flat" data-goto="${tab}"${filter ? ` data-filter="${filter}"` : ""}>${label}</button>`;
+    const pl = s.system?.playlist || {};
+    if (s.lineup?.error) items.push(["bad", "📋", `Playlist: ${esc(s.lineup.error)}`, go("debug", "Debug ansehen")]);
+    if (!pl.enabled && st.last_update) items.push(["warn", "📋", "Die kuratierte Playlist ist aus – dein Player bekommt nur das EPG, keine aufgeräumte Senderliste.", go("lineup", "Playlist einschalten")]);
+    const fixed = (pl.live || 0) - (pl.events || 0);
+    if (pl.enabled && fixed && fixed - pl.with_epg > 0) items.push([pl.with_epg / fixed < 0.8 ? "warn" : "", "🕳️", `${fmt(fixed - pl.with_epg)} feste Sender der Playlist ohne EPG – die Liste mit ihren Quellen steht im Debug-Report.`, go("debug", "Debug ansehen")]);
     if (s.error) items.push(["bad", "⚠️", `Der letzte Lauf ist fehlgeschlagen: ${esc(s.error)}. Das zuletzt erstellte EPG wird weiter ausgeliefert.`, go("debug", "Debug ansehen")]);
     if (!st.last_update && !s.progress?.running) items.push(["warn", "⏳", "Noch kein EPG erstellt.", ""]);
     if (srcBad) items.push(["warn", "📡", `${srcBad === 1 ? "1 Quelle konnte" : `${srcBad} Quellen konnten`} nicht geladen werden – es wird, falls vorhanden, die letzte gespeicherte Version genutzt.`, go("sources", "Quellen prüfen")]);
@@ -1013,6 +1785,7 @@ class XtreamEpgPanel extends HTMLElement {
     }
     const filtering = this._search || this._filter !== "all";
     const excluded = new Set(this._status?.excluded_categories || []);
+    const auto = new Set(this._status?.auto_excluded || []);
     let shown = 0;
     let html = "";
     this._visible = [];
@@ -1022,11 +1795,12 @@ class XtreamEpgPanel extends HTMLElement {
       this._visible.push(g.id);
       const st = g.stats;
       const n = Math.max(st.ok + st.noprog + st.none, 1);
-      const off = excluded.has(g.id);
+      const autoOff = auto.has(g.id) && !excluded.has(g.id);
+      const off = excluded.has(g.id) || autoOff;
       const open = this._open.has(g.id) || (this._search && shown < MAX_ROWS);
       html += `<div class="cat ${open ? "open" : ""} ${off ? "off" : ""}" data-cat="${esc(g.id)}">
         <div class="cat-h" tabindex="0" role="button" aria-expanded="${open}"><span class="arrow" aria-hidden="true">▶</span>
-          <input type="checkbox" data-catcb="${esc(g.id)}" ${off ? "" : "checked"} title="Kategorie ins EPG aufnehmen" aria-label="${esc(g.name)} ins EPG aufnehmen" />
+          <input type="checkbox" data-catcb="${esc(g.id)}" ${off ? "" : "checked"} ${autoOff ? "disabled" : ""} title="${autoOff ? "Kein Land der Playlist – siehe Tab Playlist" : "Kategorie ins EPG aufnehmen"}" aria-label="${esc(g.name)} ins EPG aufnehmen" />
           <span class="name">${esc(g.name)}</span>
           <span class="counts">${filtering ? `<span>${rows.length} von ${g.rows.length}</span>` : `<span>${g.rows.length}</span>`}
             <span class="c-ok">✓ ${st.ok}</span>${st.noprog ? `<span class="c-warn">○ ${st.noprog}</span>` : ""}<span class="c-bad">✗ ${st.none}</span>
@@ -1236,7 +2010,7 @@ class XtreamEpgPanel extends HTMLElement {
     }
     el.innerHTML = `
       <h2>Debug-Report <span class="small muted">${fmt(res.text.length)} Zeichen · ${esc(res.path)}</span></h2>
-      <div class="small muted">Enthält Kanal- und Kategorienamen, aber keine Zugangsdaten, keinen Token und nicht den Host deines Anbieters.
+      <div class="small muted">Ein Report für alles: der letzte Lauf (Senderliste, EPG-Zuordnung) und die Playlist (Einstellungen, Sender ohne EPG, Logos, Sport-Rechte, Fehler). Enthält Kanal- und Kategorienamen, aber keine Zugangsdaten, keinen Token, keine IP-Adressen und nicht den Host deines Anbieters.
         Einfach komplett kopieren und in den Chat einfügen.</div>
       <textarea id="debug-text" readonly style="width:100%;height:260px;margin-top:8px;font-family:monospace;font-size:12px;box-sizing:border-box;
         background:var(--secondary-background-color,#f5f5f5);color:var(--primary-text-color,#212121);border:1px solid var(--divider-color,#e0e0e0);border-radius:6px;padding:8px"></textarea>

@@ -105,6 +105,18 @@
       },
       "programmes": {
         "name": "Sendungen"
+      },
+      "playlist_channels": {
+        "name": "Sender in der Playlist"
+      },
+      "storage": {
+        "name": "Speicherbedarf"
+      },
+      "account_expiry": {
+        "name": "Anbieter-Konto gültig bis"
+      },
+      "player_access": {
+        "name": "Letzter Abruf durch Player"
       }
     },
     "button": {

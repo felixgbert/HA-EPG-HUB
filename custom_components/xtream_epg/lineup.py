@@ -1,0 +1,565 @@
+"""Kuratierte Playlist: aus der kompletten Xtream-Liste eine aufgeraeumte Auswahl bauen (keine Home-Assistant-Imports).
+
+Live: nur gewaehlte Laender, gleiche Sender aus verschiedenen Paketen ("WOW Entertainment", "SKY GO CINEMA")
+werden zu einem Eintrag mit der besten Quelle zusammengefasst, Namen bereinigt. Laender mit allen Sendern bekommen Gruppen
+nach Inhalt ("DE | Sport", "DE | Filme" ...), Laender mit "Sport + Top" je eine Gruppe Top-Sender und Sport.
+Filme/Serien: Kategorien der gewaehlten Sprachen, nach Streaming-Dienst gebuendelt, Titel bereinigt, Doppelte entfernt.
+Die IDs der Live-Sender bleiben ueber Aktualisierungen stabil (Favoriten im Player gehen nicht verloren).
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from functools import lru_cache
+from typing import Any
+
+from .lineup_rules import (
+    BRANDS, CANON, COUNTRY_WORDS, EVENTS_GROUP, FALLBACK_GROUP, QUALITY_WORDS, TAIL_WORDS, VOD_BRANDS, VOD_LANG,
+    VOD_LANG_WORDS, ADULT_RE, TOP, SPORT_RE, SPORT_GROUPS, TOP_GROUP, SPORT_GROUP, LOOP_RE, ALIASES, CAT_GENRE_WORDS,
+    EVENT_CAT_DROP, EVENTS_PREFIX, GENRE_FALLBACK, GENRE_SHARED, GENRE_WORDS, GENRES,
+)
+from .matcher import _rest_tokens, classify, country_hint, split_prefix
+from .quality import RANK, claimed
+from .rights import family, rank as rights_rank
+
+# je Gruppe ein gemeinsamer Ausdruck (schnelle Vorauswahl), danach das einzelne Muster fuer die Reihenfolge
+_BRANDS = {cc: [(g, re.compile("|".join(f"(?:{p})" for p in pats)), [re.compile(p) for p in pats]) for g, pats in rules]
+           for cc, rules in BRANDS.items()}
+_VOD_BRANDS = [(g, re.compile(p)) for g, p in VOD_BRANDS]
+_BRACKET_RE = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
+_YEAR_RE = re.compile(r"\s*(?:[-–|]\s*)?[(\[]?\b((?:19|20)\d\d)\b[)\]]?\s*$")
+_EDGE = " -–—|:•·_,.*#=~/&"
+_VOWELS = set("aeiouäöüy")
+NO_ORDER = 10_000
+_ADULT_RE = re.compile(ADULT_RE, re.I)
+_TOP = {cc: (re.compile("|".join(f"(?:{p})" for p, _ in pats)), [re.compile(p) for p, _ in pats])
+        for cc, pats in TOP.items()}
+_SPORT_RE = re.compile(SPORT_RE)
+_PPV_CAT_RE = re.compile(r"\b(ppv|pay ?per ?view|events?|live)\b")
+_247_RE = re.compile(LOOP_RE, re.I)
+_EVENT_CAT_RE = re.compile(r"ppv|24 ?/ ?7|24-7|event|replay|pay ?per ?view")
+_ALIASES = {cc: (re.compile("|".join(f"(?:{p})" for p, _ in pats)), [(re.compile(p), n) for p, n in pats])
+            for cc, pats in ALIASES.items()}
+_GENRE_WORDS = [(g, re.compile(p)) for g, p in GENRE_WORDS]
+_CAT_GENRE_WORDS = [(g, re.compile(p)) for g, p in CAT_GENRE_WORDS]
+_GENRE_SET = frozenset(GENRES)
+_EVENT_DROP_RE = re.compile(r"\b(" + "|".join(sorted((re.escape(w) for w in EVENT_CAT_DROP), key=len, reverse=True))
+                            + r")\b", re.I)
+
+
+def _word(tok: str) -> str:
+    return tok.strip("()[]{}|:,.!?*#-–").lower()
+
+
+def _letters(s: str) -> bool:
+    return bool(re.search(r"[^\W\d_]", s))
+
+
+def _smart_case(text: str) -> str:
+    """Nur fuer Namen in GROSSBUCHSTABEN: "SKY CINEMA PREMIEREN" -> "Sky Cinema Premieren", "RTL" bleibt."""
+    letters = [c for c in text if c.isalpha()]
+    if not letters or sum(c.isupper() for c in letters) / len(letters) < 0.7:
+        return text
+
+    def fix(tok: str) -> str:
+        core = tok.strip("()[]|:,!?+")  # "DISCOVERY+" -> "Discovery+"
+        low = core.lower()
+        if low in CANON:
+            out = CANON[low]
+        elif "-" in core and low not in CANON:  # "ARD-ALPHA" -> "ARD-Alpha"
+            out = "-".join(fix(p) for p in core.split("-"))
+        elif m := re.fullmatch(r"(\d+)(ST|ND|RD|TH)", core):  # "13TH Street" -> "13th Street"
+            out = m.group(1) + m.group(2).lower()
+        elif not core.isalpha() or (len(core) <= 3 and not _VOWELS & set(low)):
+            out = core  # "S1", "ATV2", "RTL", "CNN"
+        else:
+            out = core.capitalize()
+        return tok.replace(core, out, 1) if core else tok
+
+    return " ".join(fix(t) for t in text.split())
+
+
+@lru_cache(maxsize=1 << 16)
+def tidy(name: str, title: bool = False) -> str:
+    """Kanal- oder Titelname ohne Laender-Praefix, Qualitaets- und Anbieter-Tags, sauber geschrieben.
+    title=True (Filme/Serien): Qualitaetsangaben nur am Ende oder in Klammern entfernen."""
+    _, rest = split_prefix(name or "")
+    rest = unicodedata.normalize("NFKC", rest)
+
+    def bracket(m: re.Match) -> str:
+        words = [_word(t) for t in m.group(1).split()]
+        # "(A)", "(D)": Einspeisungs-Kennungen bei US-Lokalsendern
+        drop = all(w in TAIL_WORDS or w in COUNTRY_WORDS or not w for w in words) or re.fullmatch(r"\s*\w\s*", m.group(1))
+        return " " if drop else m.group(0)
+
+    cleaned = _BRACKET_RE.sub(bracket, rest)
+    toks = cleaned.split()
+    if not title:  # "HD/4K" zaehlt wie "HD"
+        toks = [t for t in toks if not all(_word(p) in QUALITY_WORDS for p in t.split("/") if p)]
+    while toks and (_word(toks[-1]) in TAIL_WORDS or not _letters(toks[-1]) and not re.search(r"\d", toks[-1])):
+        toks.pop()
+    out = " ".join(toks).strip(_EDGE)
+    if not _letters(re.sub(r"\d", "", out)):  # "UHD 1": ohne das Wort bliebe nur die Zahl
+        out = re.sub(r"\s+", " ", rest).strip(_EDGE)
+    return _smart_case(re.sub(r"\s+", " ", out)) if out else ""
+
+
+def tidy_title(name: str, year: Any = None) -> str:
+    """Film/Serie: "DE - THE BATMAN - 2022 [4K]" -> "The Batman (2022)"."""
+    text = tidy(name, title=True)
+    m = _YEAR_RE.search(text)
+    found = m.group(1) if m else None
+    if m:
+        text = text[:m.start()].strip(_EDGE)
+    if not found:
+        y = str(year or "")[:4]
+        found = y if re.fullmatch(r"(19|20)\d\d", y) else None
+    return f"{text} ({found})" if found and text else text or name
+
+
+def match_text(name: str) -> str:
+    """Vergleichstext fuer Regeln und Doppelte: "Sat.1 Gold" -> "sat 1 gold"."""
+    return " ".join(_rest_tokens(name))
+
+
+def dedupe_key(text: str) -> str:
+    """"Sky Sports Football" und "Sky Sport Football" sind derselbe Sender."""
+    return re.sub(r"\bsports\b", "sport", text).replace(" ", "")
+
+
+def event_name(name: str) -> str:
+    """PPV-Kanaele tragen das aktuelle Spiel im Namen ("End | Pacers vs. Clippers | ... | DE: SOCCER PPV 1"):
+    in der Playlist steht der feste Kanalname ("Soccer PPV 1") - das Spiel zeigt das EPG."""
+    parts = [p for p in name.split("|") if p.strip()]
+    if len(parts) > 1:
+        for p in reversed(parts):
+            code, rest = split_prefix(p.strip())
+            if code and _letters(rest):
+                return tidy(p.strip())
+    return tidy(name)
+
+
+@lru_cache(maxsize=1 << 16)
+def brand(cc: str, text: str) -> tuple[str, int] | None:
+    for group, combined, pats in _BRANDS.get(cc, ()):
+        if combined.search(text):
+            return group, next(i for i, p in enumerate(pats) if p.search(text))
+    return None
+
+
+@lru_cache(maxsize=1 << 14)
+def alias_name(cc: str, text: str) -> str | None:
+    """Einheitlicher Name fuer Doppelte unter anderem Namen ("Nitro" = "RTL Nitro", "HR" = "hr-fernsehen")."""
+    combined, pats = _ALIASES.get(cc, (None, ()))
+    if combined is None or not combined.fullmatch(text):
+        return None
+    return next(n for p, n in pats if p.fullmatch(text))
+
+
+def genre(cc: str, text: str, cat_names: list[str]) -> tuple[str, int]:
+    """Gruppe nach Inhalt fuer Laender mit allen Sendern: eigene Regel, sonst Sport, Woerter im Namen,
+    Kategorie des Anbieters (Mehrheit der Quellen), sonst die Anbieter-Gruppe oder "Unterhaltung"."""
+    hit = brand(cc, text)
+    if hit and hit[0] in _GENRE_SET:
+        return hit
+    if (shared := GENRE_SHARED.get(cc)) and (other := brand(shared, text)) and other[0] in _GENRE_SET:
+        return other  # Schweiz/Oesterreich: "Disney Channel", "Sky Cinema" wie in Deutschland
+    if is_sport(text) or (hit and hit[0] in SPORT_GROUPS):
+        return "Sport", NO_ORDER
+    for group, pat in _GENRE_WORDS:
+        if pat.search(text):
+            return group, NO_ORDER
+    votes: dict[str, int] = {}
+    for cat in cat_names:
+        low = match_text(category_label(cat)) if cat else ""
+        found = next((g for g, pat in _CAT_GENRE_WORDS if pat.search(low)), None)
+        if found:
+            votes[found] = votes.get(found, 0) + 1
+    if votes:
+        return max(votes, key=lambda g: (votes[g], -GENRES.index(g))), NO_ORDER
+    return (hit[0], NO_ORDER) if hit else (GENRE_FALLBACK, NO_ORDER)
+
+
+@lru_cache(maxsize=1 << 12)
+def event_group(cat_name: str) -> str:
+    """Event-Kategorie als Gruppe: "DE| DAZN PPV SKY GO" und "DE| DAZN PPV" -> "Events: DAZN"."""
+    label = category_label(cat_name)
+    if not label:
+        return EVENTS_GROUP
+    if not _EVENT_CAT_RE.search(label.lower()):  # "24/7 Magenta Serie" (bei eingeschalteten 24/7-Kanaelen)
+        return label
+    rest = " ".join(_EVENT_DROP_RE.sub(" ", label).split()).strip(_EDGE)
+    return EVENTS_PREFIX + rest if rest else EVENTS_GROUP
+
+
+def category_label(name: str) -> str:
+    """Kategorie als Gruppenname: "DE| GERMANY SPORT ᴴᴰ" -> "Sport", "US| ️HULU NETWORK" -> "Hulu Network"."""
+    name = "".join(c for c in name if unicodedata.category(c) not in ("Cf", "Mn", "So", "Sk", "Co"))
+    text = re.sub(r"^\s*[A-Za-z]{2,3}\s*\|\s*", "", tidy(name))  # "WT| World Cricket" -> "World Cricket"
+    toks = [t for t in text.split() if _word(t) not in COUNTRY_WORDS]
+    return " ".join(toks).strip(_EDGE)
+
+
+def cc_label(cc: str) -> str:
+    return cc.upper()
+
+
+def _natural(s: str) -> tuple:
+    return tuple(int(p) if p.isdigit() else p for p in re.split(r"(\d+)", s.lower()))
+
+
+def _tier(name: str) -> float:
+    c = claimed(name)
+    return float(RANK[c]) if c else 1.0  # ohne Angabe: wie HD
+
+
+def source_order(sources: list[dict[str, Any]], quality: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Beste Quelle zuerst: gemessen und funktionierend > ungeprueft > gemessen mit Fehler; dann hoehere Qualitaet
+    (gemessen, sonst laut Name)."""
+    def score(item: tuple[int, dict[str, Any]]) -> tuple:
+        pos, ch = item
+        r = quality.get(str(ch.get("id"))) or {}
+        if r.get("q"):
+            return (0, -RANK[r["q"]], pos)
+        name = ch.get("name") or ""
+        # bei gleicher Stufe die Quelle mit Angabe zuerst - ihr Name verraet die Qualitaet
+        return (2 if r.get("err") else 1, -_tier(name), claimed(name) is None, pos)
+    return [ch for _, ch in sorted(enumerate(sources), key=score)]
+
+
+def channel_country(ch: dict[str, Any], cat_names: dict[str, str]) -> str | None:
+    hint = split_prefix(cat_names.get(str(ch.get("cat") or ""), ""))[0] or ""
+    return country_hint(ch.get("name") or "", ch.get("epg") or "", hint)
+
+
+def country_categories(channels: list[dict[str, Any]], categories: list[list[str]], countries: set[str],
+                       full: set[str] | None = None, no_loop: bool = False) -> set[str]:
+    """Kategorie-IDs mit mindestens einem Sender, der in die Playlist kommt (nur diese brauchen ein EPG).
+    full: komplett uebernommene Laender (None = alle); in den uebrigen zaehlen nur Sport und Top-Sender."""
+    cat_names = {str(cid): name for cid, name in categories}
+    keep: set[str] = set()
+    for ch in channels:
+        cat = str(ch.get("cat") or "")
+        if cat in keep:
+            continue
+        cc = channel_country(ch, cat_names)
+        if cc not in countries:
+            continue
+        name, cat_name = ch.get("name") or "", cat_names.get(cat, "")
+        if no_loop and is_loop(name, cat_name):
+            continue
+        if full is not None and cc not in full:
+            kind = classify(name, cat_name)
+            if kind == "header":
+                continue
+            text = match_text(event_name(name) if kind == "event" else tidy(name))
+            if not keep_limited(cc, kind, text, cat_name):
+                continue
+        keep.add(cat)
+    return keep
+
+
+def is_sport(text: str) -> bool:
+    return bool(_SPORT_RE.search(text))
+
+
+def top_index(cc: str, text: str) -> int | None:
+    """Position in der Liste der wichtigsten Sender ("bbc one" und "bbc 1" -> dieselbe)."""
+    combined, pats = _TOP.get(cc, (None, ()))
+    if combined is None or not combined.fullmatch(text):
+        return None
+    return next(i for i, p in enumerate(pats) if p.fullmatch(text))
+
+
+def is_top(cc: str, text: str) -> bool:
+    return top_index(cc, text) is not None
+
+
+def keep_limited(cc: str, kind: str, text: str, cat_name: str) -> bool:
+    """Land ohne Komplett-Uebernahme: nur Sport (Sender, Sport-Kategorien, PPV-Events) und die wichtigsten Sender.
+    text: Vergleichsschluessel des Senders, cat_name: Kategoriename des Anbieters."""
+    if is_top(cc, text) or is_sport(text):
+        return True
+    cat = match_text(category_label(cat_name)) if cat_name else ""
+    if kind == "event":  # "DAZN PPV", "Live Football": ja - "24/7 Comedy", "24/7 PPV" (Serien in Schleife): nein
+        return is_sport(cat) or (bool(_PPV_CAT_RE.search(cat)) and not _247_RE.search(cat_name.lower()))
+    if (hit := brand(cc, text)) and hit[0] in SPORT_GROUPS:
+        return True
+    return is_sport(cat) and not _247_RE.search(cat_name.lower())
+
+
+def is_loop(name: str, cat_name: str) -> bool:
+    """24/7-Kanal (Serie oder Film in Schleife)."""
+    return bool(_247_RE.search(name) or _247_RE.search(cat_name))
+
+
+def with_quality(name: str, q: str | None, measured: bool) -> str:
+    """Gemessene Qualitaet ans Ende, damit der Player sie erkennt: "Das Erste" + FHD -> "Das Erste FHD".
+    Nur gemessen - die Angabe im Namen des Anbieters stimmt zu oft nicht. Eigene Namen mit Angabe bleiben."""
+    if not q or not measured or claimed(name):
+        return name
+    return f"{name} {q}"
+
+
+class _Ids:
+    """Stabile Nummern: bekannte Schluessel behalten ihre ID, neue bekommen die naechste freie."""
+
+    def __init__(self, ids: dict[str, int]) -> None:
+        self.ids = ids
+        self.next = max(ids.values(), default=0) + 1
+
+    def __call__(self, key: str) -> int:
+        if key not in self.ids:
+            self.ids[key] = self.next
+            self.next += 1
+        return self.ids[key]
+
+
+def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, rows: dict[str, str],
+               epg_has: set[str], quality: dict[str, dict[str, Any]], cfg: dict[str, Any], ids: dict[str, int],
+               cat_ids: dict[str, int], counts: dict[str, dict[str, int]] | None = None) -> dict[str, Any]:
+    """rows: Stream-ID -> EPG-Kanal-ID aus dem letzten Lauf; epg_has: EPG-Kanal-IDs mit Sendungen.
+    counts: EPG-Kanal-ID -> {Wettbewerb: Uebertragungen} (rights.scan_epg) fuer die Sortierung nach Favoriten."""
+    countries = [str(c) for c in cfg.get("countries") or []]
+    wanted = set(countries)
+    full = set(cfg["full"]) if cfg.get("full") is not None else wanted  # ohne Angabe: alles
+    tag = cfg.get("quality_tag", False)
+    no_loop = cfg.get("no_247", False)
+    cat_names = {str(cid): name for cid, name in categories}
+    renames: dict[str, str] = cfg.get("renames") or {}
+    moves: dict[str, str] = cfg.get("moves") or {}
+    hidden = set(cfg.get("hidden") or [])
+    group_names: dict[str, str] = cfg.get("group_names") or {}
+    hidden_groups = set(cfg.get("hidden_groups") or [])
+    excluded = set(cfg.get("excluded_categories") or [])
+    dropped = set(cfg.get("drop_genres") or [])  # ganze Inhalts-Gruppen weglassen ("Musik", "Shopping" ...)
+    favorites = [str(f) for f in cfg.get("favorites") or []]
+    stable_id, stable_cat = _Ids(ids), _Ids(cat_ids)
+
+    found: dict[str, int] = {}
+    merged: dict[str, dict[str, Any]] = {}
+    for ch in channels:
+        name = ch.get("name") or ""
+        cat = str(ch.get("cat") or "")
+        kind = classify(name, cat_names.get(cat, ""))
+        if kind == "header":
+            continue
+        cc = channel_country(ch, cat_names)
+        if not cc:
+            continue
+        found[cc] = found.get(cc, 0) + 1
+        if cc not in wanted or cat in excluded:
+            continue
+        if no_loop and is_loop(name, cat_names.get(cat, "")):
+            continue
+        clean = event_name(name) if kind == "event" else tidy(name)
+        text = match_text(clean)
+        if not text:
+            continue
+        if cc not in full and not keep_limited(cc, kind, text, cat_names.get(cat, "")):
+            continue
+        # "Sky Sport Top Event", "Sky Replay": fester Sender eines bekannten Anbieters, kein wechselndes Event
+        if kind == "event" and "|" not in name and "ppv" not in text.split() and brand(cc, text) \
+                and not _EVENT_CAT_RE.search(cat_names.get(cat, "").lower()):
+            kind = "channel"
+        # Events/PPV wechseln taeglich den Namen - nicht zusammenfassen
+        top = None if kind == "event" else top_index(cc, text)
+        alias = None if kind == "event" or top is not None else alias_name(cc, text)
+        if alias:  # "Nitro" und "RTL Nitro": ein Eintrag, Schluessel aus dem einheitlichen Namen
+            text = match_text(alias)
+        if kind == "event":
+            key = f"{cc}|ev|{ch.get('id')}"
+        elif top is not None:  # Schluessel aus dem offiziellen Namen: "BBC 1" = "BBC One", IDs bleiben wie bisher
+            key = f"{cc}|{dedupe_key(match_text(TOP[cc][top][1]))}"
+        else:
+            key = f"{cc}|{dedupe_key(text)}"
+        entry = merged.setdefault(key, {"key": key, "cc": cc, "kind": kind, "text": text, "top": top,
+                                        "alias": alias, "sources": []})
+        if entry["top"] is None and top is not None:  # "LA1" kam zuerst, "La 1" ist der Top-Sender
+            entry["top"], entry["text"] = top, text
+        entry["sources"].append(ch)
+
+    groups: dict[str, dict[str, Any]] = {}
+    for key, entry in merged.items():
+        cc = entry["cc"]
+        srcs = source_order(entry["sources"], quality)
+        best = srcs[0]
+        raw_name = best.get("name") or ""
+        auto_name = TOP[cc][entry["top"]][1] if entry["top"] is not None else entry["alias"] or \
+            (event_name(raw_name) if entry["kind"] == "event" else tidy(raw_name)) or raw_name
+        name = renames.get(key) or auto_name
+        hit = None if entry["kind"] == "event" else \
+            brand(cc, match_text(auto_name) if entry["top"] is not None else entry["text"])
+        if entry["kind"] == "event":  # nach Anbieter-Paket: "DE | Events: DAZN"
+            group, rank = event_group(cat_names.get(str(best.get("cat") or ""), "")), NO_ORDER
+        elif cc not in full:  # "Sport + Top": eine Gruppe wichtigste Sender, eine Gruppe Sport
+            if entry["top"] is not None:
+                group, rank = TOP_GROUP, entry["top"]
+            else:  # Reihenfolge wie bei den Anbieter-Gruppen: Sky Sports, TNT Sports, ESPN ... dann alphabetisch
+                b_names = [b for b, _ in BRANDS.get(cc, ())]
+                group, rank = SPORT_GROUP, (b_names.index(hit[0]) * 1000 + hit[1]) if hit else NO_ORDER * 1000
+        elif entry["top"] is not None:
+            group, rank = TOP_GROUP, entry["top"]
+        else:  # nach Inhalt: Sport, Filme, Serien, Dokus ...
+            group, rank = genre(cc, entry["text"], [cat_names.get(str(s.get("cat") or ""), "") for s in srcs])
+            if group in dropped and key not in moves:
+                continue
+        auto_label = f"{cc_label(cc)} | {group}"
+        label = moves.get(key) or auto_label
+        label = group_names.get(label, label)
+        outs = [rows.get(str(s.get("id")), "") for s in srcs]
+        epg = next((o for o in outs if o and o in epg_has), next((o for o in outs if o), ""))
+        q = quality.get(str(best.get("id"))) or {}
+        g = groups.setdefault(label, {"label": label, "cc": cc, "channels": [], "auto": auto_label == label,
+                                      "events": 0, "limited": cc not in full})
+        g["events"] += entry["kind"] == "event"
+        g["channels"].append({
+            "key": key, "id": stable_id(key), "name": name, "auto_name": auto_name, "rank": rank, "text": entry["text"],
+            "src": [s.get("id") for s in srcs], "src_names": [s.get("name") or "" for s in srcs[:5]],
+            "icon": next((s.get("icon") for s in srcs if s.get("icon")), ""), "epg": epg, "has_epg": epg in epg_has,
+            "q": q.get("q") or claimed(raw_name) or (claimed(name) if key in renames else None),
+            "measured": bool(q.get("q")),
+            "arch": int(best.get("arch") or 0), "archd": int(best.get("archd") or 0),
+            "hidden": key in hidden, "moved": key in moves, "ev": entry["kind"] == "event",
+        })
+
+    # Favoriten: Sportsender nach dem Anbieter sortieren, der die liebsten Wettbewerbe zeigt
+    rights: dict[str, dict[str, Any]] = {}
+    fam_order: dict[str, list[str]] = {}
+    if favorites:
+        by_cc: dict[str, list[dict[str, Any]]] = {}
+        for g in groups.values():
+            if g["label"].split(" | ", 1)[-1] == SPORT_GROUP or g["events"]:
+                by_cc.setdefault(g["cc"], []).extend(c for c in g["channels"] if not c["ev"])
+        for cc, chans in by_cc.items():
+            keys, report, order = rights_rank(favorites, chans, counts or {}, cc)
+            rights[cc], fam_order[cc] = report, order
+            for c in chans:
+                c["fav"] = keys.get(c["key"], (1,))
+
+    def default_pos(g: dict[str, Any]) -> tuple:
+        cc = g["cc"]
+        c_pos = countries.index(cc) if cc in countries else len(countries)
+        name = g["label"].split(" | ", 1)[-1]
+        b_names = [TOP_GROUP, SPORT_GROUP] if g["limited"] else [TOP_GROUP, *GENRES]
+        events = g["events"] * 2 > len(g["channels"])  # Event-/24-7-Gruppen nach den Sendern
+        b_pos = b_names.index(name) if name in b_names else NO_ORDER
+        order = fam_order.get(cc) or []  # Event-Pakete der Lieblings-Anbieter zuerst ("Events: DAZN")
+        fam = family(match_text(name.removeprefix(EVENTS_PREFIX))) if events and order else ""
+        return (c_pos, events, b_pos, order.index(fam) if fam in order else len(order), _natural(name))
+
+    order = {label: i for i, label in enumerate(cfg.get("group_order") or [])}
+    ordered = sorted(groups.values(), key=lambda g: (order.get(g["label"], NO_ORDER), default_pos(g)))
+    live_cats, live, num = [], [], 0
+    for g in ordered:
+        g["channels"].sort(key=lambda c: (c.get("fav", (1,)), c["rank"], _natural(c["name"])))
+        g["hidden"] = g["label"] in hidden_groups
+        visible = [c for c in g["channels"] if not c["hidden"]]
+        if g["hidden"] or not visible:
+            continue
+        cid = stable_cat(g["label"])
+        live_cats.append({"category_id": str(cid), "category_name": g["label"], "parent_id": 0})
+        for c in visible:
+            num += 1
+            name = with_quality(c["name"], c["q"], c["measured"]) if tag else c["name"]
+            live.append({"num": num, "id": c["id"], "key": c["key"], "name": name, "cat": cid, "icon": c["icon"],
+                         "ev": c["ev"],
+                         "epg": c["epg"], "src": c["src"], "arch": c["arch"], "archd": c["archd"]})
+    return {"categories": live_cats, "streams": live, "groups": ordered, "countries": found, "rights": rights}
+
+
+def _vod_brand(name: str) -> tuple[str, int] | None:
+    low = unicodedata.normalize("NFKC", name).lower()
+    for i, (group, pat) in enumerate(_VOD_BRANDS):
+        if pat.search(low):
+            return group, i
+    return None
+
+
+def vod_language(name: str) -> str:
+    """Sprache einer Film-/Serienkategorie: "DE| NETFLIX" -> DE, "GERMANY SERIE" -> DE, "NETFLIX SERIES" -> EN."""
+    code = split_prefix(name)[0]
+    if code:
+        return VOD_LANG.get(code, code.upper())
+    letters = [c for c in name if c.isalpha()]
+    if letters and sum(not ("LATIN" in unicodedata.name(c, "")) for c in letters) * 2 > len(letters):
+        return "XX"  # arabische, kyrillische ... Schrift
+    if m := re.match(r"\s*([A-Za-z]{2})\s+-\s", name):  # "BN - Bengali", "QC - Films"
+        return VOD_LANG.get(m.group(1).lower(), m.group(1).upper())
+    words = match_text(name).split()
+    first = words[0] if words else ""
+    if first in ("pt", "br") or name.strip().lower().startswith("pt/br"):
+        return "PT"
+    return VOD_LANG_WORDS.get(first, "EN")
+
+
+def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, id_field: str,
+              langs: list[str], hidden_groups: set[str], cat_ids: dict[str, int], prefix: str) -> dict[str, Any]:
+    """Filme (id_field="stream_id") oder Serien ("series_id"): nur Kategorien der gewaehlten Sprachen (eigene Auswahl,
+    unabhaengig von den Live-Laendern), nach Dienst gebuendelt, Titel bereinigt, Doppelte (gleicher Titel und Jahr)
+    nur einmal - in bester Qualitaet. "available": Titel je Sprache beim Anbieter (fuer die Auswahl im Panel)."""
+    langs = [str(x).upper() for x in dict.fromkeys(langs)]
+    info: dict[str, tuple[str, str, int]] = {}  # Kategorie-ID -> (Sprache, Gruppe, Rang)
+    cat_lang: dict[str, str] = {}
+    for c in categories:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("category_name") or "")
+        lang = vod_language(name)
+        if lang == "XX" or _ADULT_RE.search(name):
+            continue
+        cat_lang[str(c.get("category_id"))] = lang
+        if lang not in langs:
+            continue
+        hit = _vod_brand(name)
+        group, rank = hit if hit else (category_label(name) or FALLBACK_GROUP, NO_ORDER)
+        info[str(c.get("category_id"))] = (lang, group, rank)
+    available: dict[str, int] = {}
+    for item in items:
+        if isinstance(item, dict) and (lang := cat_lang.get(str(item.get("category_id")))):
+            available[lang] = available.get(lang, 0) + 1
+
+    stable_cat = _Ids(cat_ids)
+    best: dict[str, tuple[tuple, dict[str, Any], str, int]] = {}
+    for pos, item in enumerate(items):
+        if not isinstance(item, dict) or str(item.get("category_id")) not in info:
+            continue
+        lang, group, rank = info[str(item.get("category_id"))]
+        raw = str(item.get("name") or item.get("title") or "")
+        title = tidy_title(raw, item.get("year") or item.get("releaseDate") or item.get("releasedate"))
+        if not title:
+            continue
+        key = f"{lang}|{match_text(title)}"
+        score = (-_tier(raw), pos)
+        old = best.get(key)
+        if old is None:
+            best[key] = (score, {**item, "name": title}, f"{lang} | {group}", rank)
+        else:
+            # beste Qualitaet liefert den Stream, die "markanteste" Kategorie (Streaming-Dienst) den Platz
+            s, it, label, r = old
+            if score < s:
+                s, it = score, {**item, "name": title}
+            if rank < r:
+                label, r = f"{lang} | {group}", rank
+            best[key] = (s, it, label, r)
+
+    by_label: dict[str, list[dict[str, Any]]] = {}
+    ranks: dict[str, tuple] = {}
+    for _, item, label, rank in best.values():
+        by_label.setdefault(label, []).append(item)
+        lang, group = label.split(" | ", 1)
+        ranks[label] = (langs.index(lang), rank, _natural(group))
+    cats, out, preview = [], [], []
+    for label in sorted(by_label, key=ranks.__getitem__):
+        entries = sorted(by_label[label], key=lambda x: _natural(x["name"]))
+        hidden = label in hidden_groups
+        preview.append({"label": label, "count": len(entries), "hidden": hidden})
+        if hidden:
+            continue
+        cid = stable_cat(f"{prefix}{label}")
+        cats.append({"category_id": str(cid), "category_name": label, "parent_id": 0})
+        for n, item in enumerate(entries, 1):
+            item = {k: v for k, v in item.items() if k not in ("num", "category_ids")}
+            out.append({**item, "num": n, "category_id": str(cid), "category_ids": [cid]})
+    return {"categories": cats, "items": out, "preview": preview, "ids": {str(i.get(id_field)) for i in out},
+            "available": available}

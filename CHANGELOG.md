@@ -2,6 +2,53 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## Unveröffentlicht
+
+### Hinzugefügt
+- **Kuratierte Playlist (Tab „Playlist“)**: nur gewählte Länder, gleiche Sender aus verschiedenen Paketen zusammengefasst (beste Quelle), bereinigte Namen, Gruppen nach Land und Anbieter, Filme und Serien nach Streaming-Dienst. Der Player meldet sich per Xtream Codes bei Home Assistant an; Streams werden direkt zum Anbieter weitergeleitet. Dazu M3U (`get.php`) und EPG (`xmltv.php`).
+- EPG nur noch für Kategorien der Playlist-Länder, wenn die Playlist eingeschaltet ist.
+- Sprache von Film- und Serienkategorien auch ohne Länderkürzel erkannt („GERMANY SERIE“, „ESPAÑA NETFLIX“, „ENGLISH KIDS“); Kategorien in arabischer oder anderer Schrift und Erwachseneninhalte bleiben draußen.
+- Nach einem Update baut HA die Playlist beim Start mit den neuen Regeln neu.
+- **Umfang je Land**: „Alle Sender“ oder „Sport + Top-Sender“ – zwei Gruppen je Land: die 10–20 wichtigsten Sender mit offiziellem Namen (z. B. BBC One, ITV1 · La 1, Antena 3 · ABC, CNN · Rai 1, Canale 5) und alle Sportsender, dazu die Sport-Events nach Anbieter. Top-Listen für DE, AT, CH, UK, US, ES, FR, IT, NL, PT, PL, TR; andere Länder bekommen nur Sport. Standard: Deutschland, Österreich und Schweiz komplett.
+- **Filme und Serien je Land** wählbar (Standard: DE, AT, CH).
+- **24/7-Kanäle** (Serien/Filme in Schleife) standardmäßig weggelassen, abschaltbar.
+- **Gemessene Qualität im Sendernamen** (SD, HD, FHD, 4K), damit der Player sie erkennt – nur gemessen, nie laut Anbieter. **„Playlist messen“** prüft alle Quellen der festen Sender (zuerst die bisher beste) im Hintergrund; die Playlist übernimmt neue Werte laufend und nimmt die wirklich beste Quelle.
+- **Übersicht „Playlist & System“** und neue Sensoren: Sender beim Anbieter und in der Playlist, Gruppen, Filme, Serien, Anteil fester Sender mit EPG, gemessene Qualität, Playlist-Stand, letzter Abruf durch einen Player (mit den letzten Adressen – fremde Zugriffe fallen auf), Ablauf des Anbieter-Kontos, belegte Verbindungen, Speicherbedarf (EPG, Cache, Filme/Serien, Playlist).
+- **Messen nur, was sich lohnt:** je Gruppe mit 📏 oder alle Gruppen; gemessen wird die beste Quelle jedes festen Senders, eine Ersatzquelle nur, wenn sie laut Name mehr verspricht oder die beste nicht läuft. Ausgeblendete Gruppen und Events werden nie gemessen; mit Zeitschätzung.
+- EPG wird nur noch für Kategorien gebaut, aus denen Sender in der Playlist landen (bei „Sport + Top-Sender“ deutlich weniger).
+- Playlist-Tab übersichtlicher: Zugang einklappbar, Passwort und Links verdeckt (Kopieren geht immer), Länder mit Namen, Optionen gebündelt. Einstellungen antworten ohne die mehrere MB große Vorschau.
+
+- **Gruppen nach Inhalt statt nach Anbieter:** Deutschland, Österreich und Schweiz (alle Länder mit allen Sendern) bekommen Top-Sender, Sport, Filme, Serien, Dokus & Wissen, Nachrichten, Kinder, Unterhaltung, Lifestyle & Reisen, Musik, Regional, Shopping. Statt „Öffentlich-Rechtlich“, „Private“, „Joyn“, „Prime“, „General“ … landet jeder Sender beim Inhalt; neue Sender ordnen Wörter im Namen oder die Kategorie des Anbieters ein.
+- Doppelte unter anderem Namen werden ein Sender („Nitro“/„RTL Nitro“, „Kabel 1 Doku“/„Kabel Eins Doku“, „HR“/„Hessischer Rundfunk“, NDR-/SWR-/MDR-Regionalprogramme …); kaputte Anbieter-Namen repariert („Servus TV DE.tsCHLAND“).
+- Events je Paket: „DAZN PPV“ und „DAZN PPV Sky Go“ → `Events: DAZN`, „DYN PPV“ und „DYN PPV Exclusive“ → `Events: DYN`.
+
+- **Filme und Serien nach Sprache** statt nach Live-Land: eigene Auswahl im Panel mit allen Sprachen des Anbieters und der Zahl der Titel (Standard: Deutsch + Englisch). Bisherige Einstellungen werden übernommen, Englisch kommt dazu.
+- **Gruppen weglassen:** Inhalts-Gruppen lassen sich samt Sendern abwählen; `Musik`, `Shopping` und `Religion` sind standardmäßig weg. Einzeln verschobene Sender bleiben.
+- **Lieblings-Sport mit Rechte-Erkennung:** Wettbewerbe nach Wichtigkeit wählen. Nach jedem Lauf zählt das Tool im EPG, welcher Sender welchen Wettbewerb in den nächsten 8 Tagen live zeigt (ohne Wiederholungen, Magazine und kurze Sendungen), und sortiert die Sportsender nach Anbieter-Familie (DAZN 1, DAZN 2 … vor Sky …); die Event-Gruppen rücken mit. Das Panel zeigt die gefundenen Rechteinhaber. Ohne Treffer im EPG gilt eine kleine Rechte-Liste (Saison 2026/27).
+- **Logos für jeden Sender:** quadratisch und einheitlich aus tv-logos, sonst iptv-org (auch über die EPG-ID), sonst vom Anbieter, sonst ein Kürzel. Home Assistant rendert sie einmal (Kachel hell/dunkel je nach Logo oder freigestellt), speichert sie und liefert sie unter `/xtream_epg_logo/…` aus – im Player (`stream_icon`, M3U `tvg-logo`), im Playlist-EPG und im Panel. Eigene Logo-Adresse je Sender möglich.
+- **Eigenes EPG für die Playlist:** `xmltv.php` enthält nur noch einen Kanal je Playlist-Sender (Name aus der Playlist) und dessen Sendungen statt aller Sender der Länder-Kategorien; gzip, wenn der Player es versteht. Neu geschrieben nur, wenn sich EPG, Sender oder Namen ändern.
+- **Kurz-EPG aus Home Assistant:** `get_short_epg` und `get_simple_data_table` kommen aus dem Playlist-EPG (mit „läuft gerade“ und Archiv-Kennzeichen) statt vom Anbieter, der das zugeordnete EPG nicht kennt.
+
+- **EPG und Playlist in einem Lauf:** „Jetzt aktualisieren“ (und jeder geplante Lauf) baut nach dem EPG auch die Playlist – als letzte Phase „Playlist bauen“ im selben Fortschrittsbalken, statt unsichtbar danach. Laufzeit und Restzeit enthalten die Playlist.
+- **Panel um die Playlist herum aufgebaut:** Start-Tab ist die *Playlist*, daneben *Status*; *EPG-Quellen*, *EPG-Zuordnung*, *Bildqualität* und *Debug* stehen abgesetzt unter „Details“. Die Playlist-Einstellungen sind einklappbare Abschnitte mit Kurzfassung (Zugang, Länder & Umfang, Lieblings-Sport, Darstellung, Bildqualität), Filme/Serien an/aus sitzt in der Karte „Filme & Serien“. Der Status zeigt zuerst Hinweise (auch zur Playlist), dann Playlist, EPG-Zuordnung und System; die EPG-Adresse für andere Player steht mit Playlist unter System.
+- **Ein Debug-Report für alles:** Der Report im Tab Debug enthält jetzt auch die Playlist: Stand und Fehler, Einstellungen, Inhalt, feste Sender ohne EPG (mit ihren Quellen), Playlist-EPG, Logos (inkl. Sender ohne Logo), gefundene Sport-Rechteinhaber, Gruppen, Abrufe durch Player – ohne Zugangsdaten und IP-Adressen. Auch ohne bisherigen Lauf abrufbar.
+
+### Sicherheit
+- Logos: Die Logo-Adresse liefert nur Dateien aus, die Home Assistant selbst gerendert hat (feste Namensform); eine Anfrage löst nie einen Download aus. Logo-Downloads nie ins Heimnetz, höchstens 3 MB, Bilder über 25 Megapixel werden abgelehnt.
+- M3U: Zeilenumbrüche in Sender- und Filmnamen des Anbieters werden entfernt, Dateiendungen geprüft – sonst ließen sich eigene Stream-Adressen einschleusen.
+
+### Behoben
+- Beim Öffnen des Panels kam „Playlist nicht lesbar“, wenn zuletzt der Tab Playlist offen war (die Playlist wurde abgefragt, bevor der Eintrag feststand).
+- Deutsche Sender mit Zusatz in Klammern („DAZN 1 (WEB)“) wurden als US-Sender erkannt (DE = Delaware) und fehlten in der Playlist.
+- Zwei Neubauten der Playlist konnten gleichzeitig laufen und dieselbe Sender-ID vergeben.
+- Speichern der Playlist-IDs konnte fehlschlagen, wenn gleichzeitig neu gebaut wurde.
+- Nach einem Neubau konnten Player kurz veraltete Listen aus dem Zwischenspeicher bekommen.
+- Eine Gruppe ein zweites Mal umbenennen setzte sie auf den automatischen Namen zurück; ausgeblendete Gruppen wurden nach dem Umbenennen wieder sichtbar.
+- „Nicht ins EPG“ im Tab Kanäle entfernte die Sender auch aus der Playlist.
+- Fehler beim Speichern der Film-/Serienliste ließen die Playlist auf „Filme und Serien laden“ hängen.
+- Playlist ausschalten baut das EPG wieder für alle Länder.
+- Scheitert der EPG-Lauf, nachdem die Senderliste frisch geladen wurde, wird die Playlist trotzdem aktualisiert (neue und entfernte Sender warten nicht auf den nächsten erfolgreichen Lauf).
+
 ## 1.1.0 – 2026-12-18
 
 Schwerpunkt **Treffsicherheit**: weniger falsche EPGs, mehr Sender mit EPG, Sportart und Wettbewerb bei PPV-Events.

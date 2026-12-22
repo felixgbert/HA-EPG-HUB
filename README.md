@@ -39,14 +39,16 @@ Die Kanal-IDs im erzeugten EPG sind die `epg_channel_id`s deines Providers – d
 
 ## 🖥️ Das Panel „EPG Hub“
 
-Nur für Administratoren sichtbar. Oben steht immer der **Live-Status** mit Fortschritt, Phasen und der EPG-URL, darunter vier Tabs:
+Nur für Administratoren sichtbar. Ein Tool für beides: Die **Playlist** steht im Mittelpunkt, das EPG baut EPG Hub dafür automatisch. Oben steht immer der **Live-Status** des Laufs (Senderliste → EPG → Playlist) mit Fortschritt und Phasen. Darunter zwei Hauptbereiche und – abgesetzt – die Details:
 
 | Tab | Inhalt |
 | --- | --- |
-| 🏠 **Übersicht** | **Hinweise** mit Direktsprung (fehlgeschlagener Lauf, Quellen mit Problemen, passende freie Quelle, Konflikte) und die wichtigsten Kennzahlen; alle weiteren unter „Weitere Kennzahlen“ |
-| 📡 **Quellen** | Quellen verwalten, Vorschläge für fehlende Länder/Dienste, Verteilung nach Methode und Sicherheit |
-| 📺 **Kanäle** | Alle Kategorien und Kanäle mit Suche, Filtern, Detailansicht und manueller Zuordnung |
-| 🧪 **Debug** | Debug-Report des letzten Laufs zum Kopieren |
+| 📋 **Playlist** (Start) | Zugang für den Player, Länder & Umfang, Gruppen, Lieblings-Sport, Darstellung (Logos, Qualität im Namen, 24/7), Bildqualität messen – jeweils einklappbar mit Kurzfassung. Darunter alle Sender (umbenennen, verschieben, ausblenden, Logo, Gruppen ordnen) und Filme & Serien (an/aus, Sprachen, Kategorien) |
+| 🏠 **Status** | **Hinweise** mit Direktsprung (Playlist-Fehler, Sender ohne EPG, fehlgeschlagener Lauf, Quellen mit Problemen, passende freie Quelle, Konflikte), Kennzahlen der Playlist, der EPG-Zuordnung und des Systems (Konto, Verbindungen, Speicher, EPG-Adresse für andere Player) |
+| 📡 *Details:* **EPG-Quellen** | Quellen verwalten, Vorschläge für fehlende Länder/Dienste, Verteilung nach Methode und Sicherheit |
+| 📺 *Details:* **EPG-Zuordnung** | Alle Kategorien und Kanäle mit Suche, Filtern, Detailansicht und manueller Zuordnung |
+| 🎞️ *Details:* **Bildqualität** | Echte Auflösung (SD, HD, FHD, 4K) einzelner Sender oder ganzer Kategorien messen und mit dem Namen vergleichen: „Sender 1 4K“ liefert nur 1080p → Vorschlag „Sender 1 FHD“ |
+| 🧪 *Details:* **Debug** | Ein Report für alles – letzter Lauf und Playlist – zum Kopieren |
 
 | Bereich | Inhalt |
 | --- | --- |
@@ -147,6 +149,48 @@ Ein vergangener Termin bedeutet, dass der Anbieter den Namen noch nicht aktualis
 > 📡 **US-Lokalsender** werden über das Rufzeichen zugeordnet („Sender 4 (WXYZ) Stadt“ → `WXYZ-DT.us_locals1`). Quellen, in denen Kanal und Sendungen abwechselnd stehen, werden vollständig gelesen.
 >
 > 🛠️ **Eigene Quelle bauen:** Der [iptv-org/epg](https://github.com/iptv-org/epg)-Grabber (Docker) holt Programme von über 200 Programm-Webseiten und stellt eine `guide.xml` per URL bereit – die URL einfach als Quelle eintragen.
+
+## 📋 Kuratierte Playlist
+
+Aus der kompletten Xtream-Liste (z. B. 56.000 Sender) entsteht eine aufgeräumte Auswahl, die bei jedem Lauf automatisch aktuell bleibt. Dein Player meldet sich dafür **bei Home Assistant an wie bei einem Anbieter** (Xtream Codes) – Live, Filme, Serien und EPG kommen von dort.
+
+* 🌍 **Nur deine Länder** (z. B. Deutschland, Spanien, Großbritannien, USA). Für alle anderen Kategorien wird auch kein EPG mehr gesucht – die Läufe werden deutlich schneller.
+* 🧩 **Gleiche Sender nur einmal:** Steckt „Sky Cinema Premieren“ in „WOW Entertainment“, „SKY GO CINEMA“ und als `(MOBILE)`-Variante, gibt es **einen** Eintrag. Abgespielt wird die beste Quelle – gemessen im Tab Bildqualität, sonst laut Name; Quellen mit Fehler rutschen nach hinten.
+* 🏷️ **Saubere Namen:** ohne Länder-Präfix, Qualitäts- und Anbieter-Tags, mit richtiger Schreibweise („DE: SAT.1 GOLD ᴴᴰ“ → „Sat.1 Gold“, „UK: BBC ONE HD“ → „BBC One“).
+* 🗂️ **Gruppen nach Inhalt:** Länder mit allen Sendern bekommen `DE | Top-Sender`, `Sport`, `Filme`, `Serien`, `Dokus & Wissen`, `Nachrichten`, `Kinder`, `Unterhaltung`, `Lifestyle & Reisen`, `Regional` (`Musik`, `Shopping`, `Religion` sind standardmäßig abgewählt und fallen samt Sendern weg) – egal aus welchem Paket ein Sender kommt (Sky Cinema → Filme, Sky Atlantic → Serien, Sky Sport → Sport). Neue Sender ordnet ein Wort im Namen („Kids“, „News“, „Doku“ …) oder die Kategorie des Anbieters ein. Doppelte unter anderem Namen („Nitro“ = „RTL Nitro“, „HR“ = „Hessischer Rundfunk“) werden ein Sender. Events stehen je Paket in `Events: DAZN`, `Events: Magenta` …, Zusätze wie „Exclusive“ oder „Sky Go“ trennen nicht mehr.
+* ✋ **Alles anpassbar** im Panel: Sender umbenennen, in eine andere oder neue Gruppe verschieben, ausblenden; Gruppen umbenennen, ausblenden und per ▲▼ sortieren. Die Sender-IDs bleiben stabil – Favoriten im Player gehen nicht verloren.
+* ⚽ **Lieblings-Sport:** Wettbewerbe nach Wichtigkeit wählen (z. B. LaLiga, Bundesliga, Formel 1). Nach jedem Lauf zählt das Tool im fertigen EPG, **welcher Sender welchen Wettbewerb in den nächsten Tagen live zeigt** – wer LaLiga überträgt, hat gerade die Rechte. Danach werden die Sportsender sortiert: zuerst die Anbieter-Familie des liebsten Wettbewerbs (DAZN 1, DAZN 2 …), dann die des nächsten (Sky …); die Event-Gruppen rücken mit. Das Panel zeigt, was gefunden wurde („LaLiga → DAZN (12×)“). Findet das EPG nichts (Sommerpause), gilt eine kleine Rechte-Liste als Notlösung.
+* 🖼️ **Ein Logo für jeden Sender:** quadratisch und einheitlich – aus [tv-logos](https://github.com/tv-logo/tv-logos) (moderne, freigestellte Logos), sonst aus der [iptv-org-Datenbank](https://github.com/iptv-org/database) (auch über die EPG-ID), sonst vom Anbieter; ohne jedes Logo ein schlichtes Kürzel. Home Assistant setzt sie auf eine Kachel (helle Logos dunkel, sonst hell; oder freigestellt), speichert sie und liefert sie selbst aus. Eigene Logos per „Logo“ am Sender.
+* 🎬 **Filme und Serien** der gewählten Sprachen (eigene Auswahl, unabhängig von den Live-Ländern, z. B. Deutsch + Englisch), nach Streaming-Dienst gebündelt (`DE | Netflix`, `DE | Amazon Prime`, `EN | Disney+` …), Titel bereinigt („DE - THE BATMAN - 2022 [4K]“ → „The Batman (2022)“), doppelte Filme nur einmal in bester Qualität.
+
+**Umfang je Land:** *Alle Sender* (Standard für Deutschland, Österreich, Schweiz) oder *Sport + Top-Sender*: eine Gruppe mit den 10–20 wichtigsten Sendern des Landes (offizieller Name, z. B. BBC One, ITV1 · La 1, Antena 3 · ABC, CBS, CNN) und eine mit allen Sportsendern, dazu die Sport-Events nach Anbieter. 24/7-Kanäle bleiben standardmäßig draußen.
+
+**Qualität im Namen:** Nur **gemessene** Qualität kommt an den Sendernamen („ZDF FHD“), damit der Player sie erkennt – die Angabe des Anbieters stimmt zu oft nicht. Gemessen wird gezielt: je Gruppe (📏) oder alle Gruppen, jeweils die beste Quelle jedes festen Senders und eine Ersatzquelle nur, wenn sie mehr verspricht oder die beste nicht läuft. Events und ausgeblendete Gruppen werden nie gemessen, Gemessenes nie wiederholt. Die Messung belegt die Verbindung zum Anbieter; die Playlist übernimmt die Werte laufend.
+
+**Status:** Die Karten *Playlist* und *System* und eigene Sensoren zeigen Sender, Gruppen, Filme, Serien, EPG-Anteil, Playlist-Stand, letzten Abruf durch einen Player, Ablauf des Anbieter-Kontos, belegte Verbindungen und den Speicherbedarf.
+
+**Einrichten:** Panel → Playlist → *Einschalten*, Länder wählen. Im Player „Xtream Codes“ wählen und Server, Benutzer und Passwort aus dem Panel eintragen. Zusätzlich gibt es einen M3U-Link (`get.php`) und den EPG-Link (`xmltv.php`).
+
+**Eigenes EPG für die Playlist:** `xmltv.php` liefert nicht das große EPG mit allen Sendern der Länder-Kategorien, sondern **genau einen Kanal je Playlist-Sender** (mit dem Namen aus der Playlist) und nur dessen Sendungen – komprimiert, wenn der Player gzip versteht. Auch das Kurz-EPG im Player (`get_short_epg`, `get_simple_data_table`) beantwortet Home Assistant daraus selbst; der Anbieter kennt das zugeordnete EPG nicht.
+
+**So funktioniert es:**
+* Listen (`player_api.php`) liefert Home Assistant. Film-, Serien- und Sendungs-Infos holt es beim Anbieter ab.
+* **Streams werden per Weiterleitung direkt beim Anbieter abgespielt** – sie laufen nicht durch Home Assistant und belasten den Raspberry Pi nicht.
+* 🔒 **Mit VPN:** Im Player die *externe* Adresse von Home Assistant eintragen (Nabu Casa oder eigene Domain). Die Streams laufen über das VPN des Players, die Listen holt Home Assistant von zu Hause. Erlaubt dein Anbieter nur eine IP gleichzeitig, kann das auffallen.
+* 🧩 **Browser-Player (z. B. IPTV Deck):** Die Schnittstelle sendet CORS-Header. Der Player bzw. sein Connector muss Home Assistant **und** den Server deines Anbieters erreichen dürfen.
+
+**Sicherheit:** Eigene, zufällige Zugangsdaten je Playlist (im Panel erneuerbar), Vergleich in konstanter Zeit, falsche Anmeldungen zählen für die IP-Sperre von Home Assistant (`ip_ban_enabled`). Ohne eingeschaltete Playlist antworten die Adressen nicht. Bei der Weiterleitung sieht der Player die Zugangsdaten deines Anbieters (sie stehen in der Stream-Adresse) – nur eigene Geräte verwenden.
+
+**Grenzen:** Ein Ausfall der besten Quelle wird erst beim nächsten Lauf bzw. nach einer Bildqualitäts-Prüfung umgangen, nicht während der Wiedergabe. Sender ohne zugeordnetes EPG bekommen das Kurz-EPG weiterhin vom Anbieter. Logos und die Logo-Verzeichnisse (einmal pro Woche, ca. 8 MB) lädt Home Assistant aus dem Internet; die Logos gehören ihren Sendern.
+
+## 🎞️ Bildqualität prüfen
+
+* Kategorie oder Suche wählen und **Prüfen** klicken – bis zu 500 Sender pro Durchgang, nacheinander, jederzeit zu stoppen. Geprüft wird nur auf Klick, nie automatisch.
+* Gemessen wird mit `ffprobe` (in Home Assistant OS und Container enthalten) aus den ersten Sekunden des Streams.
+* **Belegt eine Verbindung** deines Anbieters. Sind alle belegt, startet die Prüfung nicht; nach fünf Ablehnungen in Folge bricht sie ab. Während der Prüfung also besser nicht fernsehen.
+* `WEB` und `MOBILE` (in Klammern oder am Ende) gelten als „ohne Angabe“ und werden im Vorschlag durch die gemessene Qualität ersetzt.
+* Vorschläge sind nur Vorschläge: Den Namen im Player bestimmt die Playlist des Anbieters. **Liste kopieren** liefert alle Ergebnisse als Tabelle.
+* Gemessen wird die Auflösung des Streams. Hochskaliertes Bild (z. B. HD-Material in einem 4K-Stream) lässt sich so nicht erkennen.
 
 ## 🛠️ Dienste
 

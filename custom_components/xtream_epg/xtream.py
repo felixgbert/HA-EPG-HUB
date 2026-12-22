@@ -70,6 +70,10 @@ class XtreamClient:
             raise XtreamAuthError("Login abgelehnt")
         return data
 
+    async def call(self, action: str, **params: str) -> Any:
+        """Beliebige player_api-Abfrage (Filme, Serien, Infos) - Antwort unveraendert."""
+        return await self._get(action=action, **params)
+
     async def live_streams(self) -> list[dict[str, Any]]:
         data = await self._get(action="get_live_streams")
         if not isinstance(data, list):

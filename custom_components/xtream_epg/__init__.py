@@ -21,6 +21,9 @@ from homeassistant.helpers.storage import Store
 from . import websocket
 from .const import CONF_TOKEN, DOMAIN, PANEL_COMPONENT, PANEL_URL_PATH
 from .coordinator import XtreamEpgCoordinator
+from .lineup_manager import store_key as lineup_store_key
+from .quality_check import store_key
+from .xtream_server import VIEWS as XTREAM_VIEWS
 from .views import EpgView
 
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
@@ -94,6 +97,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     store = hass.data.setdefault(DOMAIN, {"coordinators": {}})
     if not store.get("view"):
         hass.http.register_view(EpgView(hass))
+        for view in XTREAM_VIEWS:  # antworten nur, wenn bei einer Playlist der Player-Zugang aktiv ist
+            hass.http.register_view(view(hass))
         store["view"] = True
 
     coordinator = XtreamEpgCoordinator(hass, entry)
@@ -143,6 +148,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Beim Entfernen alle gespeicherten Daten (EPG, Cache, Report, Kanalliste) loeschen."""
     await hass.async_add_executor_job(_purge, hass.config.path(DOMAIN), entry.entry_id)
     await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}").async_remove()
+    await Store(hass, 1, store_key(entry.entry_id)).async_remove()
+    await Store(hass, 1, lineup_store_key(entry.entry_id)).async_remove()
     ir.async_delete_issue(hass, DOMAIN, f"build_failed_{entry.entry_id}")
     # Panel erst entfernen, wenn kein Eintrag mehr existiert (nicht bei jedem Reload)
     store = hass.data.get(DOMAIN, {})

@@ -351,6 +351,8 @@ def country_hint(name: str, epg_id: str, fallback: str = "") -> str | None:
     oder Israel: Rufzeichen bzw. Bundesstaat in einer US-Kategorie ergeben "us"."""
     code, _ = split_prefix(name)
     us_network = bool(_US_NETWORK_RE.search(name or ""))
+    if code and code == fallback and not us_network:  # "DE: DAZN 1 (WEB)" in "DE|": kein Rufzeichen aus Delaware
+        return code
     if (code is None or code in _US_STATES or fallback == "us" or us_network) and (
             callsign_keys(name) or (fallback == "us" and code in _US_STATES)):
         return "us"

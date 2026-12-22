@@ -181,6 +181,11 @@ async def test_panel_commands_are_admin_only(hass: HomeAssistant, aioclient_mock
     hass_admin_user.groups = []  # Benutzer ohne Admin-Rechte
     client = await hass_ws_client(hass)
     for msg in ({"type": "xtream_epg/entries"}, {"type": "xtream_epg/debug", "entry_id": entry.entry_id},
+                {"type": "xtream_epg/quality", "entry_id": entry.entry_id},
+                {"type": "xtream_epg/quality/start", "entry_id": entry.entry_id, "stream_ids": ["1"]},
+                {"type": "xtream_epg/quality/stop", "entry_id": entry.entry_id},
+                {"type": "xtream_epg/lineup", "entry_id": entry.entry_id},
+                {"type": "xtream_epg/lineup/password", "entry_id": entry.entry_id},
                 {"type": "xtream_epg/sources/add", "entry_id": entry.entry_id, "url": "http://evil.example/x.xml"}):
         await client.send_json_auto_id(msg)
         res = await client.receive_json()
@@ -194,3 +199,261 @@ async def test_diagnostics_contain_no_secrets(hass: HomeAssistant, aioclient_moc
     text = str(await async_get_config_entry_diagnostics(hass, entry))
     for secret in ("secret", DATA["token"], "provider.example"):
         assert secret not in text
+
+
+# ---------- Bildqualitaet ----------
+async def test_quality_check_via_websocket(hass: HomeAssistant, aioclient_mock, hass_ws_client) -> None:
+    entry = await _setup(hass, aioclient_mock)
+    ws = await hass_ws_client(hass)
+    measured = {"w": 1920, "h": 1080, "fps": 50.0, "codec": "h264", "q": "FHD"}
+    with (patch("custom_components.xtream_epg.quality_check.shutil.which", return_value="ffprobe"),
+          patch("custom_components.xtream_epg.quality_check.measure", return_value=measured)):
+        await ws.send_json_auto_id({"type": "xtream_epg/quality/start", "entry_id": entry.entry_id, "stream_ids": ["1", "999"]})
+        assert (await ws.receive_json())["success"]
+        await hass.async_block_till_done(wait_background_tasks=True)
+    await ws.send_json_auto_id({"type": "xtream_epg/quality", "entry_id": entry.entry_id})
+    result = (await ws.receive_json())["result"]
+    assert result["rev"] == 1 and list(result["results"]) == ["1"]
+    assert result["results"]["1"]["verdict"] == "higher" and result["results"]["1"]["suggest"] == "DE: Das Erste FHD"
+    state = _coord(hass, entry).quality.state
+    assert state["running"] is False and state["error"] is None and state["total"] == 1
+
+    assert await hass.config_entries.async_reload(entry.entry_id)  # Ergebnisse ueberleben einen Neustart
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _coord(hass, entry).quality.results["1"]["q"] == "FHD"
+
+
+async def test_quality_check_does_not_steal_connection(hass: HomeAssistant, aioclient_mock) -> None:
+    entry = await _setup(hass, aioclient_mock)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(API, json={"user_info": {"auth": 1, "active_cons": "1", "max_connections": "1"}})
+    quality = _coord(hass, entry).quality
+    with (patch("custom_components.xtream_epg.quality_check.shutil.which", return_value="ffprobe"),
+          patch("custom_components.xtream_epg.quality_check.measure") as measure):
+        quality.start(["1"])
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert not measure.called and "belegt" in quality.state["error"] and not quality.state["running"]
+
+
+# ---------- Kuratierte Playlist (Xtream-Zugang ueber Home Assistant) ----------
+VOD_CATS = [{"category_id": "50", "category_name": "DE| NETFLIX"}, {"category_id": "51", "category_name": "FR| FILMS"}]
+VOD = [{"stream_id": 900, "name": "DE - THE BATMAN - 2022", "category_id": "50", "container_extension": "mkv"},
+       {"stream_id": 901, "name": "FR: Film", "category_id": "51"}]
+SERIES_CATS = [{"category_id": "60", "category_name": "DE| NETFLIX SERIEN"}]
+SERIES = [{"series_id": 700, "name": "DE: DARK", "category_id": "60"}]
+
+
+async def _setup_lineup(hass, aioclient_mock, hass_ws_client):
+    entry = await _setup(hass, aioclient_mock)
+    aioclient_mock.clear_requests()  # spezielle Abfragen vor der allgemeinen Anmeldung registrieren
+    for action, data in (("get_vod_categories", VOD_CATS), ("get_vod_streams", VOD),
+                         ("get_series_categories", SERIES_CATS), ("get_series", SERIES)):
+        aioclient_mock.get(API, params={"username": "user", "password": "secret", "action": action}, json=data)
+    aioclient_mock.get(API, params={"username": "user", "password": "secret", "action": "get_series_info",
+                                    "series_id": "700"}, json={"episodes": {"1": [{"id": "7001"}]}})
+    _mock_provider(aioclient_mock)
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id({"type": "xtream_epg/lineup/config", "entry_id": entry.entry_id,
+                                "enabled": True, "countries": ["de"]})
+    res = await ws.receive_json()
+    assert res["success"]
+    await hass.async_block_till_done(wait_background_tasks=True)  # neuer EPG-Lauf + Playlist
+    await ws.send_json_auto_id({"type": "xtream_epg/lineup", "entry_id": entry.entry_id})
+    return entry, (await ws.receive_json())["result"]
+
+
+async def test_lineup_serves_xtream_api(hass: HomeAssistant, aioclient_mock, hass_ws_client, hass_client_no_auth) -> None:
+    entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    user, pw = info["username"], info["password"]
+    assert info["counts"] == {"live": 1, "vod": 1, "series": 1}
+    assert info["preview"]["groups"][0]["label"] == "DE | Top-Sender"
+    client = await hass_client_no_auth()
+    q = f"username={user}&password={pw}"
+
+    resp = await client.get(f"/player_api.php?{q}")
+    assert resp.status == 200 and resp.headers["Access-Control-Allow-Origin"] == "*"
+    body = await resp.json()
+    assert body["user_info"]["auth"] == 1 and body["server_info"]["url"]
+
+    cats = await (await client.get(f"/player_api.php?{q}&action=get_live_categories")).json()
+    assert [c["category_name"] for c in cats] == ["DE | Top-Sender"]
+    live = await (await client.get(f"/player_api.php?{q}&action=get_live_streams")).json()
+    assert live[0]["name"] == "Das Erste" and live[0]["epg_channel_id"] == "das.erste.de"
+    assert "src" not in live[0]  # Anbieter-IDs bleiben intern
+
+    resp = await client.get(f"/live/{user}/{pw}/{live[0]['stream_id']}.m3u8", allow_redirects=False)
+    assert resp.status == 302 and resp.headers["Location"] == f"{SERVER}/live/user/secret/1.m3u8"
+
+    vod = await (await client.get(f"/player_api.php?{q}&action=get_vod_streams")).json()
+    assert [(m["name"], m["stream_id"]) for m in vod] == [("The Batman (2022)", 900)]
+    resp = await client.get(f"/movie/{user}/{pw}/900.mkv", allow_redirects=False)
+    assert resp.headers["Location"] == f"{SERVER}/movie/user/secret/900.mkv"
+    assert (await client.get(f"/movie/{user}/{pw}/901.mkv", allow_redirects=False)).status == 404  # nicht ausgewaehlt
+    series = await (await client.get(f"/player_api.php?{q}&action=get_series_info&series_id=700")).json()
+    assert series["episodes"]["1"][0]["id"] == "7001"
+
+    epg = await client.get(f"/xmltv.php?{q}")
+    assert epg.status == 200 and "das.erste.de" in await epg.text()
+    m3u = await (await client.get(f"/get.php?{q}&type=m3u_plus&output=ts")).text()
+    assert m3u.startswith("#EXTM3U") and f"/live/{user}/{pw}/" in m3u and "The Batman (2022)" in m3u
+
+    # falsches Passwort: kein Zugang, kein Stream
+    assert (await client.get(f"/player_api.php?username={user}&password=falsch")).status == 401
+    assert (await client.get(f"/live/{user}/falsch/1.ts", allow_redirects=False)).status == 401
+
+
+async def test_lineup_password_rotation_and_disable(hass: HomeAssistant, aioclient_mock, hass_ws_client, hass_client_no_auth) -> None:
+    entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id({"type": "xtream_epg/lineup/password", "entry_id": entry.entry_id})
+    new = (await ws.receive_json())["result"]["password"]
+    assert new != info["password"]
+    client = await hass_client_no_auth()
+    assert (await client.get(f"/player_api.php?username={info['username']}&password={info['password']}")).status == 401
+    assert (await client.get(f"/player_api.php?username={info['username']}&password={new}")).status == 200
+
+    await ws.send_json_auto_id({"type": "xtream_epg/lineup/config", "entry_id": entry.entry_id, "enabled": False})
+    assert (await ws.receive_json())["success"]
+    assert (await client.get(f"/player_api.php?username={info['username']}&password={new}")).status == 401
+
+
+async def test_lineup_edits_apply(hass: HomeAssistant, aioclient_mock, hass_ws_client, hass_client_no_auth) -> None:
+    entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    key = info["preview"]["groups"][0]["channels"][0]["key"]
+    ws = await hass_ws_client(hass)
+    for op, k, value in (("rename", key, "ARD"), ("move", key, "DE | Meine Sender")):
+        await ws.send_json_auto_id({"type": "xtream_epg/lineup/edit", "entry_id": entry.entry_id, "op": op, "key": k, "value": value})
+        assert (await ws.receive_json())["success"]
+    lineup = _coord(hass, entry).lineup
+    await lineup.async_rebuild()
+    client = await hass_client_no_auth()
+    q = f"username={info['username']}&password={info['password']}"
+    live = await (await client.get(f"/player_api.php?{q}&action=get_live_streams")).json()
+    cats = await (await client.get(f"/player_api.php?{q}&action=get_live_categories")).json()
+    assert live[0]["name"] == "ARD" and cats[0]["category_name"] == "DE | Meine Sender"
+    assert live[0]["stream_id"] == 1  # stabile ID bleibt nach Umbenennen und Verschieben
+    epg = await (await client.get(f"/xmltv.php?{q}")).text()
+    assert "<display-name>ARD</display-name>" in epg  # Playlist-EPG traegt den Namen aus der Playlist
+
+
+async def test_lineup_playlist_epg_logos_and_short_epg(hass: HomeAssistant, aioclient_mock, hass_ws_client,
+                                                       hass_client_no_auth) -> None:
+    """Eigenes EPG nur fuer die Playlist, Kurz-EPG aus Home Assistant, quadratische Logos, neue Einstellungen."""
+    import base64
+
+    entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    lu = _coord(hass, entry).lineup
+    assert info["catalog"] and "Musik" in info["genres"] and info["config"]["vod_langs"] == ["DE", "EN"]
+    client = await hass_client_no_auth()
+    q = f"username={info['username']}&password={info['password']}"
+
+    epg = await (await client.get(f"/xmltv.php?{q}")).text()
+    assert epg.count("<channel ") == 1 and "Xtream EPG Hub (Playlist)" in epg
+    live = await (await client.get(f"/player_api.php?{q}&action=get_live_streams")).json()
+    sid = live[0]["stream_id"]
+    short = await (await client.get(f"/player_api.php?{q}&action=get_short_epg&stream_id={sid}&limit=2")).json()
+    titles = [base64.b64decode(x["title"]).decode() for x in short["epg_listings"]]
+    assert len(titles) == 2 and all(t.startswith("Sendung") for t in titles)  # lokal, nicht vom Anbieter
+    table = await (await client.get(f"/player_api.php?{q}&action=get_simple_data_table&stream_id={sid}")).json()
+    assert sum(x["now_playing"] for x in table["epg_listings"]) == 1
+
+    # ohne Logo-Quellen (kein Netz im Test): Kuerzel-Logo, von Home Assistant ausgeliefert
+    icon = live[0]["stream_icon"]
+    assert "/xtream_epg_logo/" in icon and icon.endswith(".png")
+    resp = await client.get("/xtream_epg_logo/" + icon.rsplit("/", 1)[1])
+    assert resp.status == 200 and resp.headers["Content-Type"] == "image/png"
+    assert (await resp.read())[:8] == b"\x89PNG\r\n\x1a\n"
+    assert (await client.get("/xtream_epg_logo/..%2F..%2Fsecrets.yaml")).status == 404
+    assert (await client.get("/xtream_epg_logo/" + "0" * 24 + ".png")).status == 404
+
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id({"type": "xtream_epg/lineup/config", "entry_id": entry.entry_id,
+                                "vod_langs": ["EN"], "favorites": ["soccer/esp.1", "unbekannt"],
+                                "drop_genres": ["Musik", "Quatsch"], "logo_style": "transparent"})
+    cfg = (await ws.receive_json())["result"]["config"]
+    assert cfg["vod_langs"] == ["EN"] and cfg["favorites"] == ["soccer/esp.1"] and cfg["drop_genres"] == ["Musik"]
+    assert cfg["logo_style"] == "transparent"
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert lu.vod_ids == set()  # nur noch englische Filme - im Test gibt es keine
+
+
+async def test_lineup_measure_tags_measured_quality(hass: HomeAssistant, aioclient_mock, hass_ws_client,
+                                                    hass_client_no_auth) -> None:
+    entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    coord = _coord(hass, entry)
+    lineup = coord.lineup
+    assert {k: info["measure"][k] for k in ("total", "done", "failed", "todo")} == {"total": 1, "done": 0, "failed": 0,
+                                                                                  "todo": 1}
+    src = lineup.measure_todo()
+    assert len(src) == 1
+    started = []
+    with patch.object(coord.quality, "start", side_effect=lambda ids, limit: started.append((ids, limit))):
+        ws = await hass_ws_client(hass)
+        await ws.send_json_auto_id({"type": "xtream_epg/lineup/measure", "entry_id": entry.entry_id})
+        msg = await ws.receive_json()
+    assert msg["success"] and msg["result"] == {"queued": 1} and started[0][0] == src
+    coord.quality.results[src[0]] = {"q": "FHD", "w": 1920, "h": 1080}
+    await lineup.async_rebuild()
+    assert lineup.measure_todo() == [] and lineup.measure_status()["done"] == 1
+    client = await hass_client_no_auth()
+    q = f"username={info['username']}&password={info['password']}"
+    live = await (await client.get(f"/player_api.php?{q}&action=get_live_streams")).json()
+    assert live[0]["name"] == "Das Erste FHD"
+
+
+async def test_lineup_updates_when_epg_fails(hass: HomeAssistant, aioclient_mock, hass_ws_client) -> None:
+    """Senderliste frisch geladen, EPG gescheitert: die Playlist bekommt den neuen Sender trotzdem."""
+    entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    assert info["counts"]["live"] == 1
+    coord = _coord(hass, entry)
+    aioclient_mock.clear_requests()
+    for action, data in (("get_vod_categories", VOD_CATS), ("get_vod_streams", VOD),
+                         ("get_series_categories", SERIES_CATS), ("get_series", SERIES),
+                         ("get_live_streams", [*STREAMS, {"stream_id": 2, "name": "DE: ZDF HD", "category_id": "1"}])):
+        aioclient_mock.get(API, params={"username": "user", "password": "secret", "action": action}, json=data)
+    aioclient_mock.get(API, params={"username": "user", "password": "secret", "action": "get_live_categories"}, json=CATS)
+    aioclient_mock.get(API, params={"username": "user", "password": "secret"}, json={"user_info": {"auth": 1}})
+    aioclient_mock.get(XMLTV, text=_xmltv())
+    with patch("custom_components.xtream_epg.coordinator.run_build", side_effect=OSError("Platte voll")):
+        await coord.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not coord.last_update_success
+    assert sorted(s["name"] for s in coord.lineup.live_by_id.values()) == ["Das Erste", "ZDF"]
+
+
+async def test_system_info_and_sensors(hass: HomeAssistant, aioclient_mock, hass_ws_client, hass_client_no_auth) -> None:
+    entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    coord = _coord(hass, entry)
+    client = await hass_client_no_auth()
+    resp = await client.get(f"/player_api.php?username={info['username']}&password={info['password']}")
+    assert resp.status == 200
+    await hass.async_block_till_done()
+    system = coord.status()["system"]
+    assert system["storage"]["total"] > 0 and system["storage"]["playlist"] > 0
+    pl = system["playlist"]
+    assert pl["live"] == 1 and pl["vod"] == 1 and pl["series"] == 1 and pl["groups"] == 1
+    assert pl["access"]["count"] == 1 and pl["access"]["last"]
+    states = {s.entity_id: s for s in hass.states.async_all("sensor")}
+    channels = next(s for e, s in states.items() if "playlist" in e)
+    assert channels.state == "1"
+    access = next(s for e, s in states.items() if "player" in e or "abruf" in e)
+    assert access.state not in ("unknown", "unavailable")
+    resp = await client.get("/player_api.php?username=x&password=y")
+    assert resp.status == 401 and coord.lineup.access["count"] == 1  # Fehlversuche zaehlen nicht als Abruf
+
+
+async def test_m3u_rejects_line_injection(hass: HomeAssistant, aioclient_mock, hass_ws_client, hass_client_no_auth) -> None:
+    """Sender- und Filmnamen vom Anbieter duerfen keine eigenen Zeilen (Stream-Adressen) in die M3U schmuggeln."""
+    entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    lu = _coord(hass, entry).lineup
+    lu.data["live"]["streams"][0]["name"] = "Das Erste\nhttp://evil.example/x.ts"
+    lu.data["vod"]["items"][0]["name"] = "Film\r\n#EXTINF:-1,boese"
+    lu.data["vod"]["items"][0]["container_extension"] = "mp4\nhttp://evil.example/y"
+    client = await hass_client_no_auth()
+    resp = await client.get(f"/get.php?username={info['username']}&password={info['password']}&type=m3u_plus")
+    body = await resp.text()
+    lines = body.splitlines()
+    assert not any(line.startswith("http://evil") for line in lines)
+    assert sum(line.startswith("#EXTINF") for line in lines) == 2  # 1 Sender + 1 Film, nichts eingeschleust
+    assert all(line.startswith(("#EXT", "http://127.0.0.1", "http://localhost")) or line.startswith("http") for line in lines)
+    assert "/movie/" in body and body.count(".mp4") == 1
