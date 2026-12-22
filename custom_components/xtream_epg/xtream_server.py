@@ -1,6 +1,7 @@
 """Xtream-kompatibler Zugang zur kuratierten Playlist: der Player meldet sich bei Home Assistant an wie bei einem
-Anbieter. Listen kommen aus Home Assistant, Streams werden per Weiterleitung direkt beim Anbieter abgespielt
-(laufen also nicht durch Home Assistant und bei aktivem VPN weiter ueber das VPN).
+Anbieter. Listen kommen aus Home Assistant. Streams reicht Home Assistant standardmaessig durch (stream_proxy) -
+der Anbieter sieht dann nur Home Assistant (z. B. dessen VPN); ausgeschaltet gibt es eine Weiterleitung, und der
+Player spielt direkt beim Anbieter.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from homeassistant.components.http.ban import process_wrong_login
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from . import stream_proxy
 from .const import DOMAIN
 from .util import describe_error, token_matches
 from .xtream import XtreamError
@@ -79,6 +81,16 @@ def _provider_path(lu: Any, kind: str, *parts: str) -> str:
     c = lu._coord.client  # noqa: SLF001
     creds = "/".join(quote(str(p), safe="") for p in (c.username, c.password))
     return f"{c.server}/{kind}/{creds}/" + "/".join(parts)
+
+
+async def _play(request: web.Request, lu: Any, url: str) -> web.StreamResponse:
+    """Weiterleitung zum Anbieter oder (Standard) ueber Home Assistant durchreichen."""
+    if not lu.cfg.get("proxy", True):
+        return _redirect(url)
+    if request.method == "HEAD":  # Player pruefen nur, ob es den Stream gibt - keine Verbindung zum Anbieter
+        return web.Response(status=200, headers=_HEADERS)
+    return await stream_proxy.relay(request, lu._coord.session, url, _base_url(request),  # noqa: SLF001
+                                    stream_proxy.link_key(lu.password))
 
 
 class _Base(HomeAssistantView):
@@ -256,11 +268,11 @@ class StreamView(_Base):
             stream = lu.live_by_id.get(int(sid))
             if stream is None:
                 return web.Response(status=404, headers=_HEADERS)
-            return _redirect(_provider_path(lu, "live", f"{stream['src'][0]}.{ext or 'ts'}"))
+            return await _play(request, lu, _provider_path(lu, "live", f"{stream['src'][0]}.{ext or 'ts'}"))
         if kind == "movie" and sid not in lu.vod_ids:
             return web.Response(status=404, headers=_HEADERS)
         # Folgen-IDs stehen nur in den Serien-Infos des Anbieters - angemeldete Player duerfen jede Folge abrufen
-        return _redirect(_provider_path(lu, kind, f"{sid}.{ext or 'mp4'}"))
+        return await _play(request, lu, _provider_path(lu, kind, f"{sid}.{ext or 'mp4'}"))
 
     head = get
 
@@ -279,7 +291,8 @@ class TimeshiftView(_Base):
         stream = lu.live_by_id.get(int(m.group(1))) if m else None
         if stream is None or not _NUM_RE.match(duration) or not _TS_RE.match(start):
             return web.Response(status=404, headers=_HEADERS)
-        return _redirect(_provider_path(lu, "timeshift", duration, start, f"{stream['src'][0]}.{m.group(2) or 'ts'}"))
+        return await _play(request, lu, _provider_path(lu, "timeshift", duration, start,
+                                                     f"{stream['src'][0]}.{m.group(2) or 'ts'}"))
 
     head = get
 
@@ -300,4 +313,19 @@ class LogoView(_Base):
         return web.Response(status=404, headers=_HEADERS)
 
 
-VIEWS = (PlayerApiView, XmltvView, M3uView, StreamView, TimeshiftView, LogoView)
+class HlsView(_Base):
+    """Segmente und Unterlisten einer durchgereichten HLS-Liste: nur signierte, befristete Adressen."""
+    url = stream_proxy.HLS_PATH + "/{exp}/{sig}/{enc}"
+    name = "xtream_epg:hls"
+
+    async def get(self, request: web.Request, exp: str, sig: str, enc: str) -> web.StreamResponse:
+        lineups = [lu for lu in _lineups(self.hass) if lu.cfg.get("proxy", True)]
+        hit = stream_proxy.open_link([stream_proxy.link_key(lu.password) for lu in lineups], exp, sig, enc)
+        if hit is None:
+            return web.Response(status=403, headers=_HEADERS)
+        lu = lineups[hit[0]]
+        return await stream_proxy.relay(request, lu._coord.session, hit[1], _base_url(request),  # noqa: SLF001
+                                        stream_proxy.link_key(lu.password))
+
+
+VIEWS = (PlayerApiView, XmltvView, M3uView, StreamView, TimeshiftView, LogoView, HlsView)

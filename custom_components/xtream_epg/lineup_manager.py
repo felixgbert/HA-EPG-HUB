@@ -59,6 +59,7 @@ DEFAULTS: dict[str, Any] = {
     "top_add": [], "top_del": [],  # eigene Top-Sender / aus den Top-Sendern genommen (Schluessel)
     "regions": [],  # Regionalsender nur dieser Regionen (lineup_rules.REGIONS); leer = alle
     "event_filter": True,  # beendete Events, leere Slots, Platzhalter und Events > 7 Tage voraus weglassen
+    "proxy": True,  # Streams ueber Home Assistant durchreichen (Anbieter sieht nur HA, z. B. dessen VPN)
     "hourly": True,  # stuendlich die Senderliste abgleichen (neue Events, umbenannte Slots), ohne EPG-Lauf
 }
 REMEASURE_AFTER = timedelta(days=1)  # fehlgeschlagene Messungen fruehestens dann wiederholen
@@ -724,7 +725,7 @@ class Lineup:
                     list(c["vod"]), c["no_247"], list(c["vod_langs"]), list(c["drop_genres"]), list(c["favorites"]),
                     c["logo_style"], c["no_replay"], c["top_count"], list(c["regions"]), c["event_filter"])
         old = snap()
-        for key in ("enabled", "movies", "series", "quality_tag", "no_247", "no_replay", "event_filter", "hourly"):
+        for key in ("enabled", "movies", "series", "quality_tag", "no_247", "no_replay", "event_filter", "hourly", "proxy"):
             if key in changes:
                 self.cfg[key] = bool(changes[key])
         for key in ("countries", "full", "vod"):
@@ -901,7 +902,7 @@ class Lineup:
             f" (gefunden: {', '.join(f'{k or 'ohne'} {n}' for k, n in sorted(preview.get('regions', {}).items())) or '–'})",
             f"- Event-Filter: {cfg['event_filter']} (weggelassen: "
             f"{', '.join(f'{k} {n}' for k, n in sorted(self.event_drops.items(), key=lambda kv: -kv[1])) or '–'})"
-            f" · stündlicher Abgleich: {cfg['hourly']} (zuletzt: {self._coord.light_info()})",
+            f" · Streams über HA: {cfg['proxy']} · stündlicher Abgleich: {cfg['hourly']} (zuletzt: {self._coord.light_info()})",
             f"- Lieblings-Sport: {', '.join(NAMES.get(f, f) for f in cfg['favorites']) or '–'}",
             f"- Anpassungen: {len(cfg['renames'])} umbenannt, {len(cfg['moves'])} verschoben, {len(cfg['hidden'])} "
             f"Sender und {len(cfg['hidden_groups'])} Gruppen ausgeblendet, {len(cfg['logos'])} eigene Logos, "

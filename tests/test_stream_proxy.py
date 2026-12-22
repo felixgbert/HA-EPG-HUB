@@ -1,0 +1,91 @@
+"""Streams ueber Home Assistant durchreichen: Signaturen, HLS-Umschreiben, Weitergabe mit echtem HTTP."""
+import asyncio
+
+import aiohttp
+from aiohttp import web
+
+from xtream_epg import stream_proxy as P
+
+KEY = P.link_key("geheim")
+
+
+def test_link_roundtrip_and_tamper():
+    link = P.make_link("http://ha:8123", KEY, "http://cdn/seg1.ts?token=a", now=1000)
+    exp, sig, enc = link.split(P.HLS_PATH + "/", 1)[1].split("/")
+    assert P.open_link([P.link_key("x"), KEY], exp, sig, enc, now=1000) == (1, "http://cdn/seg1.ts?token=a")
+    assert P.open_link([KEY], exp, sig, enc, now=1000 + P.LINK_TTL + 1) is None  # abgelaufen
+    assert P.open_link([KEY], exp, "0" * 32, enc, now=1000) is None  # falsche Signatur
+    assert P.open_link([P.link_key("anders")], exp, sig, enc, now=1000) is None  # anderes Passwort
+    other = P.make_link("http://ha", KEY, "http://evil/x", now=1000).rsplit("/", 1)[1]
+    assert P.open_link([KEY], exp, sig, other, now=1000) is None  # Ziel ausgetauscht
+    bad = P.make_link("http://ha", KEY, "file:///etc/passwd", now=1000).split(P.HLS_PATH + "/", 1)[1].split("/")
+    assert P.open_link([KEY], *bad, now=1000) is None  # nur http(s)
+
+
+def test_rewrite_playlist():
+    text = ("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:10,\nseg1.ts\n"
+            "#EXTINF:10,\nhttp://other/seg2.ts\n")
+    out = P.rewrite_playlist(text, "http://cdn/live/u/p/1.m3u8", "http://ha", KEY, now=1000).splitlines()
+    assert out[0] == "#EXTM3U" and out[2] == "#EXTINF:10,"
+    targets = []
+    for line in (out[1], out[3], out[5]):
+        enc = line.split(P.HLS_PATH + "/", 1)[1].rstrip('"').split("/")
+        targets.append(P.open_link([KEY], *enc, now=1000)[1])
+    assert targets == ["http://cdn/live/u/p/key.bin", "http://cdn/live/u/p/seg1.ts", "http://other/seg2.ts"]
+
+
+def test_relay_end_to_end():
+    async def main():
+        seen = {}
+
+        async def live(request):
+            seen["ua"] = request.headers.get("User-Agent")
+            raise web.HTTPFound("/edge/1.ts")  # Anbieter leitet zum Edge-Server weiter
+
+        async def edge(request):
+            return web.Response(body=b"x" * 200000, content_type="video/mp2t")
+
+        async def hls(request):
+            return web.Response(text="#EXTM3U\n#EXTINF:10,\nseg.ts\n", content_type="application/vnd.apple.mpegurl")
+
+        async def forbidden(request):
+            return web.Response(status=403)
+
+        up = web.Application()
+        up.router.add_get("/live/1.ts", live)
+        up.router.add_get("/edge/1.ts", edge)
+        up.router.add_get("/live/1.m3u8", hls)
+        up.router.add_get("/live/2.ts", forbidden)
+        up_runner = web.AppRunner(up)
+        await up_runner.setup()
+        site = web.TCPSite(up_runner, "127.0.0.1", 0)
+        await site.start()
+        up_port = site._server.sockets[0].getsockname()[1]
+
+        async with aiohttp.ClientSession() as session:
+            async def proxy(request):
+                return await P.relay(request, session, f"http://127.0.0.1:{up_port}{request.path}", "http://ha", KEY)
+
+            px = web.Application()
+            px.router.add_get("/{tail:.*}", proxy)
+            px_runner = web.AppRunner(px)
+            await px_runner.setup()
+            psite = web.TCPSite(px_runner, "127.0.0.1", 0)
+            await psite.start()
+            p_port = psite._server.sockets[0].getsockname()[1]
+            base = f"http://127.0.0.1:{p_port}"
+            async with aiohttp.ClientSession() as client:
+                async with client.get(f"{base}/live/1.ts", headers={"User-Agent": "IPTV-Player"}) as r:
+                    body = await r.read()
+                    assert r.status == 200 and len(body) == 200000 and r.headers["Content-Type"] == "video/mp2t"
+                    assert r.headers["Access-Control-Allow-Origin"] == "*"
+                assert seen["ua"] == "IPTV-Player"  # Player-Kennung geht an den Anbieter
+                async with client.get(f"{base}/live/1.m3u8") as r:
+                    text = await r.text()
+                    assert "mpegurl" in r.headers["Content-Type"] and "http://ha/xtream_epg_hls/" in text
+                async with client.get(f"{base}/live/2.ts") as r:
+                    assert r.status == 403
+            await px_runner.cleanup()
+        await up_runner.cleanup()
+
+    asyncio.run(main())

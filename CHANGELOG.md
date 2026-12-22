@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.3.1] – 2026-12-22
+
+### Behoben
+- **Sender ließen sich im Player nicht abspielen** („403 Forbidden“), wenn nur Home Assistant den Anbieter erreicht (z. B. Home Assistant per VPN, Player ohne): Streams laufen jetzt standardmäßig über Home Assistant – Live, Filme, Serien und Timeshift, HLS inklusive (Segment-Adressen signiert und befristet, kein offener Proxy), mit CORS für Browser-Player. Abschaltbar unter *Aussehen*: „Streams über Home Assistant leiten“.
+
 ## [2.3.0] – 2026-12-22
 
 ### Hinzugefügt

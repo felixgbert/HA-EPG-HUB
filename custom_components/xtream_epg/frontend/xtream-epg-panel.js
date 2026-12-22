@@ -1036,7 +1036,7 @@ class XtreamEpgPanel extends HTMLElement {
     const act = t.dataset.lu;
     const key = t.closest("[data-key]")?.dataset.key;
     const label = t.closest("[data-group]")?.dataset.group;
-    if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247" || act === "no_replay" || act === "event_filter" || act === "hourly") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
+    if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247" || act === "no_replay" || act === "event_filter" || act === "hourly" || act === "proxy") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
     else if (act === "top_count") this._luCall({ type: "xtream_epg/lineup/config", top_count: parseInt(t.value, 10) });
     else if (act === "logo_style") this._luCall({ type: "xtream_epg/lineup/config", logo_style: t.value });
     else if (act === "fav-add") {
@@ -1186,6 +1186,7 @@ class XtreamEpgPanel extends HTMLElement {
         <label class="l-check"><input type="checkbox" data-lu="no_replay" ${cfg.no_replay !== false ? "checked" : ""}/> Replays weglassen (Bundesliga Replay, LaLiga Replay …)</label>
         <label class="l-check"><input type="checkbox" data-lu="event_filter" ${cfg.event_filter !== false ? "checked" : ""}/> Nur aktuelle Events (ohne beendete, leere Slots und Events mehr als 7 Tage voraus)</label>
         <label class="l-check"><input type="checkbox" data-lu="hourly" ${cfg.hourly !== false ? "checked" : ""}/> Stündlich neue Events vom Anbieter holen (nur Senderliste, kein EPG-Lauf)</label>
+        <label class="l-check"><input type="checkbox" data-lu="proxy" ${cfg.proxy !== false ? "checked" : ""}/> Streams über Home Assistant leiten (nötig, wenn nur Home Assistant den Anbieter erreicht, z. B. per VPN; aus: Player spielt direkt beim Anbieter)</label>
       </div>`)}
       ${sec("measure", "Bildqualität", `${fmt(m.done || 0)} von ${fmt(m.total || 0)} gemessen${qs.running ? " · misst gerade" : ""}`, `
       <div class="hint" style="margin:0 0 8px">Nur gemessene Qualität kommt in den Namen – die Angabe des Anbieters stimmt oft nicht. Gemessen wird die beste Quelle jedes festen Senders; eine Ersatzquelle nur, wenn sie mehr verspricht oder die beste nicht läuft. Events und ausgeblendete Gruppen bleiben außen vor – mit 📏 an einer Gruppe misst du nur diese. Die Messung belegt deine Verbindung zum Anbieter; bereits Gemessenes wird nicht wiederholt.</div>

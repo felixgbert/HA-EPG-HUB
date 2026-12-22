@@ -315,6 +315,7 @@ def ws_lineup(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
     vol.Optional("no_replay"): bool,
     vol.Optional("event_filter"): bool,
     vol.Optional("hourly"): bool,
+    vol.Optional("proxy"): bool,
     vol.Optional("top_count"): vol.All(int, vol.Range(min=5, max=300)),
     vol.Optional("regions"): vol.All([vol.All(str, vol.Length(max=10))], vol.Length(max=30)),
 })
@@ -328,7 +329,7 @@ def ws_lineup_config(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     coord.lineup.set_config({k: msg[k] for k in ("enabled", "movies", "series", "countries", "full", "quality_tag",
                                                        "no_247", "vod", "vod_langs", "drop_genres", "favorites",
                                                        "logo_style", "no_replay", "top_count", "regions",
-                                                       "event_filter", "hourly")
+                                                       "event_filter", "hourly", "proxy")
                                 if k in msg})
     connection.send_result(msg["id"], _lineup_payload(hass, coord, preview=False))
 
