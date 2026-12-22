@@ -35,7 +35,33 @@ def test_drop_genres_removes_groups_but_keeps_moved_channels():
     cfg = {"countries": ["de"], "drop_genres": ["Shopping", "Musik", "Religion"], "moves": {"de|hse": "DE | Eigene"}}
     res = L.build_live(chans, cats, rows={}, epg_has=set(), quality={}, cfg=cfg, ids={}, cat_ids={})
     groups = {g["label"]: [c["name"] for c in g["channels"]] for g in res["groups"]}
-    assert groups == {"DE | Dokus & Wissen": ["kabel eins Doku"], "DE | Eigene": ["HSE"]}
+    assert groups == {"DE | Top-Sender": ["kabel eins Doku"], "DE | Eigene": ["HSE"]}
+
+
+def test_entertainment_is_one_group_and_top_channels_grew():
+    cats = [["1", "DE| GENERAL"], ["2", "DE| SKY CINEMA"]]
+    chans = [ch(1, "DE: SKY CINEMA ACTION HD", "2"), ch(2, "DE: SKY ONE HD", "1"), ch(3, "DE: SAT.1 GOLD HD", "1"),
+             ch(4, "DE: DMAX HD", "1"), ch(5, "DE: COMEDY TV", "1"), ch(6, "DE: TOP FILME", "1"),
+             ch(7, "DE: KIKA HD", "1"), ch(8, "DE: DAS ERSTE HD", "1")]
+    rows = {"1": "cin", "2": "one", "5": "com"}
+    res = L.build_live(chans, cats, rows=rows, epg_has={"cin", "one", "com"}, quality={}, cfg={"countries": ["de"]},
+                       ids={}, cat_ids={})
+    groups = {g["label"]: [c["name"] for c in g["channels"]] for g in res["groups"]}
+    assert groups["DE | Top-Sender"] == ["Das Erste", "KiKA", "Sat.1 Gold", "DMAX"]
+    # Pay-TV-Marken zuerst, Sender ohne EPG ("Top Filme") ans Ende
+    assert groups["DE | Unterhaltung"] == ["Sky One", "Sky Cinema Action", "Comedy TV", "Top Filme"]
+    assert not any(label.endswith(("Filme", "Serien")) for label in groups)
+
+
+def test_old_genre_settings_move_to_entertainment():
+    from xtream_epg.lineup import merge_old_genres as _merge_old_genres
+    cfg = {"moves": {"de|x": "DE | Filme"}, "group_names": {"DE | Serien": "Meine Serien"},
+           "group_order": ["DE | Filme", "DE | Serien", "DE | Sport"], "hidden_groups": ["DE | Filme", "DE | Musik"],
+           "drop_genres": ["Filme", "Musik"]}
+    _merge_old_genres(cfg)
+    assert cfg == {"moves": {"de|x": "DE | Unterhaltung"}, "group_names": {"DE | Unterhaltung": "Meine Serien"},
+                   "group_order": ["DE | Unterhaltung", "DE | Sport"], "hidden_groups": ["DE | Musik"],
+                   "drop_genres": ["Musik"]}
 
 
 def test_competition_detection():
@@ -46,6 +72,15 @@ def test_competition_detection():
     assert rights.competition("Handball-Bundesliga: THW Kiel - SG Flensburg") == "x/handball"
     assert rights.family("dazn 2") == "DAZN" and rights.family("sky sport bundesliga 1") == "Sky"
     assert rights.family("sport 1 plus") == "SPORT1" and rights.family("unbekannt tv") == "Unbekannt"
+    assert rights.family("skygo sport 1") == "Sky" and rights.family("ms sport") == "MagentaSport"
+    assert rights.family("m lcampeones 2") == "Movistar" and rights.family("eurosport360 3") == "Eurosport / TNT Sports"
+    assert rights.family("one championship tv") != "ARD/ZDF" and rights.family("one") == "ARD/ZDF"
+    assert rights.family("gt msg zone1") == "MSG"
+    # "DEL" mitten in spanischen Titeln in Grossbuchstaben ist keine Eishockey-Liga
+    assert rights.competition("EL REGRESO DEL GATO") is None
+    assert rights.competition("LA BANDA DEL ANTRAX") is None
+    assert rights.competition("Eishockey: DEL - Adler Mannheim - Kölner Haie") == "ol/del"
+    assert rights.competition("PENNY DEL - Konferenz") == "ol/del"
 
 
 def test_scan_epg_counts_live_broadcasts(tmp_path):

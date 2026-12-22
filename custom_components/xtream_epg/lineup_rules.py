@@ -22,20 +22,23 @@ BRANDS: dict[str, list[tuple[str, list[str]]]] = {
             r"^tennis", r"^golf", r"^ms golf", r"^ms sport", r"^fussball", r"^sporttotal", r"^nfl", r"^mlb",
             r"^unbeaten", r"^fifa", r"^clipmyhorse", r"^edge sport", r"^esports? ?one", r"^espo ts1", r"my team tv",
             r"^scooore", r"^mavtv"]),
-        ("Filme", [
+        ("Unterhaltung", [  # Filme, Serien und Shows in einer Gruppe: Pay-TV-Marken zuerst, dann der Rest
+            r"^sky one", r"^sky atlantic", r"^sky showcase", r"^sky replay", r"^sky crime", r"^sky krimi", r"^sky comedy",
             r"^sky cinema premieren", r"^sky cinema special", r"^sky cinema highlights?", r"^sky cinema action",
             r"^sky cinema family", r"^sky cinema classics", r"^sky cinema thriller", r"^sky cinema",
-            r"^warner ?tv film", r"^kinowelt", r"^mgm", r"^sony one action", r"^sony one best", r"^kabel (eins|1) classics",
-            r"^filmgold", r"^moviedome", r"^moviesphere", r"^mytime movie", r"^himmlisches kino", r"^top filme",
-            r"^thriller tv", r"^grjngo", r"^defa", r"^heimatkanal", r"^silverline", r"^imdb", r"^trailers"]),
-        ("Serien", [
-            r"^sky one", r"^sky atlantic", r"^sky replay", r"^sky showcase", r"^sky crime", r"^sky krimi", r"^sky comedy",
-            r"^universal", r"^13th street", r"^syfy", r"^warner ?tv serie", r"^warner ?tv comedy", r"^axn",
-            r"^sony axn", r"^sony channel", r"^sony one comedy", r"^rtl crime", r"^rtl passion", r"^romance",
-            r"^ard plus", r"^anixe", r"^top serien", r"^top sci fi", r"^zee one", r"^crime scene", r"^american crimes",
-            r"^alarm fuer cobra", r"^alles was zaehlt", r"^bionic woman", r"^ein engel", r"^ironside", r"^xena",
-            r"^profiling paris", r"^meet marry murder", r"^filmrise binge", r"^bbc series", r"^amasia",
-            r"^sat 1 emotions"]),
+            r"^universal", r"^13th street", r"^syfy", r"^warner ?tv serie", r"^warner ?tv film", r"^warner ?tv comedy",
+            r"^axn", r"^sony axn", r"^sony channel", r"^rtl crime", r"^rtl passion", r"^romance", r"^kinowelt", r"^mgm",
+            r"^sat 1 gold", r"^sat 1 emotions", r"^prosieben fun", r"^rtl ?up", r"^vox ?up", r"^(rtl )?nitro",
+            r"^tele 5", r"^comedy central", r"^servus", r"^kabel (eins|1) classics", r"^anixe", r"^heimatkanal",
+            r"^silverline", r"^e entertainm", r"^zee one", r"^outtv", r"^df1", r"^uhd1", r"^atv", r"^puls ?4",
+            r"^sony one", r"^ard plus", r"^top serien", r"^top sci fi", r"^top filme", r"^filmgold", r"^moviedome",
+            r"^moviesphere", r"^mytime movie", r"^himmlisches kino", r"^thriller tv", r"^grjngo", r"^defa",
+            r"^comedy tv", r"^free comedy", r"^rtl comedy", r"^ladykracher", r"^rtl shine", r"^crime scene",
+            r"^american crimes", r"^alarm fuer cobra", r"^alles was zaehlt", r"^bauer sucht frau", r"^shopping queen",
+            r"^the real housewives", r"^made in chelsea", r"^hell s kitchen", r"^top gear", r"^hot ones",
+            r"^judy justice", r"^fail army", r"^talk now", r"^bionic woman", r"^ein engel", r"^ironside", r"^xena",
+            r"^profiling paris", r"^meet marry murder", r"^filmrise binge", r"^bbc series", r"^amasia", r"^imdb",
+            r"^trailers", r"^now$", r"^ntro", r"^prosiebensat 1", r"^prime$"]),
         ("Dokus & Wissen", [
             r"^kabel (eins|1) doku", r"^n24 doku", r"^welt der wunder", r"^sky documentaries", r"^sky nature",
             r"^discovery", r"^animal planet", r"^national geographic", r"^nat ?geo", r"^history", r"^crime (and|plus) investigation",
@@ -50,12 +53,6 @@ BRANDS: dict[str, list[tuple[str, list[str]]]] = {
             r"^kika", r"^toggo", r"^nick", r"^disney", r"^cartoon", r"^boomerang", r"^junior", r"^baby ?tv",
             r"^fix and foxi", r"^kinderkino", r"^sky ?go kinder", r"^sky ?go detektiv conan", r"kinder \d+$",
             r"^naruto", r"gi oh", r"^inspector gadget", r"^ric$", r"^kixi"]),
-        ("Unterhaltung", [
-            r"^sat 1 gold", r"^prosieben fun", r"^rtl ?up", r"^vox ?up", r"^(rtl )?nitro", r"^tele 5",
-            r"^comedy central", r"^comedy tv", r"^free comedy", r"^rtl comedy", r"^ladykracher", r"^servus",
-            r"^bauer sucht frau", r"^shopping queen", r"^the real housewives", r"^made in chelsea", r"^hell s kitchen",
-            r"^top gear", r"^hot ones", r"^judy justice", r"^fail army", r"^outtv", r"^talk now", r"^now$", r"^ntro",
-            r"^rtl shine", r"^e entertainm", r"^df1", r"^prosiebensat 1", r"^uhd1", r"^atv", r"^puls ?4", r"^prime$"]),
         ("Lifestyle & Reisen", [
             r"^hgtv", r"^rtl living", r"^rtl haus", r"^home garten", r"^bon gusto", r"^bbc food", r"^bbc lifestyle",
             r"^bbc travel", r"^top chef", r"^travelxp", r"^waidwerk", r"^bergblick", r"^nautical", r"^hundkatzemaus",
@@ -148,12 +145,18 @@ BRANDS: dict[str, list[tuple[str, list[str]]]] = {
 # Laender, die nicht komplett uebernommen werden: nur Sport und diese wichtigsten Sender (genauer Name, keine
 # Regional- oder +1-Varianten). Muster wie bei BRANDS, auf den ganzen Vergleichsschluessel.
 TOP: dict[str, list[tuple[str, str]]] = {  # (Muster, Name in der Playlist)
+    # Deutschland: das klassische frei empfangbare Angebot (Reihenfolge wie auf vielen Fernsehern)
     "de": [(r"^das erste$", "Das Erste"), (r"^zdf$", "ZDF"), (r"^rtl$", "RTL"), (r"^sat 1$", "SAT.1"),
            (r"^(prosieben|pro 7)$", "ProSieben"), (r"^vox$", "VOX"), (r"^kabel (eins|1)$", "kabel eins"),
-           (r"^rtl ?(zwei|2)$", "RTLZWEI"), (r"^zdf ?neo$", "ZDFneo"), (r"^zdf ?info$", "ZDFinfo"),
-           (r"^3 ?sat$", "3sat"), (r"^arte$", "arte"), (r"^(ard )?one$", "ONE"), (r"^phoenix$", "phoenix"),
-           (r"^tagesschau ?24$", "tagesschau24"), (r"^n ?tv$", "n-tv"), (r"^welt$", "WELT"),
-           (r"^super rtl$", "Super RTL"), (r"^sixx$", "sixx"), (r"^(prosieben|pro 7) ?maxx$", "ProSieben MAXX")],
+           (r"^rtl ?(zwei|2)$", "RTLZWEI"), (r"^(super rtl|rtl super)$", "Super RTL"), (r"^kika$", "KiKA"),
+           (r"^3 ?sat$", "3sat"), (r"^arte$", "arte"), (r"^(ard )?one$", "ONE"), (r"^zdf ?neo$", "ZDFneo"),
+           (r"^zdf ?info$", "ZDFinfo"), (r"^phoenix$", "phoenix"), (r"^tagesschau ?24$", "tagesschau24"),
+           (r"^n ?tv$", "n-tv"), (r"^welt$", "WELT"), (r"^(n24|welt) doku$", "N24 Doku"), (r"^sixx$", "sixx"),
+           (r"^(prosieben|pro 7) ?maxx$", "ProSieben MAXX"), (r"^sat 1 gold$", "Sat.1 Gold"), (r"^rtl ?up$", "RTLup"),
+           (r"^vox ?up$", "VOXup"), (r"^(rtl )?nitro$", "RTL NITRO"), (r"^kabel (eins|1) doku$", "kabel eins Doku"),
+           (r"^dmax$", "DMAX"), (r"^tlc$", "TLC"), (r"^tele ?5$", "TELE 5"),
+           (r"^servus ?tv( de tschland| deutschland)?$", "ServusTV Deutschland"), (r"^comedy central$", "Comedy Central"),
+           (r"^nick(elodeon)?$", "Nickelodeon"), (r"^disney channel$", "Disney Channel")],
     "uk": [(r"^bbc (one|1)$", "BBC One"), (r"^bbc (two|2)$", "BBC Two"), (r"^bbc (three|3)$", "BBC Three"),
            (r"^bbc (four|4)$", "BBC Four"), (r"^bbc news$", "BBC News"), (r"^itv ?(1|one)$", "ITV1"),
            (r"^itv ?2$", "ITV2"), (r"^itv ?3$", "ITV3"), (r"^itv ?4$", "ITV4"), (r"^channel 4$", "Channel 4"),
@@ -225,8 +228,10 @@ EVENTS_PREFIX = "Events: "  # "DE| DAZN PPV SKY GO" -> "DE | Events: DAZN"
 EVENT_CAT_DROP = frozenset({"ppv", "events", "event", "exclusive", "vip", "gold", "live", "sky go", "skygo", "pay per view"})
 
 # Laender mit allen Sendern: Gruppen nach Inhalt, in dieser Reihenfolge (nach den Top-Sendern)
-GENRES = ("Sport", "Filme", "Serien", "Dokus & Wissen", "Nachrichten", "Kinder", "Unterhaltung", "Lifestyle & Reisen",
-          "Musik", "Regional", "Shopping", "Religion")
+GENRES = ("Sport", "Unterhaltung", "Dokus & Wissen", "Nachrichten", "Kinder", "Lifestyle & Reisen", "Musik", "Regional",
+          "Shopping", "Religion")
+# frueher eigene Gruppen, seit Regeln v9 Teil von "Unterhaltung" (Umzug gespeicherter Einstellungen)
+OLD_GENRES = ("Filme", "Serien")
 GENRE_FALLBACK = "Unterhaltung"
 # Laender, die zusaetzlich die Inhalts-Regeln eines anderen nutzen (gleiche Sprache, gleiche Sender)
 GENRE_SHARED = {"at": "de", "ch": "de"}
@@ -236,8 +241,8 @@ GENRE_WORDS: list[tuple[str, str]] = [
     ("Nachrichten", r"\b(news|nachrichten|headlines|noticias|info|24h|weather|wetter|parliament|euronews)\b"),
     ("Dokus & Wissen", r"\b(docs?|doku\w*|docu\w*|documentar\w*|history|historia|geschichte|nature?|wild|planet|"
                        r"earth|wissen|science|discovery|investigation|reportage|crime ?scene|true crime)\b"),
-    ("Filme", r"\b(films?|filme|movies?|cinema|cine|kino|western|hollywood|blockbuster|action hits)\b"),
-    ("Serien", r"\b(series?|serien?|serie|krimi|crime|thriller|sci fi|scifi|sitcom|drama|telenovela|soap)\b"),
+    ("Unterhaltung", r"\b(films?|filme|movies?|cinema|cine|kino|western|hollywood|blockbuster|action hits|series?|"
+                     r"serien?|serie|krimi|crime|thriller|sci fi|scifi|sitcom|drama|telenovela|soap)\b"),
     ("Musik", r"\b(music|musik|musica|hits|schlager|konzert|concert|radio|mtv|vh1|classica|jazz|rock|pop|dance)\b"),
     ("Shopping", r"\b(shop|shopping|qvc|hse|teleshopping)\b"),
     ("Lifestyle & Reisen", r"\b(lifestyle|food|kochen|cooking|chef|garten|garden|home|travel|reise\w*|reisen|"
@@ -251,7 +256,7 @@ CAT_GENRE_WORDS: list[tuple[str, str]] = [
     ("Kinder", r"\b(kids?|kinder|children|infantil)\b"),
     ("Dokus & Wissen", r"\b(documentary|documentaries|doku\w*|docu\w*|documentar\w*)\b"),
     ("Nachrichten", r"\b(news|nachrichten|noticias)\b"),
-    ("Filme", r"\b(movies?|cinema|filme?|kino|cine)\b"),
+    ("Unterhaltung", r"\b(movies?|cinema|filme?|kino|cine|series|serien)\b"),
     ("Musik", r"\b(music|musik|musica|spotify)\b"),
     ("Regional", r"\b(regional|lokal|local)\b"),
 ]

@@ -54,8 +54,8 @@ def test_tidy_title():
 def test_live_merges_packages_and_picks_best_source():
     res, ids, _ = build()
     labels = [g["label"] for g in res["groups"]]
-    assert labels[:4] == ["DE | Top-Sender", "DE | Sport", "DE | Filme", "DE | Dokus & Wissen"]  # nach Inhalt
-    sky = next(g for g in res["groups"] if g["label"] == "DE | Filme")
+    assert labels[:3] == ["DE | Top-Sender", "DE | Sport", "DE | Unterhaltung"]  # nach Inhalt
+    sky = next(g for g in res["groups"] if g["label"] == "DE | Unterhaltung")
     assert len(sky["channels"]) == 1  # WOW + SKY GO + MOBILE = ein Sender
     c = sky["channels"][0]
     assert c["name"] == "Sky Cinema Premieren" and c["src"] == [1, 2, 3]  # laut Name 4K zuerst
@@ -75,7 +75,7 @@ def test_live_merges_packages_and_picks_best_source():
 
 def test_measured_quality_beats_name():
     res, _, _ = build(quality={"1": {"q": "FHD"}, "2": {"err": "HTTP 404"}, "3": {"q": "HD"}})
-    sky = next(g for g in res["groups"] if g["label"] == "DE | Filme")["channels"][0]
+    sky = next(g for g in res["groups"] if g["label"] == "DE | Unterhaltung")["channels"][0]
     assert sky["src"] == [1, 3, 2]
 
 
@@ -84,11 +84,11 @@ def test_ids_stable_and_overrides():
     first = {s["name"]: s["id"] for s in res["streams"]}
     key = "de|skycinemapremieren"
     res2 = L.build_live(CHANNELS[::-1], CATS, rows={}, epg_has=set(), quality={}, ids=ids, cat_ids=cat_ids, cfg={
-        "countries": ["de"], "renames": {key: "Sky Premieren"}, "moves": {key: "DE | Filme"},
-        "hidden": ["de|rtl"], "group_names": {"DE | Sport": "DE | Sport Live"}, "group_order": ["DE | Filme"]})
+        "countries": ["de"], "renames": {key: "Sky Premieren"}, "moves": {key: "DE | Unterhaltung"},
+        "hidden": ["de|rtl"], "group_names": {"DE | Sport": "DE | Sport Live"}, "group_order": ["DE | Unterhaltung"]})
     names = {s["name"]: s["id"] for s in res2["streams"]}
     assert names["Sky Premieren"] == first["Sky Cinema Premieren"]
-    assert "RTL" not in names and res2["categories"][0]["category_name"] == "DE | Filme"
+    assert "RTL" not in names and res2["categories"][0]["category_name"] == "DE | Unterhaltung"
     assert any(c["category_name"] == "DE | Sport Live" for c in res2["categories"])
 
 
@@ -193,13 +193,14 @@ def test_genres_aliases_and_event_packages():
     res = L.build_live(chans, cats, rows={}, epg_has=set(), quality={}, cfg={"countries": ["de", "ch"]}, ids={},
                        cat_ids={})
     groups = {g["label"]: [c["name"] for c in g["channels"]] for g in res["groups"]}
-    assert groups["DE | Unterhaltung"] == ["RTL NITRO", "Was Ganz Neues"]  # Nitro = RTL Nitro; Unbekanntes
+    assert groups["DE | Top-Sender"] == ["RTL NITRO"]  # Nitro = RTL Nitro, ein Sender
     assert groups["DE | Regional"] == ["hr-fernsehen"]  # HR = Hessischer Rundfunk
-    assert groups["DE | Serien"] == ["Sky Atlantic"] and groups["DE | Filme"] == ["Kino Hits"]
+    # Filme, Serien und Shows: eine Gruppe, bekannte Marken zuerst, Unbekanntes alphabetisch
+    assert groups["DE | Unterhaltung"] == ["Sky Atlantic", "Kino Hits", "Was Ganz Neues"]
     assert groups["DE | Kinder"] == ["Maus TV", "Unknown Kids Stuff"]  # Wort im Namen, Kategorie "KIDS"
     assert groups["DE | Shopping"] == ["QVC"] and groups["CH | Kinder"] == ["Disney Channel"]
     assert sorted(groups["DE | Events: DAZN"]) == ["DAZN PPV 1", "DAZN PPV 2"]
     assert groups["DE | Events: Discovery+"] == ["Discovery+ PPV 1"]
     labels = list(groups)
-    assert labels.index("DE | Filme") < labels.index("DE | Serien") < labels.index("DE | Kinder") \
+    assert labels.index("DE | Unterhaltung") < labels.index("DE | Kinder") \
         < labels.index("DE | Regional") < labels.index("DE | Events: DAZN")

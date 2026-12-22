@@ -2,7 +2,7 @@
 
 Live: nur gewaehlte Laender, gleiche Sender aus verschiedenen Paketen ("WOW Entertainment", "SKY GO CINEMA")
 werden zu einem Eintrag mit der besten Quelle zusammengefasst, Namen bereinigt. Laender mit allen Sendern bekommen Gruppen
-nach Inhalt ("DE | Sport", "DE | Filme" ...), Laender mit "Sport + Top" je eine Gruppe Top-Sender und Sport.
+nach Inhalt ("DE | Sport", "DE | Unterhaltung" ...), Laender mit "Sport + Top" je eine Gruppe Top-Sender und Sport.
 Filme/Serien: Kategorien der gewaehlten Sprachen, nach Streaming-Dienst gebuendelt, Titel bereinigt, Doppelte entfernt.
 Die IDs der Live-Sender bleiben ueber Aktualisierungen stabil (Favoriten im Player gehen nicht verloren).
 """
@@ -16,7 +16,7 @@ from typing import Any
 from .lineup_rules import (
     BRANDS, CANON, COUNTRY_WORDS, EVENTS_GROUP, FALLBACK_GROUP, QUALITY_WORDS, TAIL_WORDS, VOD_BRANDS, VOD_LANG,
     VOD_LANG_WORDS, ADULT_RE, TOP, SPORT_RE, SPORT_GROUPS, TOP_GROUP, SPORT_GROUP, LOOP_RE, ALIASES, CAT_GENRE_WORDS,
-    EVENT_CAT_DROP, EVENTS_PREFIX, GENRE_FALLBACK, GENRE_SHARED, GENRE_WORDS, GENRES,
+    EVENT_CAT_DROP, EVENTS_PREFIX, GENRE_FALLBACK, GENRE_SHARED, GENRE_WORDS, GENRES, OLD_GENRES,
 )
 from .matcher import _rest_tokens, classify, country_hint, split_prefix
 from .quality import RANK, claimed
@@ -315,6 +315,18 @@ class _Ids:
         return self.ids[key]
 
 
+def merge_old_genres(cfg: dict[str, Any]) -> None:
+    """Regeln v9: "Filme" und "Serien" gehoeren zu "Unterhaltung" - gespeicherte Gruppennamen mitnehmen."""
+    def fix(label: str) -> str:
+        head, _, tail = label.rpartition(" | ")
+        return f"{head} | {GENRE_FALLBACK}" if head and tail in OLD_GENRES else label
+    cfg["moves"] = {k: fix(v) for k, v in (cfg.get("moves") or {}).items()}
+    cfg["group_names"] = {fix(k): v for k, v in (cfg.get("group_names") or {}).items()}
+    cfg["group_order"] = list(dict.fromkeys(fix(x) for x in cfg.get("group_order") or []))
+    # eine ausgeblendete "DE | Filme" blendet nicht gleich die ganze Unterhaltung aus
+    cfg["hidden_groups"] = [x for x in cfg.get("hidden_groups") or [] if fix(x) == x]
+    cfg["drop_genres"] = [g for g in cfg.get("drop_genres") or [] if g not in OLD_GENRES]
+
 def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, rows: dict[str, str],
                epg_has: set[str], quality: dict[str, dict[str, Any]], cfg: dict[str, Any], ids: dict[str, int],
                cat_ids: dict[str, int], counts: dict[str, dict[str, int]] | None = None) -> dict[str, Any]:
@@ -400,7 +412,7 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
                 group, rank = SPORT_GROUP, (b_names.index(hit[0]) * 1000 + hit[1]) if hit else NO_ORDER * 1000
         elif entry["top"] is not None:
             group, rank = TOP_GROUP, entry["top"]
-        else:  # nach Inhalt: Sport, Filme, Serien, Dokus ...
+        else:  # nach Inhalt: Sport, Unterhaltung, Dokus ...
             group, rank = genre(cc, entry["text"], [cat_names.get(str(s.get("cat") or ""), "") for s in srcs])
             if group in dropped and key not in moves:
                 continue
@@ -452,7 +464,10 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
     ordered = sorted(groups.values(), key=lambda g: (order.get(g["label"], NO_ORDER), default_pos(g)))
     live_cats, live, num = [], [], 0
     for g in ordered:
-        g["channels"].sort(key=lambda c: (c.get("fav", (1,)), c["rank"], _natural(c["name"])))
+        # Sender ohne EPG ans Ende ihrer Gruppe (nicht bei den Top-Sendern: deren Reihenfolge ist fest)
+        top = g["label"].split(" | ", 1)[-1] == TOP_GROUP
+        g["channels"].sort(key=lambda c: (c.get("fav", (1,)), not (top or c["ev"] or c["has_epg"]), c["rank"],
+                                          _natural(c["name"])))
         g["hidden"] = g["label"] in hidden_groups
         visible = [c for c in g["channels"] if not c["hidden"]]
         if g["hidden"] or not visible:

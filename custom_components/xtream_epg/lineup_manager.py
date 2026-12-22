@@ -21,7 +21,7 @@ from yarl import URL
 
 from . import lineup_epg, logos
 from .const import DOMAIN, HTTP_HEADERS
-from .lineup import build_live, build_vod, country_categories
+from .lineup import build_live, build_vod, country_categories, merge_old_genres
 from .lineup_rules import EVENTS_PREFIX, GENRES, TOP, VOD_LANG
 from .net import get_safe, is_internal_host, read_limited
 from .quality import RANK, claimed
@@ -32,7 +32,7 @@ from .xtream import XtreamError
 
 # Hochzaehlen, wenn sich die Regeln fuer Namen/Gruppen aendern: nach einem Update baut HA die Playlist
 # dann beim Start aus den gespeicherten Listen neu, statt bis zum naechsten EPG-Lauf den alten Stand zu zeigen.
-RULES_VERSION = 8
+RULES_VERSION = 9
 
 if TYPE_CHECKING:
     from .coordinator import XtreamEpgCoordinator
@@ -172,6 +172,7 @@ class Lineup:
         if cfg and "vod_langs" not in cfg:  # Umstieg: bisherige Film-Laender als Sprachen, dazu Englisch
             old = [VOD_LANG.get(c, c.upper()) for c in cfg.get("countries") or [] if c in (cfg.get("vod") or [])]
             self.cfg["vod_langs"] = list(dict.fromkeys([*old, "EN"]))
+        merge_old_genres(self.cfg)
         self.ids = stored.get("ids") or {}
         self.cat_ids = stored.get("cat_ids") or {}
         self.username = stored.get("username") or f"epghub-{secrets.token_hex(3)}"
@@ -911,6 +912,8 @@ class Lineup:
     async def json_bytes(self, key: str, build: Any) -> bytes:
         """Grosse Listen nur einmal je Stand serialisieren."""
         cache = self.json_cache  # ein Neubau waehrend des Serialisierens tauscht den Cache aus
+        if key not in cache and len(cache) >= 16:  # Schluessel enthaelt die Adresse des Players: nicht endlos wachsen
+            cache.pop(next(iter(cache)))
         if key not in cache:
             cache[key] = await self._hass.async_add_executor_job(
                 partial(lambda b: json.dumps(b(), ensure_ascii=False, separators=(",", ":")).encode(), build))

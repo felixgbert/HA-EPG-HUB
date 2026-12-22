@@ -43,16 +43,17 @@ MAX_FAVORITES = 20
 
 # Anbieter-Familie aus dem Vergleichsschluessel des Senders (sonst das erste Wort): "dazn 1" und "dazn 2" -> DAZN
 _FAMILIES: list[tuple[re.Pattern, str]] = [(re.compile(p), f) for p, f in [
-    (r"^sport ?1\b", "SPORT1"), (r"^sky\b", "Sky"), (r"^dazn\b", "DAZN"), (r"^magenta", "MagentaSport"),
-    (r"^(eurosport|discovery|tnt sports?|bt sports?)\b", "Eurosport / TNT Sports"),
+    (r"my team tv", "MyTeamTV"), (r"^sport ?1\b", "SPORT1"), (r"^sky ?go\b|^sky\b", "Sky"), (r"^dazn", "DAZN"),
+    (r"^magenta|^ms (sport|golf)", "MagentaSport"), (r"^more than sports", "More Than Sports"),
+    (r"^(eurosport ?\d*|discovery|tnt sports?|bt sports?)\b", "Eurosport / TNT Sports"),
     (r"^(amazon|prime)\b", "Prime Video"), (r"^(rtl|nitro)\b", "RTL"), (r"^(prosieben|pro 7|ran)\b", "ProSieben"),
-    (r"^(das erste|ard|zdf|sportschau|one|tagesschau)\b", "ARD/ZDF"), (r"^dyn\b", "Dyn"),
+    (r"^(das erste|ard|zdf|sportschau|tagesschau)\b|^one$", "ARD/ZDF"), (r"^dyn\b", "Dyn"),
     (r"^sportdigital", "sportdigital"), (r"^servus", "ServusTV"), (r"^orf", "ORF"), (r"^(srf|rts|rsi)\b", "SRG"),
-    (r"^blue\b", "blue Sport"), (r"^teleclub", "Teleclub"), (r"^mysports", "MySports"),
+    (r"^blue\b", "blue Sport"), (r"^teleclub", "Teleclub"), (r"^my ?sports", "MySports"),
     (r"^premier sports?", "Premier Sports"), (r"^viaplay", "Viaplay"), (r"^bbc|^cbbc", "BBC"), (r"^itv", "ITV"),
     (r"^espn|^sec network|^acc network", "ESPN"), (r"^(fox|fs ?[12])\b", "FOX"), (r"^cbs", "CBS"),
-    (r"^(nbc|peacock)", "NBC"), (r"^bein", "beIN"), (r"^(movistar|m ?(plus|laliga|liga|deportes|vamos))\b", "Movistar"),
-    (r"^laliga", "LaLiga TV"), (r"^canal ?(plus)?\b", "Canal+"), (r"^rai\b", "Rai"), (r"^tsn", "TSN"),
+    (r"^(nbc|peacock)", "NBC"), (r"^bein", "beIN"), (r"^(movistar|m ?(plus|laliga|liga|l?campeones|deportes|vamos|golf))\b|^(vamos|ellas)\b", "Movistar"),
+    (r"^la ?liga", "LaLiga TV"), (r"^(gt )?msg\b", "MSG"), (r"^(gt )?yes network", "YES Network"), (r"^canal ?(plus)?\b", "Canal+"), (r"^rai\b", "Rai"), (r"^tsn", "TSN"),
     (r"^sportsnet", "Sportsnet"), (r"^ziggo", "Ziggo"), (r"^sport ?tv\b", "Sport TV"),
 ]]
 

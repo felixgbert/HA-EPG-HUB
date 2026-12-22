@@ -2,6 +2,17 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.1.0] – 2026-12-22
+
+### Geändert
+- **Gruppen neu aufgeteilt:** *Filme*, *Serien* und *Unterhaltung* sind jetzt eine Gruppe **Unterhaltung** (Pay-TV-Marken wie Sky One, Sky Atlantic, Sky Cinema, Warner, Universal zuerst). Die deutschen **Top-Sender** sind von 20 auf 34 gewachsen: dazu kommen KiKA, N24 Doku, Sat.1 Gold, RTLup, VOXup, RTL NITRO, kabel eins Doku, DMAX, TLC, TELE 5, ServusTV, Comedy Central, Nickelodeon und Disney Channel. Gespeicherte Einstellungen zu „Filme“/„Serien“ (verschobene Sender, Gruppennamen, Reihenfolge) wandern mit.
+- **Sender ohne EPG ans Ende ihrer Gruppe** (außer bei den Top-Sendern, deren Reihenfolge fest ist).
+
+### Behoben
+- Lieblings-Sport: Anbieter richtig zusammengefasst – „Sky Go“ zählt zu Sky, „MS Sport“ zu MagentaSport, „M. Liga de Campeones“, „#Vamos“ und „Ellas“ zu Movistar, „Eurosport 360“ zu Eurosport, „(GT) MSG“ zu MSG; „One Championship“ ist nicht mehr ARD/ZDF.
+- Eishockey-DEL wurde in spanischen Titeln in Großbuchstaben erkannt („EL REGRESO DEL GATO“).
+- Der Zwischenspeicher der Senderlisten wächst nicht mehr mit jeder Adresse, über die ein Player Home Assistant aufruft (höchstens 16 Einträge).
+
 ## Unveröffentlicht
 
 ### Hinzugefügt

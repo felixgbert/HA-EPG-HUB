@@ -84,8 +84,10 @@ LEAGUES: list[tuple[str, str, re.Pattern, str]] = [(p, n, re.compile(r, re.I), s
     ("basketball/nbl", "NBL", r"\bnbl\b", "basketball"),
     ("hockey/nhl", "NHL", r"\bnhl\b", "hockey"),
     ("ol/del2", "DEL2", r"(?-i:\bDEL\s?-?2\b)|\bdel2\b", "hockey"),
-    # "DEL" nur in Grossbuchstaben - "del" ist Spanisch ("Copa del Rey", "Resumen del partido")
-    ("ol/del", "DEL", r"(?-i:\bDEL\b)(?!\s?-?2)|penny[- ]del\b|deutsche eishockey[- ]liga", "hockey"),
+    # "DEL" nur in Grossbuchstaben - "del" ist Spanisch ("Copa del Rey", "Resumen del partido"); und nicht mitten in
+    # einem Titel in Grossbuchstaben ("EL REGRESO DEL GATO", "LA BANDA DEL ANTRAX")
+    ("ol/del", "DEL", r"(?-i:(?<![A-ZÁÉÍÓÚÑ] )\bDEL\b(?!\s?-?2)(?!\s+[A-ZÁÉÍÓÚÑ]{2}))|penny[- ]del\b|"
+                      r"deutsche eishockey[- ]liga", "hockey"),
     ("ol/darts", "Darts", r"\bdarts?\b|\bpdc\b", "darts"),
     ("baseball/mlb", "MLB", r"\bmlb\b", "baseball"),
 ]]
