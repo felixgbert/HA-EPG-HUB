@@ -580,19 +580,36 @@ def vod_language(name: str) -> str:
     return VOD_LANG_WORDS.get(first, "EN")
 
 
-RESOLVE_GROUPS = {"4K"}  # Sammelgruppen ohne Dienst: mit TMDB nach Streaming-Dienst aufloesen
+COLLECTION = "Sammlung"  # 4K/UHD/Bluray/3D: wird aufgeloest (Dienst per TMDB, sonst "Filme"/"Serien")
 _YEAR_TAIL = re.compile(r"\s*\((\d{4})\)\s*$")
+_GENERIC_WORDS = {"serie", "serien", "series", "filme", "film", "movies", "movie", "peliculas", "películas", "pelis"}
+_CAT_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def generic_group(label: str, year: int) -> bool:
+    """Allgemeine Film-/Serienkategorie ohne Dienst/Genre: "Serie", "Series", "Filme 1940/2024", "2020 & Old".
+    Neuerscheinungen ("Filme 2025/2026", "Películas 2026") bleiben eigene Gruppen."""
+    low = label.lower()
+    years = [int(y) for y in _CAT_YEAR_RE.findall(low)]
+    words = re.sub(r"\b(?:19|20)\d{2}\b|[/&,+–-]|\b(?:old|and|und|y)\b", " ", low).split()
+    if not (words or years) or not all(w in _GENERIC_WORDS for w in words):  # nur Jahre ("2020 & Old") zaehlt auch
+        return False
+    return not years or max(years) < year - 1
 
 
 def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, id_field: str,
               langs: list[str], hidden_groups: set[str], cat_ids: dict[str, int], prefix: str,
-              services: dict[str, str] | None = None) -> dict[str, Any]:
+              services: dict[str, str] | None = None, year: int | None = None) -> dict[str, Any]:
     """Filme (id_field="stream_id") oder Serien ("series_id"): nur Kategorien der gewaehlten Sprachen (eigene Auswahl,
     unabhaengig von den Live-Laendern), nach Dienst gebuendelt, Titel bereinigt, Doppelte (gleicher Titel und Jahr)
     nur einmal - in bester Qualitaet. "available": Titel je Sprache beim Anbieter (fuer die Auswahl im Panel).
     services: "Sprache|Titel" -> Dienst-Gruppe (TMDB) fuer Titel aus Sammelgruppen ("DE 4K", Kategorien ohne Dienst);
-    "unresolved": solche Titel ohne Eintrag [(Schluessel, Titel ohne Jahr, Jahr, Sprache)] fuer die naechste Abfrage."""
+    "unresolved": solche Titel ohne Eintrag [(Schluessel, Titel ohne Jahr, Jahr, Sprache, Art)] fuer die naechste
+    Abfrage. Sammelgruppen (4K, Bluray ...) verschwinden: Dienst laut TMDB, sonst "Filme"/"Serien"."""
     langs = [str(x).upper() for x in dict.fromkeys(langs)]
+    is_series = id_field == "series_id"
+    generic, kind, svc_prefix = ("Serien", "tv", "") if is_series else ("Filme", "movie", "m|")
+    year = year or datetime.now().year
     info: dict[str, tuple[str, str, int]] = {}  # Kategorie-ID -> (Sprache, Gruppe, Rang)
     cat_lang: dict[str, str] = {}
     for c in categories:
@@ -606,7 +623,13 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
         if lang not in langs:
             continue
         hit = _vod_brand(name)
-        group, rank = hit if hit else (category_label(name) or FALLBACK_GROUP, NO_ORDER)
+        if hit and hit[0] == COLLECTION:  # jede andere Kategorie mit demselben Titel ist aussagekraeftiger
+            group, rank = COLLECTION, NO_ORDER + 1
+        elif hit:
+            group, rank = hit
+        else:
+            label = category_label(name) or FALLBACK_GROUP
+            group, rank = (generic if generic_group(label, year) else label), NO_ORDER
         info[str(c.get("category_id"))] = (lang, group, rank)
     available: dict[str, int] = {}
     for item in items:
@@ -638,17 +661,19 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
             best[key] = (s, it, label, r)
 
     brand_rank = {g: i for i, (g, _) in enumerate(_VOD_BRANDS)}
-    unresolved: list[tuple[str, str, str, str]] = []
+    unresolved: list[tuple[str, str, str, str, str]] = []
     for key, (s, item, label, rank) in list(best.items()):
         lang, group = label.split(" | ", 1)
-        if group not in RESOLVE_GROUPS and rank != NO_ORDER:
+        if group not in (COLLECTION, generic):  # Dienste und Genres ("Western", "Anime") bleiben, wie sie sind
             continue
-        svc = (services or {}).get(key)
+        svc = (services or {}).get(svc_prefix + key)
         if svc and svc in brand_rank:
             best[key] = (s, item, f"{lang} | {svc}", brand_rank[svc])
-        elif svc is None:
+        elif group == COLLECTION:
+            best[key] = (s, item, f"{lang} | {generic}", NO_ORDER)
+        if svc is None:
             m = _YEAR_TAIL.search(item["name"])
-            unresolved.append((key, _YEAR_TAIL.sub("", item["name"]), m.group(1) if m else "", lang))
+            unresolved.append((svc_prefix + key, _YEAR_TAIL.sub("", item["name"]), m.group(1) if m else "", lang, kind))
 
     by_label: dict[str, list[dict[str, Any]]] = {}
     ranks: dict[str, tuple] = {}

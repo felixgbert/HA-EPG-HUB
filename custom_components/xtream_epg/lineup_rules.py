@@ -385,13 +385,17 @@ COUNTRY_WORDS = frozenset({
 # Streaming-Dienste fuer Film- und Serienkategorien (Muster auf den kleingeschriebenen Kategorienamen)
 VOD_BRANDS: list[tuple[str, str]] = [
     ("Netflix", r"netflix"), ("Amazon Prime", r"amazon|prime ?video|\bprime\b"), ("Disney+", r"disney"),
-    ("Apple TV+", r"apple"), ("Sky & WOW", r"\bsky\b|\bwow\b"), ("Paramount+", r"paramount"),
-    ("RTL+", r"rtl ?(\+|plus)|\brtl\b"), ("Joyn", r"joyn"), ("MagentaTV", r"magenta"), ("Max", r"\bhbo\b|\bmax\b"),
-    ("Hulu", r"hulu"), ("Peacock", r"peacock"), ("Movistar+", r"movistar"), ("Filmin", r"filmin"),
-    ("DAZN", r"dazn"), ("ARD & ZDF Mediathek", r"mediathek|\bard\b|\bzdf\b"), ("Crunchyroll", r"crunchyroll"),
-    ("Kino", r"\bkino\b|cinema|\bcine\b|theater|theatre|estreno|im kino"), ("4K", r"\b4k\b|\buhd\b|2160"),
-    ("Kinder", r"\bkids?\b|kinder|infantil|children|family|familie|animation|zeichentrick"),
-    ("Dokus", r"doku|docu|documentar"), ("Anime", r"anime"),
+    ("Apple TV+", r"apple"), ("SkyShowtime", r"sky ?showtime"), ("Sky & WOW", r"\bsky\b|\bwow\b"),
+    ("Paramount+", r"paramount|showtime"),  # Showtime laeuft bei Paramount+
+    ("RTL+", r"rtl ?(\+|plus)|\brtl\b"), ("Joyn", r"joyn"), ("MagentaTV", r"magenta"),
+    ("HBO Max", r"\bhbo\b|\bmax\b"), ("Hulu", r"hulu"), ("Peacock", r"peacock"), ("Movistar+", r"movistar"),
+    ("Filmin", r"filmin"), ("Discovery+", r"discovery"), ("DAZN", r"dazn"),
+    ("ARD & ZDF Mediathek", r"mediathek|\bard\b|\bzdf\b"), ("Crunchyroll", r"crunchyroll"),
+    ("Kino", r"\bkino\b|cinema|\bcine\b|theater|theatre|estreno|im kino"),
+    ("Kinder", r"\bkids?\b|kinder|infantil|children|family|familie|animation|zeichentrick|nickelodeon|\bnick\b"),
+    ("Dokus", r"doku|docu|documentar"), ("Reality-TV", r"reality"), ("Anime", r"anime"),
+    # Sammelgruppen nach Bildqualitaet - keine eigene Gruppe: Titel kommen zum Dienst (TMDB) oder nach "Filme"/"Serien"
+    ("Sammlung", r"\b4k\b|\buhd\b|2160|blu ?ray|\b3d\b"),
 ]
 
 # Sprache von Film-/Serienkategorien ohne Kuerzel am ersten Wort: "GERMANY SERIE", "ESPAÑA NETFLIX", "ENGLISH KIDS".

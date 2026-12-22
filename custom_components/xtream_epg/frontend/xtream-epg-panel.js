@@ -1021,7 +1021,7 @@ class XtreamEpgPanel extends HTMLElement {
       const v = (this.shadowRoot.getElementById("tmdb-key")?.value || "").trim();
       if (v) this._luCall({ type: "xtream_epg/lineup/config", tmdb_key: v });
     } else if (act === "tmdb-clear") {
-      if (confirm("TMDB-Schlüssel entfernen? Serien aus Sammelgruppen kommen dann wieder dorthin zurück.")) this._luCall({ type: "xtream_epg/lineup/config", tmdb_key: "" });
+      if (confirm("TMDB-Schlüssel entfernen? Titel aus 4K-, Bluray- und allgemeinen Gruppen stehen dann wieder unter „Filme“ bzw. „Serien“.")) this._luCall({ type: "xtream_epg/lineup/config", tmdb_key: "" });
     } else if (act === "password") {
       if (confirm("Neues Passwort erzeugen? Der Player muss danach neu angemeldet werden.")) this._luCall({ type: "xtream_epg/lineup/password" });
     } else if (act === "rename") {
@@ -1168,12 +1168,6 @@ class XtreamEpgPanel extends HTMLElement {
         ${row("Passwort", pw, show ? pw : hidden, `<button class="flat" data-lu="show-pw">${show ? "Verbergen" : "Zeigen"}</button> <button class="flat" data-lu="password">Neu</button> `)}
         ${main ? row("M3U", `${main}/get.php?${q(pw)}&type=m3u_plus&output=ts`, `${main}/get.php?${show ? q(pw) : q(hidden, true)}&type=m3u_plus&output=ts`) : ""}
         ${main ? row("EPG", `${main}/xmltv.php?${q(pw)}`, `${main}/xmltv.php?${show ? q(pw) : q(hidden, true)}`) : ""}
-      </div>
-      <h3 class="l-h">Eine Playlist je Land</h3>
-      <div class="hint" style="margin:0 0 6px">Viele Player (z. B. IPTV Deck) zeigen jede eingetragene Playlist als eigene, aufklappbare Überschrift. Mit diesen Benutzernamen (gleicher Server, gleiches Passwort) liefert Home Assistant nur die Sender eines Landes bzw. nur Filme und Serien – jedes Land für sich. Der Benutzer oben enthält weiterhin alles.</div>
-      <div class="l-grid" style="margin:0 0 8px">
-        ${chosen.map((cc) => row(esc(ccName(cc)), `${user}-${cc}`)).join("")}
-        ${(cfg.movies || cfg.series) ? row("Filme & Serien", `${user}-vod`) : ""}
       </div>
       <div class="hint">${cfg.proxy !== false
         ? `🌐 <b>Streams laufen über Home Assistant</b> – der Anbieter sieht nur den Internetanschluss von Home Assistant, nicht ein VPN auf dem Player-Gerät. Abschaltbar unter „Aussehen“ (dann spielt der Player direkt beim Anbieter).<br>`
@@ -1333,8 +1327,8 @@ class XtreamEpgPanel extends HTMLElement {
       <h3 class="l-h">Kategorien</h3>
       <div class="hint" style="margin:0">Nach Streaming-Dienst gebündelt, je Sprache. Titel sind bereinigt („The Batman (2022)“), doppelte Filme erscheinen nur einmal in der besten Qualität. Häkchen entfernen = Kategorie ausblenden.</div>
       ${list("Filme", p.vod) + list("Serien", p.series) || `<div class="empty">Noch nichts geladen – Filme und Serien kommen nach dem nächsten Lauf.</div>`}
-      <h3 class="l-h">Serien nach Streaming-Dienst (TMDB)</h3>
-      <div class="hint" style="margin:0 0 8px">Serien aus Sammelgruppen wie „DE | 4K“ ordnet Home Assistant mit einem eigenen, kostenlosen <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">TMDB-Schlüssel</a> dem Dienst zu, bei dem sie im Abo laufen (Netflix, Apple TV+, Disney+ …). Ergebnisse werden gespeichert; neue Titel kommen bei jedem Neubau dazu. Der Schlüssel wird nicht angezeigt.</div>
+      <h3 class="l-h">Filme & Serien nach Streaming-Dienst (TMDB)</h3>
+      <div class="hint" style="margin:0 0 8px">4K-, Bluray- und 3D-Gruppen gibt es nicht mehr: Solche Titel stehen beim Dienst, falls der Anbieter sie dort auch führt, sonst unter „Filme“ bzw. „Serien“. Diese und alle übrigen Titel aus „Filme“/„Serien“ ordnet Home Assistant mit einem eigenen, kostenlosen <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">TMDB-Schlüssel</a> dem Dienst zu, bei dem sie im Abo laufen (Netflix, Apple TV+, Disney+ …). Ergebnisse werden gespeichert; neue Titel kommen bei jedem Neubau dazu. Der Schlüssel wird nicht angezeigt.</div>
       <div class="controls">${cfg.tmdb_set
         ? `<span class="pill ok">Schlüssel gespeichert</span>${this._lu?.tmdb?.time ? `<span class="small muted">Zuletzt: ${fmt(this._lu.tmdb.asked)} abgefragt, ${fmt(this._lu.tmdb.found)} zugeordnet${this._lu.tmdb.open ? `, ${fmt(this._lu.tmdb.open)} folgen` : ""}${this._lu.tmdb.error ? ` – <span class="err">${esc(this._lu.tmdb.error)}</span>` : ""}</span>` : ""}<button class="flat" data-lu="tmdb-clear">Entfernen</button>`
         : `<input id="tmdb-key" type="password" autocomplete="off" placeholder="API-Key (v3) oder Lesetoken (v4)" style="min-width:280px" aria-label="TMDB-Schlüssel" /><button data-lu="tmdb-save">Speichern</button>`}</div>`;

@@ -42,7 +42,7 @@ def fresh(entry: dict[str, Any] | None, now: float) -> bool:
 
 def pick_service(providers: list[dict[str, Any]], brand) -> str:
     """Erster Abo-Anbieter (nach TMDB-Rangfolge), der einer bekannten Dienst-Gruppe entspricht. `brand(name)` ->
-    (Gruppe, Rang) oder None (lineup._vod_brand); Sammelgruppen ("4K", "Kino" ...) zaehlen nicht."""
+    (Gruppe, Rang) oder None (lineup._vod_brand); Sammelgruppen ("Sammlung", "Kino" ...) zaehlen nicht."""
     for p in sorted((p for p in providers if isinstance(p, dict)), key=lambda p: p.get("display_priority") or 999):
         hit = brand(str(p.get("provider_name") or ""))
         if hit and hit[0] not in GENERIC:
@@ -50,7 +50,7 @@ def pick_service(providers: list[dict[str, Any]], brand) -> str:
     return ""
 
 
-GENERIC = {"Kino", "4K", "Kinder", "Dokus", "Anime"}  # Gruppen nach Inhalt/Qualitaet, kein Dienst
+GENERIC = {"Kino", "Sammlung", "Kinder", "Dokus", "Reality-TV", "Anime", "Filme", "Serien"}  # Gruppen nach Inhalt/Qualitaet, kein Dienst
 
 
 async def lookup(session, key: str, title: str, year: str, lang: str, brand, kind: str = "tv") -> str:
@@ -88,16 +88,17 @@ async def lookup(session, key: str, title: str, year: str, lang: str, brand, kin
     return pick_service(((data.get("results") or {}).get(region) or {}).get("flatrate") or [], brand)
 
 
-async def resolve(session, key: str, todo: list[tuple[str, str, str, str]], cache: dict[str, Any], brand,
+async def resolve(session, key: str, todo: list[tuple[str, ...]], cache: dict[str, Any], brand,
                   limit: int = MAX_PER_RUN) -> tuple[int, int, str | None]:
-    """todo: [(Cache-Schluessel, Titel, Jahr, Sprache)] -> fuellt `cache`; -> (abgefragt, zugeordnet, Fehler)."""
+    """todo: [(Cache-Schluessel, Titel, Jahr, Sprache[, "tv"|"movie"])] -> fuellt `cache`;
+    -> (abgefragt, zugeordnet, Fehler)."""
     sem = asyncio.Semaphore(PARALLEL)
     now = time.time()
     done = found = 0
     error: str | None = None
     stop = asyncio.Event()
 
-    async def one(ckey: str, title: str, year: str, lang: str) -> None:
+    async def one(ckey: str, title: str, year: str, lang: str, kind: str = "tv") -> None:
         nonlocal done, found, error
         if stop.is_set():
             return
@@ -105,7 +106,7 @@ async def resolve(session, key: str, todo: list[tuple[str, str, str, str]], cach
             if stop.is_set():
                 return
             try:
-                svc = await lookup(session, key, title, year, lang, brand)
+                svc = await lookup(session, key, title, year, lang, brand, kind)
             except TmdbAuthError:
                 error = "TMDB-Schlüssel ungültig"
                 stop.set()

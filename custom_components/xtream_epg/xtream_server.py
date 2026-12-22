@@ -18,7 +18,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from . import stream_proxy
-from .xtream_scope import live_categories, live_streams, split_user, with_vod
 from .const import DOMAIN
 from .util import describe_error, token_matches
 from .xtream import XtreamError
@@ -43,14 +42,12 @@ def _lineups(hass: HomeAssistant) -> list[Any]:
     return [c.lineup for c in hass.data.get(DOMAIN, {}).get("coordinators", {}).values() if c.lineup.cfg["enabled"]]
 
 
-def find(hass: HomeAssistant, username: str, password: str) -> tuple[Any | None, str]:
-    """-> (Playlist, Bereich): Bereich "" = alles, ein Laendercode oder "vod"."""
-    hit, scope = None, ""
+def find(hass: HomeAssistant, username: str, password: str) -> Any | None:
+    hit = None
     for lu in _lineups(hass):  # alle vergleichen (zeitkonstant), nicht beim ersten Treffer abbrechen
-        base, sc = split_user(username or "", list(lu.cfg["countries"]))
-        if token_matches(lu.username, base) & token_matches(lu.password, password or ""):
-            hit, scope = lu, sc
-    return hit, scope
+        if token_matches(lu.username, username or "") & token_matches(lu.password, password or ""):
+            hit = lu
+    return hit
 
 
 
@@ -108,12 +105,11 @@ class _Base(HomeAssistantView):
         self.hass = hass
 
     async def _login(self, request: web.Request, username: str, password: str) -> Any | None:
-        lu, scope = find(self.hass, username, password)
+        lu = find(self.hass, username, password)
         if lu is None and _lineups(self.hass):
             await process_wrong_login(request)  # bei eingeschalteter IP-Sperre zaehlt das als Fehlversuch
         elif lu is not None:
             lu.note_access(request.remote or "?")
-        request["xtream_scope"] = scope
         return lu
 
 
@@ -128,24 +124,20 @@ class PlayerApiView(_Base):
             return _json({"user_info": {"auth": 0}}, status=401)
         action = q.get("action", "")
         data = lu.data
-        scope = request["xtream_scope"]
         if not action:
             return _json(self._info(request, lu, q.get("username", "")))
         if action == "get_live_categories":
-            return _json(await lu.json_bytes(f"{action}:{scope}", lambda: live_categories(data, scope)))
+            return _json(await lu.json_bytes(action, lambda: (data.get("live") or {}).get("categories", [])))
         if action in ("get_vod_categories", "get_series_categories"):
-            if not with_vod(scope):
-                return _json([])
             part = "vod" if action == "get_vod_categories" else "series"
             return _json(await lu.json_bytes(action, lambda: (data.get(part) or {}).get("categories", [])))
         if action == "get_live_streams":
             cat = q.get("category_id")
             base = _base_url(request)  # Logos liegen bei Home Assistant: Adresse, ueber die der Player kommt
-            return _json(await lu.json_bytes(f"{action}:{cat or ''}:{base}:{scope}", lambda: [
-                self._live(s, base) for s in live_streams(data, scope) if not cat or str(s["cat"]) == cat]))
+            return _json(await lu.json_bytes(f"{action}:{cat or ''}:{base}", lambda: [
+                self._live(s, base) for s in (data.get("live") or {}).get("streams", [])
+                if not cat or str(s["cat"]) == cat]))
         if action in ("get_vod_streams", "get_series"):
-            if not with_vod(scope):
-                return _json([])
             part = "vod" if action == "get_vod_streams" else "series"
             cat = q.get("category_id")
             return _json(await lu.json_bytes(f"{action}:{cat or ''}", lambda: [
@@ -244,16 +236,15 @@ class M3uView(_Base):
             def attr(v: Any) -> str:
                 return text(v).replace('"', "'")
             data = lu.data
-            scope = request["xtream_scope"]
             cats = {c["category_id"]: c["category_name"] for part in ("live", "vod")
                     for c in (data.get(part) or {}).get("categories", [])}
             lines = [f'#EXTM3U x-tvg-url="{base}/xmltv.php?username={quote(lu.username)}&password={quote(lu.password)}"']
-            for s in live_streams(data, scope):
+            for s in (data.get("live") or {}).get("streams", []):
                 lines.append(f'#EXTINF:-1 tvg-id="{attr(s["epg"])}" tvg-name="{attr(s["name"])}" '
                              f'tvg-logo="{attr(logo_url(base, s))}" group-title="{attr(cats.get(str(s["cat"])))}",'
                              f'{text(s["name"])}')
                 lines.append(f"{base}/live/{creds}/{s['id']}.{ext}")
-            for m in (data.get("vod") or {}).get("items", []) if with_vod(scope) else []:
+            for m in (data.get("vod") or {}).get("items", []):
                 sid, cext = str(m.get("stream_id") or ""), str(m.get("container_extension") or "")
                 if not _NUM_RE.match(sid):
                     continue

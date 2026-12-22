@@ -34,7 +34,7 @@ from .xtream import XtreamError
 
 # Hochzaehlen, wenn sich die Regeln fuer Namen/Gruppen aendern: nach einem Update baut HA die Playlist
 # dann beim Start aus den gespeicherten Listen neu, statt bis zum naechsten EPG-Lauf den alten Stand zu zeigen.
-RULES_VERSION = 13
+RULES_VERSION = 14
 
 if TYPE_CHECKING:
     from .coordinator import XtreamEpgCoordinator
@@ -61,7 +61,7 @@ DEFAULTS: dict[str, Any] = {
     "sport_only": [],  # Laender (nicht in "full"), die nur Sport bekommen - ohne Top-Sender-Gruppe
     "event_filter": True,  # beendete Events, leere Slots, Platzhalter und Events > 7 Tage voraus weglassen
     "proxy": True,  # Streams ueber Home Assistant durchreichen (Anbieter sieht nur HA, z. B. dessen VPN)
-    "tmdb_key": "",  # eigener TMDB-Schluessel: Serien aus Sammelgruppen ("DE 4K") nach Streaming-Dienst einordnen
+    "tmdb_key": "",  # eigener TMDB-Schluessel: Filme und Serien aus Sammelgruppen (4K, Bluray, allgemein) nach Dienst
     "hourly": True,  # stuendlich die Senderliste abgleichen (neue Events, umbenannte Slots), ohne EPG-Lauf
 }
 REMEASURE_AFTER = timedelta(days=1)  # fehlgeschlagene Messungen fruehestens dann wiederholen
@@ -143,7 +143,7 @@ class Lineup:
         self.tmdb_path = os.path.join(base, f"{entry_id}_tmdb.json")
         self.tmdb_cache: dict[str, Any] = {}  # "Sprache|Titel" -> {"s": Dienst oder "", "t": Zeitpunkt}
         self._tmdb_services: dict[str, str] = {}  # frische Eintraege (Abbild fuer den Bau im Executor)
-        self._tmdb_todo: list[tuple[str, str, str, str]] = []
+        self._tmdb_todo: list[tuple[str, ...]] = []
         self._tmdb_task: Any = None
         self._tmdb_rev = 0
         self._tmdb_pause = 0.0  # nach einem Fehler (Netz, Schluessel) erst nach einer Stunde wieder fragen
@@ -426,17 +426,18 @@ class Lineup:
         hidden = set(cfg["vod_hidden"])
         empty = {"categories": [], "items": [], "preview": [], "ids": set(), "unresolved": []}
         vod = build_vod(raw.get("vod") or [], raw.get("vod_categories") or [], id_field="stream_id",
-                        langs=langs, hidden_groups=hidden, cat_ids=self.cat_ids, prefix="m:") \
+                        langs=langs, hidden_groups=hidden, cat_ids=self.cat_ids, prefix="m:", services=services) \
             if cfg["movies"] else empty
         series = build_vod(raw.get("series") or [], raw.get("series_categories") or [], id_field="series_id",
                            langs=langs, hidden_groups=hidden, cat_ids=self.cat_ids, prefix="s:",
                            services=services) \
             if cfg["series"] else empty
-        self._tmdb_todo = series["unresolved"] if services is not None else []
+        # Serien zuerst (wenige, sichtbarer Effekt), dann Filme
+        self._tmdb_todo = series["unresolved"] + vod["unresolved"] if services is not None else []
         self._vod_cache = (key, (vod, series))
         return vod, series
 
-    # ---------- TMDB: Serien aus Sammelgruppen nach Streaming-Dienst ----------
+    # ---------- TMDB: Filme und Serien aus Sammelgruppen nach Streaming-Dienst ----------
     def _tmdb_snapshot(self) -> None:
         now = time.time()
         self._tmdb_services = {k: v.get("s") or "" for k, v in self.tmdb_cache.items() if tmdb.fresh(v, now)}
@@ -941,7 +942,7 @@ class Lineup:
         st = self.tmdb_state
         last = (f", zuletzt {st['time']}: {st['asked']} abgefragt, {st['found']} zugeordnet, {st['open']} offen"
                 + (f", Fehler: {st['error']}" if st.get("error") else "")) if st else ""
-        return f"{hits} Serien zugeordnet, {len(self._tmdb_todo)} noch offen{last}"
+        return f"{hits} Titel zugeordnet, {len(self._tmdb_todo)} noch offen{last}"
 
     # ---------- Debug-Report ----------
     def debug_text(self) -> str:

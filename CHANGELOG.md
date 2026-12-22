@@ -2,6 +2,16 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.6.0] – 2026-12-22
+
+### Geändert
+- **Keine Gruppen nach Bildqualität mehr bei Filmen und Serien:** Titel aus „4K“, „Bluray“, „3D“ und „Top Movies Bluray“ stehen beim Streaming-Dienst, wenn der Anbieter sie dort auch führt, sonst unter „Filme“ bzw. „Serien“. Mit TMDB-Schlüssel werden sie, und jetzt auch Filme, ihrem Abo-Dienst zugeordnet.
+- **Einheitliche Gruppen:** „Serie“, „Series“, „Filme 1940/2024“, „2020 & Old“ und ältere „Películas“ heißen „Filme“ bzw. „Serien“. Neuerscheinungen („Filme 2025/2026“) bleiben eigene Gruppen.
+- **Dienste:** „Max“ heißt „HBO Max“, Showtime gehört zu Paramount+, SkyShowtime und Discovery+ sind eigene Gruppen, Nickelodeon kommt zu „Kinder“, Reality-Gruppen heißen einheitlich „Reality-TV“.
+
+### Entfernt
+- Eigene Playlist je Land (Benutzernamen `<benutzer>-de`, `-vod` …). Es gibt wieder einen Zugang mit allem.
+
 ## [2.5.2] – 2026-12-22
 
 ### Behoben

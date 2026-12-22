@@ -7,33 +7,9 @@ from aiohttp import web
 
 from xtream_epg import lineup as L
 from xtream_epg import tmdb
-from xtream_epg.xtream_scope import live_categories, live_streams, split_user, with_vod
 
 
 # ---------- Zugang je Land ----------
-def test_split_user():
-    assert split_user("epghub-ab12cd-de", ["de", "es"]) == ("epghub-ab12cd", "de")
-    assert split_user("epghub-ab12cd-vod", ["de"]) == ("epghub-ab12cd", "vod")
-    assert split_user("epghub-ab12cd", ["de"]) == ("epghub-ab12cd", "")  # "ab12cd" ist kein Land
-    assert split_user("epghub-ab12cd-fr", ["de"]) == ("epghub-ab12cd-fr", "")  # Land nicht gewaehlt -> kein Login
-    assert split_user("-de", ["de"]) == ("-de", "")
-
-
-DATA = {"live": {"categories": [{"category_id": "1", "category_name": "DE | Sport"},
-                                {"category_id": "2", "category_name": "ES | Sport"}],
-                 "cat_cc": {"1": "de", "2": "es"},
-                 "streams": [{"id": 10, "cat": 1}, {"id": 11, "cat": 2}, {"id": 12, "cat": 1}]}}
-
-
-def test_scoped_lists():
-    assert [c["category_id"] for c in live_categories(DATA, "de")] == ["1"]
-    assert [s["id"] for s in live_streams(DATA, "de")] == [10, 12]
-    assert [s["id"] for s in live_streams(DATA, "es")] == [11]
-    assert len(live_streams(DATA, "")) == 3 and live_streams(DATA, "vod") == []
-    assert live_categories(DATA, "vod") == []
-    assert with_vod("") and with_vod("vod") and not with_vod("de")
-
-
 def test_build_live_reports_category_country():
     chans = [{"id": 1, "name": "DE: ZDF HD", "cat": "3", "epg": ""}, {"id": 2, "name": "UK: BBC ONE HD", "cat": "4", "epg": ""}]
     res = L.build_live(chans, [["3", "DE| VOLLPROGRAMM"], ["4", "UK| ENTERTAINMENT"]], rows={}, epg_has=set(),
@@ -85,13 +61,14 @@ def _series(services=None):
 
 def test_build_vod_resolves_collection_groups():
     res = _series()
-    assert sorted(t for _, t, _, _ in res["unresolved"]) == ["Severance", "Unbekannt"]  # Netflix-Serie nicht
-    assert ("DE|severance 2022", "Severance", "2022", "DE") in res["unresolved"]
+    assert sorted(t for _, t, _, _, _ in res["unresolved"]) == ["Severance", "Unbekannt"]  # Netflix-Serie nicht
+    assert ("DE|severance 2022", "Severance", "2022", "DE", "tv") in res["unresolved"]
+    assert [c["category_name"] for c in res["categories"]] == ["DE | Netflix", "DE | Serien"]  # keine 4K-Gruppe
     res = _series({"DE|severance 2022": "Apple TV+", "DE|unbekannt 2020": ""})
     groups = {c["category_name"]: [i["name"] for i in res["items"] if i["category_id"] == c["category_id"]]
               for c in res["categories"]}
     assert groups["DE | Apple TV+"] == ["Severance (2022)"]
-    assert groups["DE | 4K"] == ["Unbekannt (2020)"]  # bekannt ohne Dienst: bleibt, keine erneute Abfrage
+    assert groups["DE | Serien"] == ["Unbekannt (2020)"]  # bekannt ohne Dienst: "Serien", keine erneute Abfrage
     assert res["unresolved"] == []
 
 
@@ -158,3 +135,30 @@ def test_tmdb_bad_key_stops():
             await runner.cleanup()
 
     asyncio.run(main())
+
+
+def test_vod_groups_cleanup_and_movie_lookup():
+    cats = [{"category_id": "1", "category_name": "DE| BLURAY FILME"}, {"category_id": "2", "category_name": "DE| FILME 1940/2024"},
+            {"category_id": "3", "category_name": "DE| FILME 2025/2026"}, {"category_id": "4", "category_name": "DE| HBO MAX"},
+            {"category_id": "5", "category_name": "DE| WESTERN"}, {"category_id": "6", "category_name": "DE| SHOWTIME"},
+            {"category_id": "7", "category_name": "DE| KINDER 4K"}]
+    items = [{"stream_id": 1, "name": "Dune (2021)", "category_id": "1"},
+             {"stream_id": 2, "name": "Heat (1995)", "category_id": "2"},
+             {"stream_id": 3, "name": "Neu (2026)", "category_id": "3"},
+             {"stream_id": 4, "name": "Dune (2021)", "category_id": "4"},  # gleicher Titel: Dienst gewinnt
+             {"stream_id": 5, "name": "Rio Bravo (1959)", "category_id": "5"},
+             {"stream_id": 6, "name": "Rio Bravo (1959)", "category_id": "1"},  # Bluray verdraengt Genre nicht
+             {"stream_id": 7, "name": "Dexter (2006)", "category_id": "6"},
+             {"stream_id": 8, "name": "Bambi (1942)", "category_id": "7"},
+             {"stream_id": 9, "name": "Alien (1979)", "category_id": "2"}]
+    res = L.build_vod(items, cats, id_field="stream_id", langs=["DE"], hidden_groups=set(), cat_ids={}, prefix="m:",
+                      services={"m|DE|heat 1995": "Netflix"}, year=2026)
+    groups = {c["category_name"]: [i["name"] for i in res["items"] if i["category_id"] == c["category_id"]]
+              for c in res["categories"]}
+    assert groups == {"DE | Netflix": ["Heat (1995)"], "DE | Paramount+": ["Dexter (2006)"],
+                      "DE | HBO Max": ["Dune (2021)"], "DE | Kinder": ["Bambi (1942)"],
+                      "DE | Filme 2025/2026": ["Neu (2026)"], "DE | Western": ["Rio Bravo (1959)"],
+                      "DE | Filme": ["Alien (1979)"]}
+    assert res["unresolved"] == [("m|DE|alien 1979", "Alien", "1979", "DE", "movie")]
+    assert L.generic_group("2020 & Old", 2026) and L.generic_group("Serie", 2026)
+    assert not L.generic_group("Películas 2026", 2026) and not L.generic_group("Series (TR)", 2026)
