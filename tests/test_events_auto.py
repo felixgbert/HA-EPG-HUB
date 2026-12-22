@@ -178,3 +178,22 @@ def test_non_fast_channel_still_rejects_foreign(tmp_path):
     uk = xmltv({"SkySportsNFL.uk": "Sky Sports NFL"}, {"SkySportsNFL.uk": COOKING})
     _, rep = run(tmp_path, [uk], [chan(1, "DE: SKY SPORT NFL HD")])
     assert rep["epg"][rep["channels"][0]["out"]]["c"] == "foreign"
+
+
+def test_fixed_ppv_with_epg_kept():
+    chans = [
+        {"id": 10, "name": "DE: MAGENTA SPORT PPV 3 ᴴᴰ", "cat": "461"},
+        {"id": 11, "name": "DE: MAGENTA SPORT PPV 9 ᴴᴰ", "cat": "461"},  # ohne EPG: leerer Slot
+        {"id": 12, "name": "DE: MS SPORT ᴿᴬᵂ", "cat": "70"},
+    ]
+    cats = [("461", "DE| MAGENTA PPV ᴴᴰ ᴳᴼᴸᴰ"), ("70", "DE| SPORT HD/4K")]
+    res = L.build_live(chans, cats, rows={"10": "Sport3-myTeamTV.de", "12": "MSSport.de"},
+                       epg_has={"Sport3-myTeamTV.de", "MSSport.de"}, quality={},
+                       cfg={"countries": ["de"], "top_count": 34}, ids={}, cat_ids={}, now=NOW)
+    streams = {s["src"][0]: s for s in res["streams"]}
+    assert set(streams) == {10, 12}
+    assert res["event_drops"] == {"leerer Slot": 1}
+    assert streams[10]["epg"] == "Sport3-myTeamTV.de"  # echtes EPG, nicht aus dem Namen
+    cats_out = {str(c["category_id"]): c["category_name"] for c in res["categories"]}
+    assert cats_out[str(streams[10]["cat"])] == "DE | Events: Magenta"
+    assert cats_out[str(streams[12]["cat"])] == "DE | Sport"  # MS Sport ist kein Magenta-PPV

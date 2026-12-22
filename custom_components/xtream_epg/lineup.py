@@ -416,8 +416,12 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         if kind == "event" and "|" not in name and "ppv" not in text.split() and brand(cc, text) \
                 and not _EVENT_CAT_RE.search(cat_names.get(cat, "").lower()):
             kind = "channel"
+        fixed = False
         if kind == "event" and ev_filter:
             why = drop_reason(name, now, tz)
+            if why == "leerer Slot" and rows.get(str(ch.get("id")), "") in epg_has:
+                # fester PPV-Kanal mit echtem EPG ("DE: MAGENTA SPORT PPV 3" = Sport 3 - myTeamTV): behalten
+                why, fixed = "", True
             if why:
                 event_drops[why] = event_drops.get(why, 0) + 1
                 continue
@@ -434,7 +438,7 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         else:
             key = f"{cc}|{dedupe_key(text)}"
         entry = merged.setdefault(key, {"key": key, "cc": cc, "kind": kind, "text": text, "top": top,
-                                        "alias": alias, "sources": []})
+                                        "alias": alias, "sources": [], "fixed": fixed})
         if entry["top"] is None and top is not None:  # "LA1" kam zuerst, "La 1" ist der Top-Sender
             entry["top"], entry["text"] = top, text
         entry["sources"].append(ch)
@@ -481,7 +485,7 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         outs = [rows.get(str(s.get("id")), "") for s in srcs]
         epg = next((o for o in outs if o and o in epg_has), next((o for o in outs if o), ""))
         has_epg = epg in epg_has
-        if entry["kind"] == "event" and now is not None and not (
+        if entry["kind"] == "event" and now is not None and not entry["fixed"] and not (
                 has_epg and (run_names or {}).get(str(best.get("id"))) == raw_name):
             # neues oder umbenanntes Event: EPG aus dem aktuellen Namen (Playlist-EPG), nicht das vom letzten Lauf
             epg, has_epg = f"ev.{best.get('id')}", True

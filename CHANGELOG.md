@@ -2,6 +2,12 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.5.2] – 2026-12-22
+
+### Behoben
+- **Magenta Sport PPV wieder da:** Feste PPV-Sender ohne Termin im Namen (z. B. „DE: MAGENTA SPORT PPV 3“) hat der Event-Filter als leeren Slot entfernt, obwohl sie echtes EPG haben. Sender mit EPG bleiben jetzt drin und behalten ihr EPG.
+- Die Magenta-PPV-Sender stehen wieder in ihrer eigenen Gruppe „DE | Events: Magenta“.
+
 ## [2.5.1] – 2026-12-22
 
 ### Behoben
