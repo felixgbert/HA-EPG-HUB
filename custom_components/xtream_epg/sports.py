@@ -135,7 +135,7 @@ _SPORT_GUESS = [(re.compile(r, re.I), sp) for r, sp in (
     (r"\b(?:eishockey|ice hockey|hockey|nhl|ahl|khl|del2?|ice tigers|eisbären|pinguins)\b", "Eishockey"),
     (r"\b(?:basketball|nba|wnba|bbl|euroleague|eurocup|baskets|ncaab)\b", "Basketball"),
     (r"\b(?:handball|ehf|hbl|hsg|thsv|tvb|thw|dhfk|füchse berlin|rhein-neckar löwen|mt melsungen)\b", "Handball"),
-    (r"\b(?:volleyball|volley|superlega|cev)\b", "Volleyball"),
+    (r"\b(?:volleyball|volley|superlega|cev)\b|volleys\b", "Volleyball"),  # "SWD Powervolleys Düren"
     (r"\b(?:tennis|atp|wta|davis cup|wimbledon|roland garros|us open)\b", "Tennis"),
     (r"\b(?:nfl|ncaaf|super bowl|american football)\b", "American Football"),
     (r"\b(?:mlb|baseball)\b", "Baseball"),

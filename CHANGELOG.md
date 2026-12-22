@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.6.2] – 2026-12-22
+
+### Behoben
+- **Handball als „Fußball“:** Bei Dyn-Events („Handball Club Hamburg – TSV Hannover-Burgdorf“, „HC Erlangen – SC Magdeburg“) riet der EPG-Lauf die Sportart aus Städtenamen. Ein Sportwort im Namen entscheidet jetzt, und bei Dyn wird nie „Fußball“ geraten. „Powervolleys“ wird als Volleyball erkannt.
+
 ## [2.6.1] – 2026-12-22
 
 ### Behoben

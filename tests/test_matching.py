@@ -1208,3 +1208,17 @@ def test_overlapping_copies_in_one_source(tmp_path):
     titles = [(e.get("start")[:12], e.findtext("title")) for e in root.iter("programme")]
     assert titles == [("202612181200", "Simpsons"), ("202612181300", "Galileo"), ("202612181400", "TV total"),
                       ("202612181500", "Film")]
+
+
+def test_sport_word_beats_city_names():
+    """"Handball Club Hamburg - TSV Hannover-Burgdorf": Hamburg/Hannover sind auch Fussballstaedte - das Wort
+    Handball entscheidet; bei Dyn ohne Sportwort nie "Fußball" raten."""
+    from xtream_epg.engine import sport_and_league
+    from xtream_epg.sports import FixtureIndex, Match
+    m = Match(NOW, "Hamburger SV", "Hannover 96", keys={"hamburg", "hannover"}, home_keys={"hamburg"},
+              away_keys={"hannover"})
+    idx = FixtureIndex({"soccer/ger.2": [m]})
+    name = "LIVE | HANDBALL CLUB HAMBURG - TSV HANNOVER-BURGDORF | Tue 22 Dec 18:45 CET | DE: DYN PPV 5"
+    assert sport_and_league(idx, "Handball Club Hamburg - Tsv Hannover-Burgdorf", name, NOW)[0] == "Handball"
+    vb = "LIVE | SWD POWERVOLLEYS DÜREN - TV ROTTENBURG | Tue 22 Dec 18:40 CET | DE: DYN PPV 2"
+    assert sport_and_league(idx, "Swd Powervolleys Düren - TV Rottenburg", vb, NOW)[0] == "Volleyball"

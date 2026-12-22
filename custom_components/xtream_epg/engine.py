@@ -411,18 +411,27 @@ def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi
     return extra, info, log
 
 
+_NO_FOOTBALL = re.compile(r"\bdyn\b", re.I)  # Dyn zeigt Handball, Basketball, Eishockey, Volleyball ...
+
+
 def sport_and_league(index: FixtureIndex, text: str, name: str, start, fx=None) -> tuple[str, str]:
     """Sportart und Wettbewerb eines Events - in dieser Reihenfolge, die erste sichere Quelle gewinnt:
     1. Spielplan: Paarung zum Termin (oder irgendwann in den geladenen Wochen - Teams gehoeren zur Liga),
     2. Wettbewerb im Namen ("Investec Champions Cup" -> Rugby),
     3. ein bekanntes Team (alle Treffer dieselbe Sportart), 4. Stichworte ("Basketball Löwen" -> Basketball)."""
+    word = guess_sport(name)
+    strong = word if word and word != "Fußball" else ""  # "Handball", "HSG", "Slalom" im Namen: eindeutig
     if fx is None and start is not None:
         fx = index.find(text, start, timedelta(hours=6))
     fx = fx or index.find(text, start)
-    if fx:
+    if fx and (not strong or fx[2] == strong):
         return fx[2], fx[1]
     league, sport = league_from_text(name)
-    return sport or index.sport_of(text) or guess_sport(name), league
+    if strong:
+        return strong, league if sport in ("", strong) else ""
+    # Staedtenamen ("Hamburg", "Magdeburg") verraten keine Sportart - bei Dyn (kein Fussball) nicht raten
+    guess = sport or index.sport_of(text) or word
+    return ("" if guess == "Fußball" and _NO_FOOTBALL.search(name) else guess), league
 
 
 def _nearest_fixture(fixtures, text: str, now, lo, hi):
