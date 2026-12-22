@@ -126,7 +126,7 @@ class QualityChecker:
                 url = stream_url(coord.client.server, coord.client.username, coord.client.password, sid)
                 t0 = time.monotonic()
                 try:
-                    result = await measure(coord.session, url, binary)
+                    result = await measure(coord.provider_session, url, binary)
                     blocked = 0
                 except QualityError as err:
                     result = {"err": str(err)}

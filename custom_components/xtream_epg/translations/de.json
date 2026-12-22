@@ -54,7 +54,8 @@
           "fuzzy": "Unscharfe Namenssuche aktivieren",
           "fuzzy_threshold": "Schwellwert unscharfe Suche (0.80–1.00)",
           "sports_enrich": "Sport-Titel um Paarungen ergänzen (Spielpläne von OpenLigaDB und ESPN)",
-          "event_epg": "EPG für Events/PPV aus dem Kanalnamen erzeugen (z. B. „Fri 18 Dec 14:50 CET“)"
+          "event_epg": "EPG für Events/PPV aus dem Kanalnamen erzeugen (z. B. „Fri 18 Dec 14:50 CET“)",
+          "provider_proxy": "Proxy für Verbindungen zum Anbieter (optional)"
         },
         "description": "Die EPG-Quellen (Reihenfolge, hinzufügen, an/aus) verwaltest du im Panel „EPG Hub“ in der Seitenleiste.",
         "data_description": {
@@ -64,9 +65,13 @@
           "fuzzy": "Auch Kanäle mit nur ähnlichem Namen zuordnen (z. B. andere Schreibweise).",
           "fuzzy_threshold": "Höher = strenger. 0,90 ist ein guter Standard.",
           "sports_enrich": "An OpenLigaDB/ESPN gehen nur Liga und Monat/Saison – keine Kanal- oder Zugangsdaten.",
-          "event_epg": "Für Event-/PPV-Kanäle ohne EPG Sendungen aus dem Termin im Kanalnamen erzeugen."
+          "event_epg": "Für Event-/PPV-Kanäle ohne EPG Sendungen aus dem Termin im Kanalnamen erzeugen.",
+          "provider_proxy": "HTTP-Proxy, z. B. das Gluetun-Add-on mit VPN: http://192.168.178.165:8888. Darüber laufen Anmeldung, Listen, Anbieter-EPG, Streams und Qualitätsmessung. Ist der Proxy nicht erreichbar, schlagen diese Abrufe fehl – nie ein stiller Rückfall auf den Heimanschluss. Leer = direkt."
         }
       }
+    },
+    "error": {
+      "invalid_proxy": "Ungültige Proxy-Adresse – erwartet http://host:port"
     }
   },
   "entity": {

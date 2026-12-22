@@ -54,7 +54,8 @@
           "fuzzy": "Enable fuzzy name matching",
           "fuzzy_threshold": "Fuzzy threshold (0.80–1.00)",
           "sports_enrich": "Add match pairings to sports titles (fixtures from OpenLigaDB and ESPN)",
-          "event_epg": "Build EPG for events/PPV from the channel name (e.g. “Fri 18 Dec 14:50 CET”)"
+          "event_epg": "Build EPG for events/PPV from the channel name (e.g. “Fri 18 Dec 14:50 CET”)",
+          "provider_proxy": "Proxy for connections to the provider (optional)"
         },
         "description": "Manage EPG sources (order, add, enable/disable) in the “EPG Hub” panel in the sidebar.",
         "data_description": {
@@ -64,9 +65,13 @@
           "fuzzy": "Also match channels whose names are only similar (e.g. different spelling).",
           "fuzzy_threshold": "Higher = stricter. 0.90 is a good default.",
           "sports_enrich": "Only league and month/season are sent to OpenLigaDB/ESPN – no channel or account data.",
-          "event_epg": "For event/PPV channels without EPG, build programmes from the date in the channel name."
+          "event_epg": "For event/PPV channels without EPG, build programmes from the date in the channel name.",
+          "provider_proxy": "HTTP proxy, e.g. the Gluetun add-on with VPN: http://192.168.178.165:8888. Login, lists, provider EPG, streams and quality checks use it. If the proxy is unreachable these requests fail – never a silent fallback to the home connection. Empty = direct."
         }
       }
+    },
+    "error": {
+      "invalid_proxy": "Invalid proxy address – expected http://host:port"
     }
   },
   "entity": {

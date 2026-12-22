@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.5.0] – 2026-12-22
+
+### Hinzugefügt
+- **Proxy für Verbindungen zum Anbieter** (Integrationsoptionen): Anmeldung, Listen, Anbieter-EPG, Streams und Qualitätsmessung laufen über einen HTTP-Proxy, z. B. das Gluetun-Add-on mit Proton VPN. Freie EPG-Quellen, Spielpläne, TMDB und Logos laufen weiter direkt. Ist der Proxy nicht erreichbar, schlagen die Abrufe fehl – es gibt keinen stillen Rückfall auf den Heimanschluss.
+
 ## [2.4.0] – 2026-12-22
 
 ### Hinzugefügt

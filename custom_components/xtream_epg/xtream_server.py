@@ -96,8 +96,8 @@ async def _play(request: web.Request, lu: Any, url: str) -> web.StreamResponse:
     if request.method == "HEAD":
         if request.path.startswith("/live/"):  # Live: nur pruefen, ob es den Sender gibt - keine Verbindung belegen
             return web.Response(status=200, headers=_HEADERS)
-        return await stream_proxy.head(lu._coord.session, request, url)  # noqa: SLF001
-    return await stream_proxy.relay(request, lu._coord.session, url, _base_url(request),  # noqa: SLF001
+        return await stream_proxy.head(lu._coord.provider_session, request, url)  # noqa: SLF001
+    return await stream_proxy.relay(request, lu._coord.provider_session, url, _base_url(request),  # noqa: SLF001
                                     stream_proxy.link_key(lu.password))
 
 
@@ -340,7 +340,7 @@ class HlsView(_Base):
         if hit is None:
             return web.Response(status=403, headers=_HEADERS)
         lu = lineups[hit[0]]
-        return await stream_proxy.relay(request, lu._coord.session, hit[1], _base_url(request),  # noqa: SLF001
+        return await stream_proxy.relay(request, lu._coord.provider_session, hit[1], _base_url(request),  # noqa: SLF001
                                         stream_proxy.link_key(lu.password))
 
 

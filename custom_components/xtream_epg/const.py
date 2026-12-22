@@ -17,6 +17,7 @@ OPT_FUZZY_THRESHOLD = "fuzzy_threshold"
 OPT_SOURCES = "sources"
 OPT_SPORTS = "sports_enrich"
 OPT_EVENT_EPG = "event_epg"
+OPT_PROVIDER_PROXY = "provider_proxy"  # HTTP-Proxy (z. B. Gluetun/VPN) fuer alle Verbindungen zum Anbieter
 
 DEFAULT_INTERVAL_HOURS = 12
 DEFAULT_DAYS_PAST = 1

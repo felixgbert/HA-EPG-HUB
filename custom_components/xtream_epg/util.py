@@ -39,6 +39,15 @@ def token_matches(expected: str, given: str) -> bool:
     return hmac.compare_digest(expected.encode("utf-8"), given.encode("utf-8", "replace"))
 
 
+def is_proxy_url(url: str) -> bool:
+    """HTTP-Proxy "http://host:port" (optional mit Benutzer:Passwort@) - aiohttp kann nur HTTP-Proxys."""
+    try:
+        p = urlparse(url)
+        return p.scheme == "http" and bool(p.hostname) and p.port is not None and p.path in ("", "/")
+    except ValueError:
+        return False
+
+
 def is_valid_source(line: str) -> bool:
     if line.startswith("/"):
         return True

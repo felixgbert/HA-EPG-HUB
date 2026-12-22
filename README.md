@@ -175,11 +175,11 @@ Aus der kompletten Xtream-Liste (z. B. 56.000 Sender) entsteht eine aufgeräumte
 
 **So funktioniert es:**
 * Listen (`player_api.php`) liefert Home Assistant. Film-, Serien- und Sendungs-Infos holt es beim Anbieter ab.
-* **Streams werden per Weiterleitung direkt beim Anbieter abgespielt** – sie laufen nicht durch Home Assistant und belasten den Raspberry Pi nicht.
-* 🔒 **Mit VPN:** Im Player die *externe* Adresse von Home Assistant eintragen (Nabu Casa oder eigene Domain). Die Streams laufen über das VPN des Players, die Listen holt Home Assistant von zu Hause. Erlaubt dein Anbieter nur eine IP gleichzeitig, kann das auffallen.
+* **Streams laufen über Home Assistant** (Panel: *Streams über Home Assistant leiten*), der Player sieht die Zugangsdaten deines Anbieters nicht. Ausgeschaltet wird per Weiterleitung direkt beim Anbieter abgespielt.
+* 🔒 **Mit VPN:** In den Integrationsoptionen unter *Proxy für Verbindungen zum Anbieter* einen HTTP-Proxy eintragen, z. B. das Gluetun-Add-on mit Proton VPN (`http://<ip-von-home-assistant>:8888`). Dann gehen Anmeldung, Listen, Anbieter-EPG und Streams über das VPN. Ist der Proxy aus, schlagen sie fehl, statt über den Heimanschluss zu laufen.
 * 🧩 **Browser-Player (z. B. IPTV Deck):** Die Schnittstelle sendet CORS-Header. Der Player bzw. sein Connector muss Home Assistant **und** den Server deines Anbieters erreichen dürfen.
 
-**Sicherheit:** Eigene, zufällige Zugangsdaten je Playlist (im Panel erneuerbar), Vergleich in konstanter Zeit, falsche Anmeldungen zählen für die IP-Sperre von Home Assistant (`ip_ban_enabled`). Ohne eingeschaltete Playlist antworten die Adressen nicht. Bei der Weiterleitung sieht der Player die Zugangsdaten deines Anbieters (sie stehen in der Stream-Adresse) – nur eigene Geräte verwenden.
+**Sicherheit:** Eigene, zufällige Zugangsdaten je Playlist (im Panel erneuerbar), Vergleich in konstanter Zeit, falsche Anmeldungen zählen für die IP-Sperre von Home Assistant (`ip_ban_enabled`). Ohne eingeschaltete Playlist antworten die Adressen nicht. Nur bei ausgeschalteter Durchleitung sieht der Player die Zugangsdaten deines Anbieters (sie stehen in der Stream-Adresse) – nur eigene Geräte verwenden.
 
 **Grenzen:** Ein Ausfall der besten Quelle wird erst beim nächsten Lauf bzw. nach einer Bildqualitäts-Prüfung umgangen, nicht während der Wiedergabe. Sender ohne zugeordnetes EPG bekommen das Kurz-EPG weiterhin vom Anbieter. Logos und die Logo-Verzeichnisse (einmal pro Woche, ca. 8 MB) lädt Home Assistant aus dem Internet; die Logos gehören ihren Sendern.
 

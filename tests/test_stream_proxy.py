@@ -89,3 +89,14 @@ def test_relay_end_to_end():
         await up_runner.cleanup()
 
     asyncio.run(main())
+
+
+def test_proxy_url_validation():
+    from xtream_epg.util import is_proxy_url
+    assert is_proxy_url("http://192.168.178.165:8888")
+    assert is_proxy_url("http://user:pw@gluetun:8888/")
+    assert not is_proxy_url("https://192.168.178.165:8888")  # aiohttp: nur HTTP-Proxys
+    assert not is_proxy_url("socks5://host:1080")
+    assert not is_proxy_url("http://host")  # Port fehlt
+    assert not is_proxy_url("http://host:8888/pfad")
+    assert not is_proxy_url("192.168.178.165:8888")

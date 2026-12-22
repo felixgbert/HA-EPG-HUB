@@ -18,8 +18,9 @@ from .const import (
     CONF_PASSWORD, CONF_SERVER, CONF_TOKEN, CONF_USERNAME, DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_PAST,
     DEFAULT_FUZZY, DEFAULT_FUZZY_THRESHOLD, DEFAULT_INTERVAL_HOURS, DOMAIN, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY, OPT_FUZZY_THRESHOLD,
     OPT_INTERVAL_HOURS, OPT_SOURCES, OPT_USE_PROVIDER_EPG, DEFAULT_SPORTS, OPT_SPORTS, DEFAULT_EVENT_EPG, OPT_EVENT_EPG,
+    OPT_PROVIDER_PROXY,
 )
-from .util import is_valid_source
+from .util import is_proxy_url, is_valid_source
 from .xtream import XtreamAuthError, XtreamClient, XtreamError, normalize_server
 
 
@@ -122,9 +123,14 @@ class XtreamEpgOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         # Quellen werden im Panel "EPG Hub" verwaltet (Reihenfolge, an/aus, hinzufuegen).
         # Alte Schluessel bleiben erhalten, damit die einmalige Uebernahme nicht verloren geht.
+        errors: dict[str, str] = {}
         if user_input is not None:
-            keep = {k: v for k, v in self.config_entry.options.items() if k in (OPT_SOURCES, OPT_USE_PROVIDER_EPG)}
-            return self.async_create_entry(data={**keep, **user_input})
+            proxy = str(user_input.get(OPT_PROVIDER_PROXY) or "").strip()
+            if proxy and not is_proxy_url(proxy):
+                errors[OPT_PROVIDER_PROXY] = "invalid_proxy"
+            else:
+                keep = {k: v for k, v in self.config_entry.options.items() if k in (OPT_SOURCES, OPT_USE_PROVIDER_EPG)}
+                return self.async_create_entry(data={**keep, **user_input, OPT_PROVIDER_PROXY: proxy})
         o = self.config_entry.options
 
         def num(lo: float, hi: float, step: float = 1) -> NumberSelector:
@@ -138,5 +144,6 @@ class XtreamEpgOptionsFlow(OptionsFlow):
             vol.Required(OPT_FUZZY_THRESHOLD, default=o.get(OPT_FUZZY_THRESHOLD, DEFAULT_FUZZY_THRESHOLD)): num(0.8, 1.0, 0.01),
             vol.Required(OPT_SPORTS, default=o.get(OPT_SPORTS, DEFAULT_SPORTS)): BooleanSelector(),
             vol.Required(OPT_EVENT_EPG, default=o.get(OPT_EVENT_EPG, DEFAULT_EVENT_EPG)): BooleanSelector(),
+            vol.Optional(OPT_PROVIDER_PROXY, default=o.get(OPT_PROVIDER_PROXY, "")): TextSelector(),
         })
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

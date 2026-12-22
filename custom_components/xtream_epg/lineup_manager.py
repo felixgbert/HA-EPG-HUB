@@ -974,7 +974,8 @@ class Lineup:
             f"- Event-Filter: {cfg['event_filter']} (weggelassen: "
             f"{', '.join(f'{k} {n}' for k, n in sorted(self.event_drops.items(), key=lambda kv: -kv[1])) or '–'})"
             f" · TMDB: {self._tmdb_text()}"
-            f" · Streams über HA: {cfg['proxy']} · stündlicher Abgleich: {cfg['hourly']} (zuletzt: {self._coord.light_info()})",
+            f" · Streams über HA: {cfg['proxy']} · Anbieter über Proxy: {'ja' if self._coord.provider_proxy else 'nein'}"
+            f" · stündlicher Abgleich: {cfg['hourly']} (zuletzt: {self._coord.light_info()})",
             f"- Lieblings-Sport: {', '.join(NAMES.get(f, f) for f in cfg['favorites']) or '–'}",
             f"- Anpassungen: {len(cfg['renames'])} umbenannt, {len(cfg['moves'])} verschoben, {len(cfg['hidden'])} "
             f"Sender und {len(cfg['hidden_groups'])} Gruppen ausgeblendet, {len(cfg['logos'])} eigene Logos, "

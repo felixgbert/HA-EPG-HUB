@@ -20,7 +20,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.network import NoURLAvailableError, get_url
@@ -33,7 +33,7 @@ from .const import (
     CONF_PASSWORD, CONF_SERVER, CONF_TOKEN, CONF_USERNAME, DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_PAST,
     DEFAULT_FUZZY, DEFAULT_FUZZY_THRESHOLD, DEFAULT_INTERVAL_HOURS, DEFAULT_SOURCES,
     DEFAULT_EVENT_EPG, DEFAULT_SPORTS, DEFAULT_USE_PROVIDER_EPG, DOMAIN, HTTP_HEADERS, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY,
-    OPT_FUZZY_THRESHOLD, OPT_INTERVAL_HOURS, OPT_EVENT_EPG, OPT_SOURCES, OPT_SPORTS, OPT_USE_PROVIDER_EPG, SIGNAL_STATUS,
+    OPT_FUZZY_THRESHOLD, OPT_INTERVAL_HOURS, OPT_EVENT_EPG, OPT_PROVIDER_PROXY, OPT_SOURCES, OPT_SPORTS, OPT_USE_PROVIDER_EPG, SIGNAL_STATUS,
 )
 from . import autosources
 from .engine import run_build
@@ -92,8 +92,14 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=timedelta(hours=float(entry.options.get(OPT_INTERVAL_HOURS, DEFAULT_INTERVAL_HOURS))),
         )
         self._session = async_get_clientsession(hass)
+        # Alles, was zum Anbieter geht (Anmeldung, Listen, Anbieter-EPG, Streams, Qualitaetsmessung), auf Wunsch
+        # ueber einen HTTP-Proxy (z. B. Gluetun mit VPN). Fest in der Session: ohne Proxy geht nichts raus - ist
+        # das VPN aus, scheitern die Abrufe, statt still ueber den Heimanschluss zu laufen.
+        self.provider_proxy = str(entry.options.get(OPT_PROVIDER_PROXY) or "").strip()
+        self._provider_session = async_create_clientsession(
+            hass, auto_cleanup=False, proxy=self.provider_proxy) if self.provider_proxy else self._session
         self.client = XtreamClient(
-            self._session, entry.data[CONF_SERVER], entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD]
+            self._provider_session, entry.data[CONF_SERVER], entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD]
         )
         self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self._lock = asyncio.Lock()
@@ -138,6 +144,15 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @property
     def session(self) -> aiohttp.ClientSession:
         return self._session
+
+    @property
+    def provider_session(self) -> aiohttp.ClientSession:
+        """Session fuer Verbindungen zum Anbieter (mit Proxy, falls eingestellt)."""
+        return self._provider_session
+
+    async def async_close(self) -> None:
+        if self._provider_session is not self._session and not self._provider_session.closed:
+            await self._provider_session.close()
 
     # ---------- Persistenz ----------
     async def async_load(self) -> None:
@@ -563,7 +578,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Ein Download-Versuch -> "ok" (neu geladen) oder "unchanged" (HTTP 304, Cache ist aktuell)."""
         # credentialed=True (Provider-URL mit Passwort): Redirects nur auf denselben Host
         resp = await get_safe(
-            self._session, url, same_host_only=credentialed, headers={**HTTP_HEADERS, **cond},
+            self._provider_session if credentialed else self._session, url, same_host_only=credentialed, headers={**HTTP_HEADERS, **cond},
             timeout=aiohttp.ClientTimeout(total=1800, sock_read=120),
         )
         async with resp:

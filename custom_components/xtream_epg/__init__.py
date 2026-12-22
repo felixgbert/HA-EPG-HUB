@@ -8,8 +8,8 @@ import voluptuous as vol
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE, Platform
+from homeassistant.core import Event, HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
@@ -102,6 +102,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         store["view"] = True
 
     coordinator = XtreamEpgCoordinator(hass, entry)
+    # Eigene Proxy-Session (Verbindungen zum Anbieter) beim Beenden von HA schliessen
+    async def _close(_event: Event) -> None:
+        await coordinator.async_close()
+
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_CLOSE, _close))
     await coordinator.async_load()
     store["coordinators"][entry.entry_id] = coordinator
 
@@ -127,6 +132,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[DOMAIN]["coordinators"].pop(entry.entry_id, None)
         if coord is not None:
             await coord.async_flush()
+            await coord.async_close()
     elif coord is not None:
         coord.resume()  # Entladen gescheitert: Coordinator laeuft weiter, Builds duerfen nicht abbrechen
     return ok
