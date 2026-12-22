@@ -93,10 +93,58 @@ def test_relay_end_to_end():
 
 def test_proxy_url_validation():
     from xtream_epg.util import is_proxy_url
-    assert is_proxy_url("http://192.168.178.165:8888")
+    assert is_proxy_url("http://192.168.1.10:8888")
     assert is_proxy_url("http://user:pw@gluetun:8888/")
-    assert not is_proxy_url("https://192.168.178.165:8888")  # aiohttp: nur HTTP-Proxys
+    assert not is_proxy_url("https://192.168.1.10:8888")  # aiohttp: nur HTTP-Proxys
     assert not is_proxy_url("socks5://host:1080")
     assert not is_proxy_url("http://host")  # Port fehlt
     assert not is_proxy_url("http://host:8888/pfad")
-    assert not is_proxy_url("192.168.178.165:8888")
+    assert not is_proxy_url("192.168.1.10:8888")
+
+
+def test_relay_retries_busy_provider(monkeypatch):
+    """Konto mit einer Verbindung: direkt nach dem Senderwechsel meldet der Anbieter kurz 460 - HA versucht es
+    erneut statt dem Player einen Fehler zu geben; bleibt es belegt, kommt der Status durch."""
+    monkeypatch.setattr(P, "BUSY_RETRY", (0.01, 0.01, 0.01))
+
+    async def main():
+        calls = {"n": 0}
+
+        async def busy_then_ok(request):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                return web.Response(status=460)
+            return web.Response(body=b"y" * 5000, content_type="video/mp2t")
+
+        async def always_busy(request):
+            return web.Response(status=460)
+
+        up = web.Application()
+        up.router.add_get("/live/1.ts", busy_then_ok)
+        up.router.add_get("/live/2.ts", always_busy)
+        up_runner = web.AppRunner(up)
+        await up_runner.setup()
+        site = web.TCPSite(up_runner, "127.0.0.1", 0)
+        await site.start()
+        up_port = site._server.sockets[0].getsockname()[1]
+        async with aiohttp.ClientSession() as session:
+            async def proxy(request):
+                return await P.relay(request, session, f"http://127.0.0.1:{up_port}{request.path}", "http://ha", KEY)
+
+            px = web.Application()
+            px.router.add_get("/{tail:.*}", proxy)
+            px_runner = web.AppRunner(px)
+            await px_runner.setup()
+            psite = web.TCPSite(px_runner, "127.0.0.1", 0)
+            await psite.start()
+            base = f"http://127.0.0.1:{psite._server.sockets[0].getsockname()[1]}"
+            async with aiohttp.ClientSession() as client:
+                async with client.get(f"{base}/live/1.ts") as r:
+                    assert r.status == 200 and len(await r.read()) == 5000
+                assert calls["n"] == 3
+                async with client.get(f"{base}/live/2.ts") as r:
+                    assert r.status == 460
+            await px_runner.cleanup()
+        await up_runner.cleanup()
+
+    asyncio.run(main())

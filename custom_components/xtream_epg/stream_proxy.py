@@ -22,7 +22,13 @@ import aiohttp
 from aiohttp import web
 
 _LOGGER = logging.getLogger(__name__)
-CHUNK = 64 * 1024
+# Grosser Lesepuffer: Anbieter liefern Live-TV in Schueben (ein Segment auf einmal). Mit dem aiohttp-Standard (64 KB)
+# drosselt Home Assistant die Verbindung per TCP, statt den Schub aufzunehmen - der Player bekommt Daten spaeter.
+READ_BUFSIZE = 1024 * 1024
+# "Verbindung belegt" (viele Konten erlauben nur eine): beim Senderwechsel zaehlt der Anbieter die alte Verbindung
+# noch kurz mit. Kurz erneut versuchen, statt dem Player sofort einen Fehler zu geben.
+BUSY_STATUS = {429, 458, 460, 509}
+BUSY_RETRY = (0.6, 1.0, 1.5, 2.0, 2.5)  # Sekunden, zusammen etwa 7,6 s
 MAX_PLAYLIST = 2 * 1024 * 1024  # HLS-Listen sind wenige KB
 LINK_TTL = 12 * 3600  # so lange gelten umgeschriebene Segment-Adressen
 # kein Gesamt-Timeout: ein Live-Stream laeuft stundenlang; nur Verbindungsaufbau und Stillstand begrenzen
@@ -98,13 +104,32 @@ def _is_playlist(resp: aiohttp.ClientResponse) -> bool:
     return "mpegurl" in ctype or resp.url.path.lower().endswith(".m3u8")
 
 
+def _gone(request: web.Request) -> bool:
+    transport = request.transport
+    return transport is None or transport.is_closing()
+
+
+async def _open(request: web.Request, session: aiohttp.ClientSession, url: str,
+                headers: dict[str, str]) -> aiohttp.ClientResponse:
+    """GET beim Anbieter; ist die Verbindung "belegt", kurz warten und erneut - nur solange der Player wartet."""
+    for delay in (*BUSY_RETRY, None):
+        resp = await session.get(url, headers=headers, timeout=TIMEOUT, allow_redirects=True,
+                                 read_bufsize=READ_BUFSIZE)
+        if resp.status not in BUSY_STATUS or delay is None or _gone(request):
+            return resp
+        resp.close()
+        _LOGGER.debug("Anbieter meldet belegt (HTTP %s) - neuer Versuch in %.1f s", resp.status, delay)
+        await asyncio.sleep(delay)
+    raise AssertionError("unreachable")
+
+
 async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, base: str,
                 key: bytes) -> web.StreamResponse:
     """Abruf beim Anbieter und Weitergabe an den Player. Bricht der Player ab, wird die Verbindung zum Anbieter
     sofort geschlossen (viele Konten erlauben nur eine Verbindung - der naechste Sender soll gleich starten)."""
     headers = {h: request.headers[h] for h in _REQ_HEADERS if h in request.headers}
     try:
-        resp = await session.get(url, headers=headers, timeout=TIMEOUT, allow_redirects=True)
+        resp = await _open(request, session, url, headers)
     except (aiohttp.ClientError, asyncio.TimeoutError) as err:
         _LOGGER.debug("Stream nicht erreichbar: %s", type(err).__name__)
         return web.Response(status=502, text="Anbieter nicht erreichbar", headers=CORS)
@@ -124,7 +149,7 @@ async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, 
         out = web.StreamResponse(status=resp.status, headers={**CORS, **passed})
         await out.prepare(request)
         try:
-            async for chunk in resp.content.iter_chunked(CHUNK):
+            async for chunk in resp.content.iter_any():  # alles, was da ist, sofort weiter - kein Warten auf Blockgroesse
                 await out.write(chunk)
             await out.write_eof()
         except (ConnectionResetError, aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):

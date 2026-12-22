@@ -2117,4 +2117,5 @@ class XtreamEpgPanel extends HTMLElement {
   }
 }
 
-customElements.define("xtream-epg-panel", XtreamEpgPanel);
+// Nach einem Update laedt der Browser das Skript unter neuer Versions-Adresse erneut: zweites define() wuerde werfen.
+if (!customElements.get("xtream-epg-panel")) customElements.define("xtream-epg-panel", XtreamEpgPanel);

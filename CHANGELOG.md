@@ -2,6 +2,16 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.6.3] – 2026-12-22
+
+### Behoben
+- **Streams über HA ruckeln weniger:** Home Assistant nimmt die Daten vom Anbieter mit 1 MB Lesepuffer an (vorher 64 KB) und reicht sie sofort weiter. Live-TV kommt in Schüben; mit dem kleinen Puffer hat HA den Anbieter per TCP gebremst, und die Lücken beim Player wurden länger.
+- **Senderwechsel bei Konten mit nur einer Verbindung:** Meldet der Anbieter direkt nach dem Wechsel noch „belegt“ (HTTP 460/458/509/429), versucht HA es bis zu etwa 8 s lang erneut, statt dem Player sofort einen Fehler zu geben – nur solange der Player noch wartet.
+- Panel: nach einem Update kein Skriptfehler „xtream-epg-panel has already been used“ mehr im HA-Protokoll.
+
+### Sicherheit
+- Hilfetexte nennen eine neutrale Beispieladresse statt einer echten LAN-Adresse.
+
 ## [2.6.2] – 2026-12-22
 
 ### Behoben
