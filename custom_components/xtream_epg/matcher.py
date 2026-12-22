@@ -522,6 +522,7 @@ class Group:
     override: str | None = None  # gesetzte manuelle Zuordnung (auch wenn in keiner Quelle gefunden)
     shift: int = 0  # Sekunden: zeitversetzter Sender ("ATV +6H") nutzt das EPG des Hauptsenders, verschoben
     hint: str = ""  # Land, mit dem gesucht wurde (Laenderpruefung der Kandidaten)
+    fast: bool = False  # FAST-/Streaming-Sender (Prime, Joyn, Pluto ...): auslaendisches EPG bei exaktem Treffer ok
 
     def add(self, c: Cand) -> None:
         old = self.cands.get(c.key)

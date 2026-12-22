@@ -11,8 +11,10 @@ from __future__ import annotations
 import re
 import unicodedata
 from functools import lru_cache
+from datetime import datetime
 from typing import Any
 
+from .events import drop_reason
 from .lineup_rules import (
     BRACKET_WORDS, BRANDS, CANON, COUNTRY_WORDS, EVENTS_GROUP, FALLBACK_GROUP, QUALITY_WORDS, TAIL_WORDS, VOD_BRANDS, VOD_LANG,
     VOD_LANG_WORDS, ADULT_RE, TOP, SPORT_RE, SPORT_GROUPS, TOP_GROUP, SPORT_GROUP, LOOP_RE, ALIASES, CAT_GENRE_WORDS,
@@ -355,8 +357,12 @@ def merge_old_genres(cfg: dict[str, Any]) -> None:
 
 def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, rows: dict[str, str],
                epg_has: set[str], quality: dict[str, dict[str, Any]], cfg: dict[str, Any], ids: dict[str, int],
-               cat_ids: dict[str, int], counts: dict[str, dict[str, int]] | None = None) -> dict[str, Any]:
+               cat_ids: dict[str, int], counts: dict[str, dict[str, int]] | None = None,
+               now: datetime | None = None, tz: str = "Europe/Berlin",
+               run_names: dict[str, str] | None = None) -> dict[str, Any]:
     """rows: Stream-ID -> EPG-Kanal-ID aus dem letzten Lauf; epg_has: EPG-Kanal-IDs mit Sendungen.
+    now/tz: Event-Filter (beendet, leere Slots, Platzhalter, > 7 Tage voraus) und EPG aus dem Event-Namen;
+    run_names: Stream-ID -> Name beim letzten Lauf (Event umbenannt -> dessen EPG ist veraltet).
     counts: EPG-Kanal-ID -> {Wettbewerb: Uebertragungen} (rights.scan_epg) fuer die Sortierung nach Favoriten."""
     countries = [str(c) for c in cfg.get("countries") or []]
     wanted = set(countries)
@@ -377,6 +383,8 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
     top_add, top_del = set(cfg.get("top_add") or []), set(cfg.get("top_del") or [])
     regions = set(cfg.get("regions") or [])  # leer = alle
     region_counts: dict[str, int] = {}
+    event_drops: dict[str, int] = {}
+    ev_filter = now is not None and cfg.get("event_filter", True)
     stable_id, stable_cat = _Ids(ids), _Ids(cat_ids)
 
     found: dict[str, int] = {}
@@ -407,6 +415,11 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         if kind == "event" and "|" not in name and "ppv" not in text.split() and brand(cc, text) \
                 and not _EVENT_CAT_RE.search(cat_names.get(cat, "").lower()):
             kind = "channel"
+        if kind == "event" and ev_filter:
+            why = drop_reason(name, now, tz)
+            if why:
+                event_drops[why] = event_drops.get(why, 0) + 1
+                continue
         # Events/PPV wechseln taeglich den Namen - nicht zusammenfassen
         top = None if kind == "event" else top_index(cc, text)
         alias = None if kind == "event" or top is not None else alias_name(cc, text)
@@ -466,6 +479,11 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         label = group_names.get(label, label)
         outs = [rows.get(str(s.get("id")), "") for s in srcs]
         epg = next((o for o in outs if o and o in epg_has), next((o for o in outs if o), ""))
+        has_epg = epg in epg_has
+        if entry["kind"] == "event" and now is not None and not (
+                has_epg and (run_names or {}).get(str(best.get("id"))) == raw_name):
+            # neues oder umbenanntes Event: EPG aus dem aktuellen Namen (Playlist-EPG), nicht das vom letzten Lauf
+            epg, has_epg = f"ev.{best.get('id')}", True
         q = quality.get(str(best.get("id"))) or {}
         g = groups.setdefault(label, {"label": label, "cc": cc, "channels": [], "auto": auto_label == label,
                                       "events": 0, "limited": cc not in full})
@@ -473,11 +491,12 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         g["channels"].append({
             "key": key, "id": stable_id(key), "name": name, "auto_name": auto_name, "rank": rank, "text": entry["text"],
             "src": [s.get("id") for s in srcs], "src_names": [s.get("name") or "" for s in srcs[:5]],
-            "icon": next((s.get("icon") for s in srcs if s.get("icon")), ""), "epg": epg, "has_epg": epg in epg_has,
+            "icon": next((s.get("icon") for s in srcs if s.get("icon")), ""), "epg": epg, "has_epg": has_epg,
             "q": q.get("q") or claimed(raw_name) or (claimed(name) if key in renames else None),
             "measured": bool(q.get("q")),
             "arch": int(best.get("arch") or 0), "archd": int(best.get("archd") or 0),
             "hidden": key in hidden, "moved": key in moves, "ev": entry["kind"] == "event", "top": in_top,
+            **({"raw": raw_name} if entry["kind"] == "event" else {}),
         })
 
     # Favoriten: Sportsender nach dem Anbieter sortieren, der die liebsten Wettbewerbe zeigt
@@ -523,10 +542,10 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
             num += 1
             name = with_quality(c["name"], c["q"], c["measured"]) if tag else c["name"]
             live.append({"num": num, "id": c["id"], "key": c["key"], "name": name, "cat": cid, "icon": c["icon"],
-                         "ev": c["ev"],
+                         "ev": c["ev"], **({"raw": c["raw"]} if "raw" in c else {}),
                          "epg": c["epg"], "src": c["src"], "arch": c["arch"], "archd": c["archd"]})
     return {"categories": live_cats, "streams": live, "groups": ordered, "countries": found, "rights": rights,
-            "regions": region_counts}
+            "regions": region_counts, "event_drops": event_drops}
 
 
 def _vod_brand(name: str) -> tuple[str, int] | None:

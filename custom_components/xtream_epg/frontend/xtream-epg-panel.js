@@ -1036,7 +1036,7 @@ class XtreamEpgPanel extends HTMLElement {
     const act = t.dataset.lu;
     const key = t.closest("[data-key]")?.dataset.key;
     const label = t.closest("[data-group]")?.dataset.group;
-    if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247" || act === "no_replay") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
+    if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247" || act === "no_replay" || act === "event_filter" || act === "hourly") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
     else if (act === "top_count") this._luCall({ type: "xtream_epg/lineup/config", top_count: parseInt(t.value, 10) });
     else if (act === "logo_style") this._luCall({ type: "xtream_epg/lineup/config", logo_style: t.value });
     else if (act === "fav-add") {
@@ -1134,7 +1134,7 @@ class XtreamEpgPanel extends HTMLElement {
       + (chosen.length ? ` · ${cfg.top_count || 100} Top-Sender` : "");
     const favNames = Object.fromEntries((lu.catalog || []).map((x) => [x.key, x.name]));
     const favSum = (cfg.favorites || []).map((k) => favNames[k] || k).join(" › ") || "keine – Sportsender nach Anbieter";
-    const lookSum = [cfg.logo_style === "transparent" ? "Logos freigestellt" : "Logos als Kachel", cfg.quality_tag ? "Qualität im Namen" : "", cfg.no_247 ? "ohne 24/7" : "mit 24/7", cfg.no_replay !== false ? "ohne Replays" : ""].filter(Boolean).join(" · ");
+    const lookSum = [cfg.logo_style === "transparent" ? "Logos freigestellt" : "Logos als Kachel", cfg.quality_tag ? "Qualität im Namen" : "", cfg.no_247 ? "ohne 24/7" : "mit 24/7", cfg.no_replay !== false ? "ohne Replays" : "", cfg.event_filter !== false ? "nur aktuelle Events" : ""].filter(Boolean).join(" · ");
     const accessSum = pl.access?.count ? `zuletzt abgerufen ${rel(pl.access.last)}` : "noch von keinem Player abgerufen";
     el.innerHTML = `<h2>Kuratierte Playlist ${st.running ? `<span class="pill run">${esc(st.detail || "Läuft")}</span>` : st.error ? `<span class="pill bad">Fehler</span>` : `<span class="pill ok">Aktiv</span>`}</h2>
       ${st.error ? `<div class="err">${esc(st.error)} – Details im Tab Debug.</div>` : ""}
@@ -1184,6 +1184,8 @@ class XtreamEpgPanel extends HTMLElement {
         <label class="l-check"><input type="checkbox" data-lu="quality_tag" ${cfg.quality_tag ? "checked" : ""}/> Gemessene Qualität im Namen (SD, HD, FHD, 4K)</label>
         <label class="l-check"><input type="checkbox" data-lu="no_247" ${cfg.no_247 ? "checked" : ""}/> 24/7-Kanäle weglassen</label>
         <label class="l-check"><input type="checkbox" data-lu="no_replay" ${cfg.no_replay !== false ? "checked" : ""}/> Replays weglassen (Bundesliga Replay, LaLiga Replay …)</label>
+        <label class="l-check"><input type="checkbox" data-lu="event_filter" ${cfg.event_filter !== false ? "checked" : ""}/> Nur aktuelle Events (ohne beendete, leere Slots und Events mehr als 7 Tage voraus)</label>
+        <label class="l-check"><input type="checkbox" data-lu="hourly" ${cfg.hourly !== false ? "checked" : ""}/> Stündlich neue Events vom Anbieter holen (nur Senderliste, kein EPG-Lauf)</label>
       </div>`)}
       ${sec("measure", "Bildqualität", `${fmt(m.done || 0)} von ${fmt(m.total || 0)} gemessen${qs.running ? " · misst gerade" : ""}`, `
       <div class="hint" style="margin:0 0 8px">Nur gemessene Qualität kommt in den Namen – die Angabe des Anbieters stimmt oft nicht. Gemessen wird die beste Quelle jedes festen Senders; eine Ersatzquelle nur, wenn sie mehr verspricht oder die beste nicht läuft. Events und ausgeblendete Gruppen bleiben außen vor – mit 📏 an einer Gruppe misst du nur diese. Die Messung belegt deine Verbindung zum Anbieter; bereits Gemessenes wird nicht wiederholt.</div>
@@ -1668,7 +1670,7 @@ class XtreamEpgPanel extends HTMLElement {
         return `<tr class="src-row ${c.enabled ? "" : "off"}" data-id="${esc(c.id)}">
           <td class="num muted">${i + 1}</td>
           <td><input type="checkbox" data-act="toggle" ${c.enabled ? "checked" : ""} title="Quelle verwenden" aria-label="${esc(c.name)} verwenden" /></td>
-          <td><b>${esc(c.name)}</b><div class="small muted">${esc(c.display)}</div>
+          <td><b>${esc(c.name)}</b>${c.auto ? ` <span class="pill" title="Automatisch hinzugefügt: bleibt, wenn sie mindestens 5 Sendern als einzige Quelle EPG liefert">${c.trial ? "automatisch · im Test" : "automatisch"}</span>` : ""}<div class="small muted">${esc(c.display)}</div>
             ${r && r.error ? `<div class="small ${r.status === "failed" ? "err" : "c-warn"}">${esc(r.error)}</div>` : ""}</td>
           <td><span class="pill ${cls}">${esc(label)}</span></td>
           <td class="num opt">${r ? fmt(r.channels) : "–"}</td>

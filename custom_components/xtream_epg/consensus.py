@@ -454,12 +454,15 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     # Gleiches Programm aus fremdem Land ("Cartoonito.hu" neben "Cartoonito.de") bestaetigt nur - geschrieben wird
     # es nicht, sonst stehen ungarische Titel im deutschen EPG, wenn die fremde Quelle die hoehere Prioritaet hat
     domestic = [c for c in winner if not c.foreign]
-    if not domestic and not international(winner):
+    exact = [c for c in winner if c.method in ("id", "name")] if group.fast else []
+    if not domestic and not international(winner) and not exact:
         # Nur ein anderes Land kennt den Sender ("DE: Sky Sport NFL" -> "Sky Sports NFL" UK, "DE: E!" -> E! USA):
         # fast immer ein anderes Programm. Lieber kein EPG als ein falsches - manuell zuordnen geht weiterhin.
+        # Ausnahme FAST-Sender ("DE: Prime: Crime Time", Joyn, Pluto): dieselben Kanaele laufen weltweit mit
+        # demselben Programm - bei exakt gleichem Namen oder gleicher ID passt das EPG des anderen Landes.
         rejected += [(c, "foreign_only") for c in live]
         return Decision([], rejected, "foreign", (0, 0))
-    usable = domestic or winner
+    usable = domestic or (winner if international(winner) else exact)
     rejected += [(c, "foreign") for c in winner if c not in usable]
     chosen: list[Cand] = []
     for si in sorted({c.source_idx for c in usable}):

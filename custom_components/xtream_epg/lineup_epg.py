@@ -21,7 +21,7 @@ from xml.sax.saxutils import escape, quoteattr
 from defusedxml import ElementTree as DET
 
 from .scan import ChannelFilter, Utf8Reader, scan_programmes, tag_times
-from .xmltv import GZIP_LEVEL, open_xml, parse_time, xml_text
+from .xmltv import GZIP_LEVEL, _xmltv_time, open_xml, parse_time, xml_text
 
 _HEAD = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub (Playlist)">\n'
 DESC_MAX = 2000
@@ -30,8 +30,24 @@ DESC_MAX = 2000
 Index = dict[str, array]  # EPG-ID (klein) -> flach [Start, Ende, Position, Laenge, Start, ...] (wenig Speicher)
 
 
-def write(src: str, dst: str, channels: list[tuple[str, str, str]]) -> Index:
+def _programme(cid: str, item: tuple) -> bytes:
+    """Selbst erzeugte Sendung (Event-Name): (start, stop, titel, untertitel, beschreibung[, kategorie])."""
+    start, stop, title, sub, desc, *rest = item
+    parts = [f'<programme start="{_xmltv_time(start)}" stop="{_xmltv_time(stop)}" channel={quoteattr(xml_text(cid))}>',
+             f'<title lang="de">{escape(xml_text(title))}</title>']
+    if sub:
+        parts.append(f'<sub-title lang="de">{escape(xml_text(sub))}</sub-title>')
+    if desc:
+        parts.append(f'<desc lang="de">{escape(xml_text(desc))}</desc>')
+    if rest and rest[0]:
+        parts.append(f'<category lang="de">{escape(xml_text(rest[0]))}</category>')
+    return ("".join(parts) + "</programme>").encode()
+
+
+def write(src: str, dst: str, channels: list[tuple[str, str, str]],
+          extra: dict[str, list[tuple]] | None = None) -> Index:
     """channels: [(EPG-Kanal-ID, Name, Logo-URL)] in Playlist-Reihenfolge, jede ID einmal.
+    extra: EPG-Kanal-ID -> selbst erzeugte Sendungen (Events aus dem aktuellen Namen).
     Schreibt dst und dst.gz (aiohttp liefert die .gz-Datei aus, wenn der Player gzip versteht) und gibt den Index
     zurueck (Zeiten als Unix-Sekunden)."""
     ids = {cid.lower(): cid for cid, _, _ in channels}
@@ -65,6 +81,12 @@ def write(src: str, dst: str, channels: list[tuple[str, str, str]]) -> Index:
                         rows.setdefault(key, []).append(
                             (int(start.timestamp()), int((stop or start).timestamp()), pos, len(block)))
                         out(block + b"\n")
+            for cid, items in (extra or {}).items():
+                for item in items:
+                    block = _programme(cid, item)
+                    rows.setdefault(cid.lower(), []).append(
+                        (int(item[0].timestamp()), int(item[1].timestamp()), pos, len(block)))
+                    out(block + b"\n")
             out(b"</tv>\n")
         os.replace(gz_tmp, dst + ".gz")
         os.replace(tmp, dst)

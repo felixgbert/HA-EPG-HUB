@@ -22,7 +22,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
@@ -35,6 +35,7 @@ from .const import (
     DEFAULT_EVENT_EPG, DEFAULT_SPORTS, DEFAULT_USE_PROVIDER_EPG, DOMAIN, HTTP_HEADERS, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY,
     OPT_FUZZY_THRESHOLD, OPT_INTERVAL_HOURS, OPT_EVENT_EPG, OPT_SOURCES, OPT_SPORTS, OPT_USE_PROVIDER_EPG, SIGNAL_STATUS,
 )
+from . import autosources
 from .engine import run_build
 from .matcher import normalize
 from .net import InvalidDownload, ResponseTooLarge, check_xmltv, get_safe, is_transient
@@ -58,6 +59,7 @@ PROVIDER_ID = "provider"
 RETRY_DELAYS = (5, 30)  # Sekunden vor dem 2. und 3. Download-Versuch (nur bei voruebergehenden Fehlern)
 FAILURES_FOR_ISSUE = 3  # so viele fehlgeschlagene Laeufe in Folge -> Hinweis unter Einstellungen -> Reparaturen
 STALE_TEMP_SECONDS = 3600  # verwaiste Temp-Dateien (Absturz waehrend eines Laufs) nach 1 h loeschen
+LIGHT_INTERVAL = timedelta(hours=1)  # stuendlicher Abgleich der Senderliste (nur Playlist, kein EPG-Lauf)
 
 
 class BuildCancelled(Exception):
@@ -129,6 +131,9 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._t_run = 0.0
         self._t_stage = 0.0
         self._stage_times: dict[str, float] = {}
+        self._unsub_hourly: CALLBACK_TYPE | None = None
+        self.auto: dict[str, Any] = autosources.empty_state()  # automatische EPG-Quellen (Tests, Sperren, Log)
+        self.light: dict[str, Any] = {}  # letzter stuendlicher Abgleich der Senderliste (Debug-Report)
 
     @property
     def session(self) -> aiohttp.ClientSession:
@@ -145,6 +150,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.overrides = stored.get("overrides", {})
         self.sources = stored.get("sources") or self._sources_from_options()
         self.excluded_categories = set(stored.get("excluded_categories", []))
+        self.auto = {**autosources.empty_state(), **(stored.get("auto") or {})}
         self.data = stored.get("stats") or {}
         self.account = stored.get("account") or {}
         await self.quality.async_load()
@@ -172,7 +178,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return {"channels": self.channels, "categories": self.categories, "overrides": self.overrides,
                 "account": self.account,
                 "sources": self.sources, "excluded_categories": sorted(self.excluded_categories),
-                "stats": self.data}
+                "stats": self.data, "auto": self.auto}
 
     def _save(self) -> None:
         self._store.async_delay_save(self._snapshot, 5)
@@ -214,7 +220,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 url = s["url"]
                 out.append({"id": s["id"], "kind": "local" if url.startswith("/") else "url",
-                            "name": names[s["id"]], "display": redact_url(url), "enabled": s["enabled"]})
+                            "name": names[s["id"]], "display": redact_url(url), "enabled": s["enabled"],
+                            "auto": bool(s.get("auto")), "trial": url in self.auto["trials"]})
         return out
 
     async def async_add_source(self, url: str) -> None:
@@ -279,10 +286,14 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._unsub_start:
             self._unsub_start()
             self._unsub_start = None
+        if self._unsub_hourly:
+            self._unsub_hourly()
+            self._unsub_hourly = None
 
     def resume(self) -> None:
         """Entladen ist fehlgeschlagen - Coordinator bleibt aktiv."""
         self._cancel.clear()
+        self._start_hourly()
 
     def config_signature(self) -> str:
         """Fingerabdruck aller Einstellungen, die das Ergebnis beeinflussen (nicht der URL-Token)."""
@@ -320,6 +331,50 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _go()
 
             self._unsub_start = async_at_started(self.hass, _started)
+        self._start_hourly()
+
+    @callback
+    def _start_hourly(self) -> None:
+        if self._unsub_hourly is None:
+            self._unsub_hourly = async_track_time_interval(self.hass, self._hourly_tick, LIGHT_INTERVAL)
+
+    @callback
+    def _hourly_tick(self, _now: Any = None) -> None:
+        self.config_entry.async_create_background_task(self.hass, self.async_light_refresh(), "xtream_epg_hourly")
+
+    async def async_light_refresh(self) -> None:
+        """Stuendlich nur die Senderliste abgleichen und die Playlist neu bauen - kein EPG-Lauf. Neue Events
+        und frisch belegte Slots erscheinen so binnen einer Stunde, beendete verschwinden; ihr EPG kommt aus dem
+        aktuellen Namen. Laeuft gerade ein Lauf (oder steht einer an), entfaellt der Abgleich."""
+        lu = self.lineup
+        if not (lu.cfg["enabled"] and lu.cfg.get("hourly", True)) or self._lock.locked() or self._queued:
+            return
+        last = dt_util.parse_datetime(str((self.data or {}).get("last_update") or ""))
+        if last is not None and dt_util.utcnow() - last < LIGHT_INTERVAL / 2:
+            return  # der Lauf hat die Liste gerade erst geholt
+        t0 = time.monotonic()
+        async with self._lock:
+            try:
+                changed = await self._fetch_channels(progress=False)
+            except XtreamError as err:  # auch Anmeldefehler: der naechste volle Lauf meldet sie richtig
+                self.light = {"time": dt_util.utcnow().isoformat(timespec="seconds"),
+                              "error": self._scrub(describe_error(err))}
+                _LOGGER.debug("Stuendlicher Abgleich: Senderliste nicht abrufbar (%s)", describe_error(err))
+                return
+            if changed:
+                self._save()
+        await lu.async_rebuild()  # auch unveraendert: beendete Events fallen nach Zeit heraus
+        self.light = {"time": dt_util.utcnow().isoformat(timespec="seconds"), "changed": changed,
+                      "channels": len(self.channels), "s": round(time.monotonic() - t0, 1)}
+
+    def light_info(self) -> str:
+        info = self.light
+        if not info:
+            return "noch nicht"
+        if info.get("error"):
+            return f"{info['time']} fehlgeschlagen: {info['error']}"
+        return (f"{info['time']}, {info['channels']} Kanäle, {'geändert' if info['changed'] else 'unverändert'}, "
+                f"{info['s']} s")
 
     # ---------- Status / Fortschritt (Panel) ----------
     @callback
@@ -683,32 +738,13 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._set_progress("playlist", 0, "Kanalliste vom Anbieter laden")
         await self.fetch_account()
         try:
-            raw = await self.client.live_streams()
+            await self._fetch_channels()
         except XtreamAuthError as err:
             raise ConfigEntryAuthFailed from err
         except XtreamError as err:
             if not self.channels:
                 raise UpdateFailed(f"Playlist nicht abrufbar: {describe_error(err)}") from None
             _LOGGER.warning("Playlist nicht abrufbar (%s) - nutze gespeicherte Kanalliste", describe_error(err))
-        else:
-            self.channels = [
-                {"id": s.get("stream_id"), "name": s.get("name") or "",
-                 "epg": s.get("epg_channel_id") or "", "icon": s.get("stream_icon") or "",
-                 "cat": str(s.get("category_id") or ""),
-                 "arch": _int(s.get("tv_archive")), "archd": _int(s.get("tv_archive_duration"))}
-                for s in raw if isinstance(s, dict)
-            ]
-            self._fresh_channels = True
-            self._set_progress("playlist", 0.6, "Kategorien laden", {"run": {"channels": len(self.channels)}})
-            try:
-                cats = await self.client.live_categories()
-            except XtreamError as err:
-                _LOGGER.warning("Kategorien nicht abrufbar (%s)", describe_error(err))
-            else:
-                self.categories = [
-                    [str(c.get("category_id") or ""), str(c.get("category_name") or "")]
-                    for c in cats if isinstance(c, dict)
-                ]
 
         # Spielplaene parallel zu den Downloads laden (beides wartet nur aufs Netz)
         fixtures_task: asyncio.Task | None = None
@@ -720,6 +756,71 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         finally:
             if fixtures_task is not None and not fixtures_task.done():
                 fixtures_task.cancel()
+
+    def _auto_sources(self, stats: dict[str, Any]) -> None:
+        """Nach einem erfolgreichen Lauf: Testquellen bewerten, neue fuer die groessten Luecken eintragen
+        (getestet im naechsten regulaeren Lauf - kein zusaetzlicher Download jetzt)."""
+        try:
+            self.auto, sources, changed = autosources.step(
+                self.auto, self.sources, stats, dt_util.utcnow(), MAX_SOURCES, lambda: secrets.token_hex(6),
+                prefer=set(self.lineup.cfg["full"]) if self.lineup.cfg["enabled"] else set())
+        except Exception:  # noqa: BLE001 - die Automatik darf den Lauf nie scheitern lassen
+            _LOGGER.exception("Automatische Quellen: Fehler bei der Auswertung")
+            return
+        if changed:
+            self.sources = sources
+            async_dispatcher_send(self.hass, self.signal)
+            for item in self.auto["log"][-autosources.TRIALS_PER_RUN * 2:]:
+                if item["time"] == self.auto["log"][-1]["time"]:
+                    _LOGGER.info("Automatische EPG-Quelle %s: %s (%s)", item["action"],
+                                 redact_url(item["url"]), item["why"])
+
+    def auto_sources_text(self) -> str:
+        """Abschnitt fuer den Debug-Report: was die Automatik wann und warum getan hat."""
+        st = self.auto
+        out = ["", "## Automatische EPG-Quellen", ""]
+        names = self._source_names()
+        active = [s for s in self.sources if s.get("auto")]
+        out.append(f"- Aktiv: {len(active)} (davon im Test: {len(st['trials'])}) · gesperrt: {len(st['blocked'])}"
+                   f" · Schwelle: mindestens {autosources.MIN_KEEP} Sender, die nur dort EPG haben")
+        for s in active:
+            own = next((x.get("exclusive") for x in (self.data or {}).get("sources") or []
+                        if x.get("id") == s["id"]), None)
+            state = "Test seit " + st["trials"][s["url"]]["since"] if s["url"] in st["trials"] else "behalten"
+            out.append(f"  - {names.get(s['id'], '?')}: {state}, zuletzt {own if own is not None else '–'} "
+                       f"Sender nur hieraus")
+        if st["log"]:
+            out.append("- Verlauf (neueste zuletzt):")
+            out += [f"  - {e['time']} {e['action']}: {redact_url(e['url'])} – {e['why']}" for e in st["log"][-15:]]
+        else:
+            out.append("- Verlauf: noch nichts getan")
+        return "\n".join(out) + "\n"
+
+    async def _fetch_channels(self, progress: bool = True) -> bool:
+        """Senderliste und Kategorien vom Anbieter (XtreamError, wenn die Senderliste fehlt) -> geaendert?"""
+        raw = await self.client.live_streams()
+        channels = [
+            {"id": s.get("stream_id"), "name": s.get("name") or "",
+             "epg": s.get("epg_channel_id") or "", "icon": s.get("stream_icon") or "",
+             "cat": str(s.get("category_id") or ""),
+             "arch": _int(s.get("tv_archive")), "archd": _int(s.get("tv_archive_duration"))}
+            for s in raw if isinstance(s, dict)
+        ]
+        changed = channels != self.channels
+        self.channels = channels
+        self._fresh_channels = True
+        if progress:
+            self._set_progress("playlist", 0.6, "Kategorien laden", {"run": {"channels": len(self.channels)}})
+        try:
+            cats = await self.client.live_categories()
+        except XtreamError as err:
+            _LOGGER.warning("Kategorien nicht abrufbar (%s)", describe_error(err))
+        else:
+            categories = [[str(c.get("category_id") or ""), str(c.get("category_name") or "")]
+                          for c in cats if isinstance(c, dict)]
+            changed = changed or categories != self.categories
+            self.categories = categories
+        return changed
 
     async def _fetch_fixtures(self, days_past: int, days_ahead: int) -> dict | None:
         now = dt_util.utcnow()
@@ -815,6 +916,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             times[cur] = round(times.get(cur, 0.0) + time.monotonic() - self._t_stage, 1)
         stats["stage_seconds"] = times
         self.data = stats
+        self._auto_sources(stats)
         self._save()
         await self.async_update_storage()
         _LOGGER.info("EPG fertig: %s%% Abdeckung (%s Kanaele, %s Programme)",

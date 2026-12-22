@@ -309,3 +309,40 @@ def undated_programmes(ev: Event, now: datetime, lo: datetime, hi: datetime, spo
         out.append((t, min(t + EVENT_LENGTH, end), title, sub, desc, sport))
         t += EVENT_LENGTH
     return out
+
+
+EVENT_AHEAD = timedelta(days=7)  # Events weiter in der Zukunft erst spaeter in die Playlist
+_DONE_STATUS = {"ended", "finished"}
+
+
+def drop_reason(name: str, now: datetime, local: str = "Europe/Berlin", ahead: timedelta = EVENT_AHEAD) -> str:
+    """Warum ein Event-Kanal nicht in die Playlist gehoert ("" = behalten): Termin vorbei, "ENDED", Platzhalter
+    (2098-12-31), leerer Slot (kein Termin und keine Paarung - "DE: DYN PPV 4") oder mehr als `ahead` entfernt.
+    Wird der Slot spaeter belegt, nimmt ihn der naechste (stuendliche) Abgleich wieder auf."""
+    ev, why = parse_event(name, now, local)
+    if ev is None:
+        if why == "kein Termin im Namen":
+            prepared, channel = _prepare(name)
+            status = _segments(prepared, None, channel)[0]
+            if status in _DONE_STATUS:
+                return "beendet"
+            return "" if parse_undated(name) is not None else "leerer Slot"
+        return "Platzhalter" if why.startswith("Platzhalter") else "leerer Slot"
+    if ev.status in _DONE_STATUS or ev.start + EVENT_LENGTH <= now:
+        return "beendet"
+    if ev.start - now > ahead:
+        return "mehr als 7 Tage voraus"
+    return ""
+
+
+def name_programmes(name: str, now: datetime, local: str = "Europe/Berlin", sport: str = "",
+                    league: str = "") -> list[tuple]:
+    """EPG eines Event-Kanals allein aus seinem (aktuellen) Namen - fuer die Playlist zwischen zwei Laeufen."""
+    lo, hi = now - timedelta(hours=EVENT_LENGTH.total_seconds() // 3600), now + EVENT_AHEAD + timedelta(days=1)
+    ev, why = parse_event(name, now, local)
+    if ev is not None:
+        return programmes(ev, lo, hi, local, sport, league)
+    if why != "kein Termin im Namen":
+        return []
+    ev = parse_undated(name)
+    return undated_programmes(ev, now, lo, hi, sport, league) if ev is not None else []

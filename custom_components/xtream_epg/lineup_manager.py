@@ -20,19 +20,21 @@ from homeassistant.util import dt as dt_util
 from yarl import URL
 
 from . import lineup_epg, logos
+from .events import name_programmes
 from .const import DOMAIN, HTTP_HEADERS
 from .lineup import build_live, build_vod, country_categories, merge_old_genres
 from .lineup_rules import EVENTS_PREFIX, GENRES, REGIONS, TOP, TOP_COUNT, VOD_LANG
 from .net import get_safe, is_internal_host, read_limited
 from .quality import RANK, claimed
 from .quality_check import PAUSE
+from .sports import guess_sport, league_from_text
 from .rights import COMPETITIONS, MAX_FAVORITES, NAMES, family, scan_epg
 from .util import describe_error
 from .xtream import XtreamError
 
 # Hochzaehlen, wenn sich die Regeln fuer Namen/Gruppen aendern: nach einem Update baut HA die Playlist
 # dann beim Start aus den gespeicherten Listen neu, statt bis zum naechsten EPG-Lauf den alten Stand zu zeigen.
-RULES_VERSION = 10
+RULES_VERSION = 11
 
 if TYPE_CHECKING:
     from .coordinator import XtreamEpgCoordinator
@@ -56,6 +58,8 @@ DEFAULTS: dict[str, Any] = {
     "top_count": TOP_COUNT,  # so viele Sender der Rangliste kommen in "Top-Sender"
     "top_add": [], "top_del": [],  # eigene Top-Sender / aus den Top-Sendern genommen (Schluessel)
     "regions": [],  # Regionalsender nur dieser Regionen (lineup_rules.REGIONS); leer = alle
+    "event_filter": True,  # beendete Events, leere Slots, Platzhalter und Events > 7 Tage voraus weglassen
+    "hourly": True,  # stuendlich die Senderliste abgleichen (neue Events, umbenannte Slots), ohne EPG-Lauf
 }
 REMEASURE_AFTER = timedelta(days=1)  # fehlgeschlagene Messungen fruehestens dann wiederholen
 MAX_NAME = 120
@@ -99,13 +103,20 @@ def _write_bytes(path: str, data: bytes) -> None:
             os.remove(tmp)
 
 
-def _report_links(path: str) -> tuple[dict[str, str], set[str]]:
-    """Stream-ID -> EPG-Kanal-ID und die EPG-Kanaele mit Sendungen aus dem letzten Lauf."""
+def _report_links(path: str) -> tuple[dict[str, str], set[str], dict[str, str]]:
+    """Stream-ID -> EPG-Kanal-ID, die EPG-Kanaele mit Sendungen und Stream-ID -> Name, alles vom letzten Lauf."""
     report = _read(path) or {}
-    rows = {str(r.get("sid")): r.get("out") or "" for r in report.get("channels") or [] if isinstance(r, dict)}
+    items = [r for r in report.get("channels") or [] if isinstance(r, dict)]
+    rows = {str(r.get("sid")): r.get("out") or "" for r in items}
+    names = {str(r.get("sid")): r.get("name") or "" for r in items}
     has = {out for out, e in (report.get("epg") or {}).items()
            if isinstance(e, dict) and (sum((e.get("p") or {}).values()) > 0 or e.get("g"))}
-    return rows, has
+    return rows, has, names
+
+
+def _event_items(name: str, now: Any, tz: str) -> list[tuple]:
+    league, sport = league_from_text(name)
+    return name_programmes(name, now, tz, sport or guess_sport(name), league)
 
 
 def _merge_counts(*parts: dict[str, int]) -> dict[str, int]:
@@ -156,7 +167,7 @@ class Lineup:
         self._epg_sig: tuple | None = None
         self._counts: tuple[float | None, dict[str, dict[str, int]]] = (None, {})
         # Zuordnung aus dem letzten Lauf (Bericht ~10 MB): nur neu lesen, wenn es einen neuen Lauf gab
-        self._links: tuple[float | None, tuple[dict[str, str], set[str]]] = (None, ({}, set()))
+        self._links: tuple[float | None, tuple[dict[str, str], set[str], dict[str, str]]] = (None, ({}, set(), {}))
         # Sender-Schluessel -> {"c": Kandidaten-Adressen, "f": Datei, "t": letzter Versuch}
         self.logo_map: dict[str, dict[str, Any]] = {}
         self._logo_index: dict[str, Any] | None = None
@@ -167,6 +178,7 @@ class Lineup:
         self.vod_error: str | None = None
         self.build_error: str | None = None
         self.epg_stats: dict[str, Any] = {}
+        self.event_drops: dict[str, int] = {}  # Events, die der Filter beim letzten Bau weggelassen hat
         self.logo_stats: dict[str, Any] = {}
         self.vod_failed: list[str] = []
 
@@ -348,10 +360,13 @@ class Lineup:
             r_mtime = None
         if r_mtime is None or self._links[0] != r_mtime:
             self._links = (r_mtime, _report_links(coord.report_path))
-        rows, has = self._links[1]
+        rows, has, run_names = self._links[1]
         cfg = self.cfg  # "nicht ins EPG" im Tab Kanaele blendet keine Sender aus der Playlist aus
         live = build_live(coord.channels, coord.categories, rows=rows, epg_has=has, quality=coord.quality.results,
-                          cfg=cfg, ids=self.ids, cat_ids=self.cat_ids, counts=self._sport_counts())
+                          cfg=cfg, ids=self.ids, cat_ids=self.cat_ids, counts=self._sport_counts(),
+                          now=dt_util.utcnow(), tz=self._hass.config.time_zone or "Europe/Berlin",
+                          run_names=run_names)
+        self.event_drops = live["event_drops"]
         self._attach_logos(live)
         vod, series = self._build_vod()
         preview = {
@@ -418,13 +433,23 @@ class Lineup:
             if epg and epg.lower() not in channels:
                 icon = f"{self.base_url}/xtream_epg_logo/{s['logo']}" if self.base_url and s.get("logo") else ""
                 channels[epg.lower()] = (epg, s["name"], icon)
-        sig = (mtime, tuple(channels.values()))
+        # Events ohne aktuelles EPG vom Lauf: Sendungen aus dem Namen (aendert sich stuendlich mit dem Abgleich)
+        events = tuple(sorted({(s["epg"], s["raw"]) for s in streams
+                               if s.get("ev") and s.get("raw") and str(s.get("epg") or "").startswith("ev.")}))
+        hour = int(time.time() // 3600) if events else 0  # Events ohne Termin: Bloecke ab der vollen Stunde
+        sig = (mtime, tuple(channels.values()), events, hour)
         if sig == self._epg_sig and os.path.isfile(self.epg_path):
             return
         t0 = time.monotonic()
-        self.epg_index = lineup_epg.write(src, self.epg_path, list(channels.values()))
+        now, tz = dt_util.utcnow(), self._hass.config.time_zone or "Europe/Berlin"
+        extra = {}
+        for epg, raw in events:
+            items = _event_items(raw, now, tz)
+            if items:
+                extra[epg] = items
+        self.epg_index = lineup_epg.write(src, self.epg_path, list(channels.values()), extra)
         self._epg_sig = sig
-        self.epg_stats = {"channels": len(channels), "with_programmes": len(self.epg_index),
+        self.epg_stats = {"channels": len(channels), "events_named": len(extra), "with_programmes": len(self.epg_index),
                           "programmes": sum(len(v) // 4 for v in self.epg_index.values()),
                           "mb": round(os.path.getsize(self.epg_path) / 1048576, 1),
                           "written": dt_util.utcnow().isoformat(timespec="seconds")}
@@ -697,9 +722,9 @@ class Lineup:
             c = self.cfg
             return (c["enabled"], list(c["countries"]), c["movies"], c["series"], list(c["full"]), c["quality_tag"],
                     list(c["vod"]), c["no_247"], list(c["vod_langs"]), list(c["drop_genres"]), list(c["favorites"]),
-                    c["logo_style"], c["no_replay"], c["top_count"], list(c["regions"]))
+                    c["logo_style"], c["no_replay"], c["top_count"], list(c["regions"]), c["event_filter"])
         old = snap()
-        for key in ("enabled", "movies", "series", "quality_tag", "no_247", "no_replay"):
+        for key in ("enabled", "movies", "series", "quality_tag", "no_247", "no_replay", "event_filter", "hourly"):
             if key in changes:
                 self.cfg[key] = bool(changes[key])
         for key in ("countries", "full", "vod"):
@@ -874,6 +899,9 @@ class Lineup:
             f"- Top-Sender: {cfg['top_count']} aus der Rangliste, {len(cfg['top_add'])} dazu, {len(cfg['top_del'])} "
             f"herausgenommen · Replays weglassen: {cfg['no_replay']} · Regionen: {', '.join(cfg['regions']) or 'alle'}"
             f" (gefunden: {', '.join(f'{k or 'ohne'} {n}' for k, n in sorted(preview.get('regions', {}).items())) or '–'})",
+            f"- Event-Filter: {cfg['event_filter']} (weggelassen: "
+            f"{', '.join(f'{k} {n}' for k, n in sorted(self.event_drops.items(), key=lambda kv: -kv[1])) or '–'})"
+            f" · stündlicher Abgleich: {cfg['hourly']} (zuletzt: {self._coord.light_info()})",
             f"- Lieblings-Sport: {', '.join(NAMES.get(f, f) for f in cfg['favorites']) or '–'}",
             f"- Anpassungen: {len(cfg['renames'])} umbenannt, {len(cfg['moves'])} verschoben, {len(cfg['hidden'])} "
             f"Sender und {len(cfg['hidden_groups'])} Gruppen ausgeblendet, {len(cfg['logos'])} eigene Logos, "
@@ -895,7 +923,8 @@ class Lineup:
             "",
             "### EPG der Playlist",
             f"- Feste Sender mit EPG: {len(fixed) - len(no_epg)} von {len(fixed)}",
-            f"- Playlist-EPG: {e.get('channels', '–')} Kanäle, {e.get('with_programmes', '–')} mit Sendungen, "
+            f"- Playlist-EPG: {e.get('channels', '–')} Kanäle, {e.get('with_programmes', '–')} mit Sendungen "
+            f"(davon {e.get('events_named', 0)} Events aus dem aktuellen Namen), "
             f"{e.get('programmes', '–')} Sendungen, {e.get('mb', '–')} MB (geschrieben {e.get('written', '–')})"
             if e else "- Playlist-EPG: in dieser Sitzung noch nicht geschrieben (unverändert oder erster Lauf)",
         ]

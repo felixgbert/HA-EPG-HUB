@@ -2,6 +2,15 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.3.0] – 2026-12-22
+
+### Hinzugefügt
+- **Stündlicher Abgleich der Senderliste** (Standard an): Home Assistant holt jede Stunde nur die Live-Senderliste vom Anbieter und baut die Playlist neu – ohne EPG-Lauf. Neue Events und frisch belegte Slots erscheinen so binnen einer Stunde, auch wenn der volle Lauf nur alle 12 oder 24 Stunden kommt.
+- **EPG für Events direkt aus dem aktuellen Namen:** neue oder umbenannte Event-Kanäle bekommen ihr EPG im Playlist-EPG sofort aus dem Kanalnamen (Titel, Beginn, Sportart), nicht mehr erst beim nächsten Lauf.
+- **Nur aktuelle Events** (Standard an): beendete Events („ENDED“, Termin vorbei), Platzhalter-Termine (2098-12-31), leere Slots ohne Termin und ohne Paarung („DE: DYN PPV 4“) und Events mehr als 7 Tage voraus bleiben draußen. Wird ein Slot belegt, ist er nach dem nächsten Abgleich wieder da.
+- **Automatische EPG-Quellen:** nach jedem Lauf testet EPG Hub im Hintergrund freie Quellen für die größten Lücken (zuerst in den komplett übernommenen Ländern). Eine Testquelle bleibt, wenn sie mindestens 5 Sendern als einzige Quelle EPG liefert; sonst wird sie wieder entfernt und 30 Tage nicht erneut versucht. Höchstens 2 neue Tests je Lauf und 8 automatische Quellen. Im Quellen-Tab als „automatisch“ markiert; wer eine davon deaktiviert oder löscht, übernimmt sie. Der Debug-Report listet, welche Quelle wann und warum hinzugefügt oder entfernt wurde.
+- **FAST-Sender mit ausländischem EPG:** Prime-, Joyn-, Pluto-, Samsung-, Rakuten-, Roku-, Plex-Kanäle u. a. laufen weltweit mit demselben Programm – bei exakt gleichem Namen oder gleicher ID wird jetzt auch das EPG eines anderen Landes genutzt, wenn es keine heimische Quelle gibt.
+
 ## [2.2.0] – 2026-12-22
 
 ### Hinzugefügt

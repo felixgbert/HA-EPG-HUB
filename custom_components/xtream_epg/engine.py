@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -28,6 +29,9 @@ _LOGGER = logging.getLogger(__name__)
 # (Phase, Anteil 0..1, Text[, Live-Zaehler fuers Panel])
 Progress = Callable[..., None]
 MAX_SUGGEST = 30000
+# FAST-/Streaming-Dienste: dieselben Kanaele weltweit mit gleichem Programm (auslaendisches EPG bei exaktem Treffer)
+FAST_RE = re.compile(r"\b(?:prime(?: video)?|joyn|pluto(?: ?tv)?|samsung(?: tv plus)?|rakuten|roku|tubi|plex|xumo|"
+                     r"freevee|lg channels|fast|wedo ?tv)\b")
 
 
 def run_build(
@@ -137,6 +141,11 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
         provider, indexes, overrides, bool(opts.get("fuzzy", True)), float(opts.get("fuzzy_threshold", 0.9)),
         kinds=kinds, junk=junk_ids, prefer=prefer,
     )
+    for n, gi in enumerate(assign):  # FAST-Sender: Kategorie oder Name nennt den Dienst
+        ch = channels[included[n]]
+        if not groups[gi].fast and FAST_RE.search(plain_text(f"{cat_names.get(str(ch.get('cat') or ''), '')} "
+                                                             f"{ch.get('name') or ''}")):
+            groups[gi].fast = True
     lap("match")
     prog("match", 1.0, "", {"run": {"groups": len(groups), "candidates": sum(len(g.cands) for g in groups)}})
 
@@ -231,9 +240,13 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
 
     # 6. Statistik + Report
     matched_per_source = Counter(c.source_idx for oc in out_channels for c in oc.cands)
+    # Kanaele, die nur diese Quelle mit EPG versorgt (fuer automatische Quellen: bringt sie etwas Neues?)
+    only_source = Counter(next(iter(ids)) for oc in out_channels
+                          if oc.id in build["with_epg"] and len(ids := {c.source_idx for c in oc.cands}) == 1)
     for i, st in enumerate(src_stats):
         st["programmes_used"] = build["per_source"].get(i, 0)
         st["matched"] = matched_per_source.get(i, 0)
+        st["exclusive"] = only_source.get(i, 0)
         why_count = Counter(why for d in decisions for c, why in d.rejected if c.source_idx == i)
         st["empty_hits"] = why_count.get("empty", 0)
         st["placeholder_hits"] = why_count.get("placeholder", 0)
