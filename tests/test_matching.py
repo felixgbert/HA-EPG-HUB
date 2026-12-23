@@ -1266,3 +1266,18 @@ def test_uhd_channel_is_its_own_channel(tmp_path):
     _, rep = build(tmp_path, [prov], [chan(1, "UK: ITV 1 ᴴᴰ"), chan(2, "IT: SKY SPORT ITALIA")])
     got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
     assert got == {"UK: ITV 1 ᴴᴰ": ["itv1.uk"], "IT: SKY SPORT ITALIA": []}
+
+
+def test_provider_id_of_other_channel_is_ignored(tmp_path):
+    """Echte Anbieterdaten: "SkySport1.de" steht auch bei "DE: SKY SPORT AUSTRIA 1 HEVC" und "DE: SKY SPORT BUNDESLIGA
+    1 HEVC". Die freie Quelle fuehrt Sky Sport 1, Sky Sport Austria 1 und Sky Sport Bundesliga 1 als verschiedene
+    Kanaele -> die ID gilt dort nicht, der Name entscheidet. Sky Sport 1 behaelt seine ID."""
+    src = xmltv({"SkySport1.de": "Sky Sport 1", "SkySportAustria1.de": "Sky Sport Austria 1",
+                 "SkySportBundesliga1.de": "Sky Sport Bundesliga 1"},
+                {"SkySport1.de": SPORT, "SkySportAustria1.de": COOKING, "SkySportBundesliga1.de": SPORT[::-1]})
+    _, rep = build(tmp_path, [src], [chan(1, "DE: SKY SPORT 1 HD", "SkySport1.de"),
+                                     chan(2, "DE: SKY SPORT AUSTRIA 1 HEVC", "SkySport1.de"),
+                                     chan(3, "DE: SKY SPORT BUNDESLIGA 1 HEVC", "SkySport1.de")])
+    got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
+    assert got == {"DE: SKY SPORT 1 HD": ["SkySport1.de"], "DE: SKY SPORT AUSTRIA 1 HEVC": ["SkySportAustria1.de"],
+                   "DE: SKY SPORT BUNDESLIGA 1 HEVC": ["SkySportBundesliga1.de"]}

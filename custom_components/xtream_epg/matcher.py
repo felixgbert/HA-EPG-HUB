@@ -84,6 +84,28 @@ def less_specific_id(key: str, epg_id: str) -> bool:
     m = re.search(r"\d+$", key or "")
     local = re.sub(r"[^a-z0-9]", "", (epg_id or "").split(".")[0].lower())
     return bool(m and local) and not re.search(r"\d", local) and key.startswith(local) and len(key) > len(local)
+
+
+def id_names_other_channel(key: str, epg_id: str, sources: list[SourceIndex]) -> bool:
+    """Anbieter-ID nennt einen anderen Sender als der Name: "DE: SKY SPORT BUNDESLIGA 1 HEVC" und "DE: SKY SPORT
+    AUSTRIA 1 HEVC" tragen beide "SkySport1.de". Erkennbar daran, dass freie Quellen beide Namen als verschiedene
+    Kanaele fuehren (ID-Name und Sendername nie beim selben Kanal). Dann gilt der Name - die Suche findet ihn."""
+    local = name_keys(epg_id.rsplit(".", 1)[0] if "." in epg_id else epg_id)
+    lk = local[0] if local else ""
+    if not key or not lk or lk == key or len(lk) < 4:
+        return False
+    seen = False
+    for s in sources:
+        if getattr(s, "provider", False):
+            continue
+        a, b = s.names.get(key), s.names.get(lk)
+        if a and b:
+            if set(a) & set(b):
+                return False  # derselbe Kanal unter beiden Namen ("Pro7" = "ProSieben")
+            seen = True
+    return seen
+
+
 # Hochgestellte/kleine Zusatz-Tags der Anbieter (ᴿᴬᵂ, ᴴᴰ, ⁶⁰ᶠᵖˢ, ⱽᴵᴾ, ᶜᶦᵗʸ) - nie Teil des Sendernamens
 _SUP_RANGES = ((0x02B0, 0x02FF), (0x1D2C, 0x1D6A), (0x1D78, 0x1D78), (0x1D9B, 0x1DBF), (0x2070, 0x209F),
                (0x2C7C, 0x2C7D), (0xA770, 0xA770), (0xA7F8, 0xA7F9), (0x00B2, 0x00B3), (0x00B9, 0x00B9))
@@ -517,6 +539,7 @@ class SourceIndex:
     countries: dict[str, str] = field(default_factory=dict)    # id -> Land aus dem Anzeigenamen ("[CZ]")
     default_country: str = ""  # Land der Quelle, wenn IDs/Namen keins nennen (infer_source_countries)
     weak: dict[str, set[str]] = field(default_factory=dict)  # Schluessel -> IDs, die ihn nur als Variante tragen
+    provider: bool = False  # Anbieter-EPG: Anzeigenamen sind Sendernamen des Anbieters, keine unabhaengige Angabe
 
 
 @dataclass
@@ -684,6 +707,8 @@ def find_candidates(
         key = keys[0] if keys else ""
         if epg_l and less_specific_id(key, epg_l) and any(k in s.names for s in sources for k in keys):
             epg_raw = epg_l = ""  # "DAZN BAR 1" mit ID "DAZN.de": der Name ("DAZN1.de") ist genauer
+        elif epg_l and kind == "channel" and id_names_other_channel(key, epg_l, sources):
+            epg_raw = epg_l = ""  # "SKY SPORT AUSTRIA 1" mit ID "SkySport1.de": die ID gehoert einem anderen Sender
         if "." in epg_l:
             keys += [k for k in name_keys(epg_l.rsplit(".", 1)[0]) if k not in keys]
         keys += [k for k in callsign_keys(ch.name) if k not in keys]  # US-Lokalsender

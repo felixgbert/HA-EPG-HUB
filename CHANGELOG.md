@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.7.2] – 2026-12-23
+
+### Behoben
+- **Falsche EPG-IDs des Anbieters werden erkannt:** Der Anbieter vergibt „SkySport1.de“ auch an „DE: SKY SPORT BUNDESLIGA 1 HEVC“ und „DE: SKY SPORT AUSTRIA 1 HEVC“ – so mischte sich das Programm von Sky Sport Austria 1 in Sky Sport Bundesliga 1. Führen freie Quellen den Namen aus der ID und den Sendernamen als verschiedene Kanäle, gilt die ID für diesen Sender nicht; der Name entscheidet. Sender, deren ID stimmt (Sky Sport 1), behalten sie.
+
 ## [2.7.1] – 2026-12-23
 
 ### Behoben

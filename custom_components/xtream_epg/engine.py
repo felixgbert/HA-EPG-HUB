@@ -114,6 +114,7 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
     for i, src in enumerate(sources):
         prog("index", i / len(sources), src["name"], {"step": [i + 1, len(sources)], "source_channels": src_channels})
         idx = index_source(src["path"], i, src["name"])
+        idx.provider = src.get("kind") == "provider"
         src_channels += len(idx.ids)
         indexes.append(idx)
         src_stats.append({**{k: v for k, v in src.items() if k != "path"}, "channels": len(idx.ids),
