@@ -1,4 +1,4 @@
-// Xtream EPG Hub – Seitenleisten-Panel (ohne Build-Schritt, reines Web-Component)
+// Xtream IPTV Hub – Seitenleisten-Panel (ohne Build-Schritt, reines Web-Component)
 
 const METHOD = { override: "Manuell", id: "EPG-ID", name: "Name", variant: "Namensvariante", fuzzy: "Ähnlich" };
 const STAGE = {
@@ -61,7 +61,23 @@ const CC_NAME = {
   id: "Indonesien", au: "Australien", nz: "Neuseeland", za: "Südafrika", afr: "Afrika", asia: "Asien",
   nordic: "Skandinavien", lu: "Luxemburg", lt: "Litauen", lv: "Lettland", ee: "Estland", am: "Armenien",
 };
-const ccName = (cc) => CC_NAME[cc] || cc.toUpperCase();
+// Uebrige Laenderkuerzel (JP, KR, VN ...): deutscher Name vom Browser, sonst das Kuerzel
+let REGION_NAMES = null;
+try {
+  REGION_NAMES = new Intl.DisplayNames(["de"], { type: "region" });
+} catch (e) {
+  REGION_NAMES = null;
+}
+const regionName = (cc) => {
+  if (!REGION_NAMES || !/^[a-z]{2}$/i.test(cc)) return "";
+  try {
+    const n = REGION_NAMES.of(cc.toUpperCase());
+    return n && n.toUpperCase() !== cc.toUpperCase() ? n : "";
+  } catch (e) {
+    return "";
+  }
+};
+const ccName = (cc) => CC_NAME[cc] || regionName(cc) || cc.toUpperCase();
 const LANG_NAME = {
   DE: "Deutsch", EN: "Englisch", ES: "Spanisch", FR: "Französisch", IT: "Italienisch", TR: "Türkisch", PT: "Portugiesisch",
   NL: "Niederländisch", PL: "Polnisch", AR: "Arabisch", IN: "Indisch", LATAM: "Latino", NORDIC: "Skandinavisch",
@@ -69,9 +85,14 @@ const LANG_NAME = {
   RU: "Russisch", AL: "Albanisch", EX: "Ex-Jugoslawien", BG: "Bulgarisch", HU: "Ungarisch", KU: "Kurdisch", IR: "Persisch",
   IL: "Hebräisch", PH: "Philippinisch", AFR: "Afrika", ASIA: "Asiatisch", PK: "Pakistanisch", SO: "Somali", BE: "Belgien",
   MT: "Maltesisch", CZ: "Tschechisch", SK: "Slowakisch", HR: "Kroatisch", UA: "Ukrainisch", BR: "Brasilianisch",
+  LA: "Lateinamerika (LA)", JP: "Japanisch", CN: "Chinesisch", KR: "Koreanisch", BN: "Bengalisch", QC: "Québec (Französisch)",
+  AF: "Afghanisch (Dari/Paschtu)", TH: "Thailändisch", VN: "Vietnamesisch", ID: "Indonesisch", MY: "Malaiisch",
+  XX: "Andere Schrift (Arabisch, Kyrillisch …)",
 };
-const langName = (l) => LANG_NAME[l] || l;
+// Unbekanntes Kuerzel: Land dazuschreiben, damit klar ist, was gemeint ist ("Japan (JP)")
+const langName = (l) => LANG_NAME[l] || (regionName(l) ? `${regionName(l)} (${l})` : l);
 const L_ROWS = 400;
+const SRC_MAX = 30; // Quellen hoechstens (wie MAX_SOURCES im Backend)
 const Q_MAX = 500; // Sender pro Prüfung (wie MAX_CHECK im Backend)
 const Q_ROWS = 300;
 const Q_VERDICT = {
@@ -451,7 +472,7 @@ class XtreamEpgPanel extends HTMLElement {
       return;
     }
     if (!this._entries.length) {
-      this._fatal("Keine Playlist eingerichtet. Einstellungen → Geräte & Dienste → Xtream EPG Hub hinzufügen.");
+      this._fatal("Keine Playlist eingerichtet. Einstellungen → Geräte & Dienste → Xtream IPTV Hub hinzufügen.");
       return;
     }
     const saved = localStorage.getItem("xtream_epg_entry");
@@ -603,7 +624,7 @@ class XtreamEpgPanel extends HTMLElement {
       <style>${STYLES}</style>
       <div class="toolbar">
         <span id="menu"></span>
-        <div class="title">EPG Hub</div>
+        <div class="title">IPTV Hub</div>
         <select id="entry" hidden aria-label="Playlist wählen"></select>
         <button id="refresh" disabled title="Senderliste, EPG und Playlist jetzt neu erstellen" aria-label="Jetzt aktualisieren"><span class="long">Jetzt aktualisieren</span><span class="short">↻</span></button>
       </div>
@@ -1096,7 +1117,7 @@ class XtreamEpgPanel extends HTMLElement {
       el.innerHTML = `<h2>Kuratierte Playlist</h2>
         <p>Aus deiner kompletten Anbieter-Liste entsteht eine aufgeräumte Playlist: nur deine Länder, gleiche Sender aus verschiedenen Paketen nur einmal (in der besten Qualität), saubere Namen und Logos, Gruppen nach Inhalt, Sportsender nach deinen Lieblings-Wettbewerben – dazu Filme und Serien nach Streaming-Dienst. <b>Jeder Sender bekommt automatisch sein passendes EPG.</b> Dein Player meldet sich bei Home Assistant an wie bei einem Anbieter; alles bleibt bei jedem Lauf aktuell.</p>
         <button data-lu="enable">Playlist einschalten</button>
-        <div class="hint">Ohne Playlist baut EPG Hub nur ein EPG für die komplette Liste deines Anbieters (Adresse unter Status → System).</div>`;
+        <div class="hint">Ohne Playlist baut IPTV Hub nur ein EPG für die komplette Liste deines Anbieters (Adresse unter Status → System).</div>`;
       return;
     }
     const user = lu.username;
@@ -1113,7 +1134,7 @@ class XtreamEpgPanel extends HTMLElement {
     const chosen = cfg.countries || [];
     for (const cc of chosen) if (!countries.some(([c]) => c === cc)) countries.unshift([cc, 0]);
     const chips = countries.slice(0, 40).map(([cc, n]) =>
-      `<button class="chip ${chosen.includes(cc) ? "active" : ""}" data-lu="country" data-cc="${esc(cc)}" aria-pressed="${chosen.includes(cc)}" title="${fmt(n)} Sender beim Anbieter">${esc(ccName(cc))}<span class="n">${fmt(n)}</span></button>`).join("");
+      `<button class="chip ${chosen.includes(cc) ? "active" : ""}" data-lu="country" data-cc="${esc(cc)}" aria-pressed="${chosen.includes(cc)}" title="${esc(cc.toUpperCase())} · ${fmt(n)} Sender beim Anbieter">${esc(ccName(cc))}<span class="n">${fmt(n)}</span></button>`).join("");
     const full = cfg.full || [];
     const tops = lu.top_countries || [];
     const scope = chosen.map((cc) => `<div class="l-scope" data-cc="${esc(cc)}"><b>${esc(ccName(cc))}</b>
@@ -1219,6 +1240,16 @@ class XtreamEpgPanel extends HTMLElement {
       </div>`;
   }
 
+  _tmdbInfo() {
+    const t = this._lu?.tmdb || {};
+    const parts = [];
+    if (t.cached != null) parts.push(`${fmt(t.cached)} Titel geprüft, ${fmt(t.cached_found || 0)} einem Dienst zugeordnet`);
+    if (t.todo) parts.push(`${fmt(t.todo)} noch offen`);
+    if (t.time) parts.push(`zuletzt ${rel(t.time)}: ${fmt(t.asked)} abgefragt`);
+    const err = t.error ? ` – <span class="err">${esc(t.error)}</span>` : "";
+    return parts.length || err ? `<span class="small muted">${esc(parts.join(" · "))}${err}</span>` : "";
+  }
+
   _renderFavorites(lu) {
     const favs = lu.config.favorites || [];
     const cat = lu.catalog || [];
@@ -1319,7 +1350,7 @@ class XtreamEpgPanel extends HTMLElement {
     const avail = Object.entries(p.vod_langs || {});
     const chosenL = cfg.vod_langs || [];
     for (const l of chosenL) if (!avail.some(([x]) => x === l)) avail.push([l, 0]);
-    const langChips = avail.map(([l, n]) => `<button class="chip ${chosenL.includes(l) ? "active" : ""}" data-lu="vod-lang" data-lang="${esc(l)}" aria-pressed="${chosenL.includes(l)}" title="${fmt(n)} Filme und Serien beim Anbieter">${esc(langName(l))}<span class="n">${fmt(n)}</span></button>`).join("");
+    const langChips = avail.map(([l, n]) => `<button class="chip ${chosenL.includes(l) ? "active" : ""}" data-lu="vod-lang" data-lang="${esc(l)}" aria-pressed="${chosenL.includes(l)}" title="${esc(l)} · ${fmt(n)} Filme und Serien beim Anbieter${(p.vod_lang_samples?.[l] || []).length ? ` – z. B. ${esc(p.vod_lang_samples[l].join(", "))}` : ""}">${esc(langName(l))}<span class="n">${fmt(n)}</span></button>`).join("");
     el.innerHTML = `<h2>Filme &amp; Serien</h2>${toggles}
       <h3 class="l-h">Sprachen</h3>
       <div class="hint" style="margin:0 0 8px">Unabhängig von den Live-Ländern. Zahl = Filme und Serien in dieser Sprache beim Anbieter. Kategorien ohne Sprachangabe („NETFLIX SERIES“) zählen als Englisch.</div>
@@ -1331,7 +1362,7 @@ class XtreamEpgPanel extends HTMLElement {
       <h3 class="l-h">Filme & Serien nach Streaming-Dienst (TMDB)</h3>
       <div class="hint" style="margin:0 0 8px">4K-, Bluray- und 3D-Gruppen gibt es nicht mehr: Solche Titel stehen beim Dienst, falls der Anbieter sie dort auch führt, sonst unter „Filme“ bzw. „Serien“. Diese und alle übrigen Titel aus „Filme“/„Serien“ ordnet Home Assistant mit einem eigenen, kostenlosen <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">TMDB-Schlüssel</a> dem Dienst zu, bei dem sie im Abo laufen (Netflix, Apple TV+, Disney+ …). Ergebnisse werden gespeichert; neue Titel kommen bei jedem Neubau dazu. Der Schlüssel wird nicht angezeigt.</div>
       <div class="controls">${cfg.tmdb_set
-        ? `<span class="pill ok">Schlüssel gespeichert</span>${this._lu?.tmdb?.time ? `<span class="small muted">Zuletzt: ${fmt(this._lu.tmdb.asked)} abgefragt, ${fmt(this._lu.tmdb.found)} zugeordnet${this._lu.tmdb.open ? `, ${fmt(this._lu.tmdb.open)} folgen` : ""}${this._lu.tmdb.error ? ` – <span class="err">${esc(this._lu.tmdb.error)}</span>` : ""}</span>` : ""}<button class="flat" data-lu="tmdb-clear">Entfernen</button>`
+        ? `<span class="pill ok">Schlüssel gespeichert</span>${this._tmdbInfo()}<button class="flat" data-lu="tmdb-clear">Entfernen</button>`
         : `<input id="tmdb-key" type="password" autocomplete="off" placeholder="API-Key (v3) oder Lesetoken (v4)" style="min-width:280px" aria-label="TMDB-Schlüssel" /><button data-lu="tmdb-save">Speichern</button>`}</div>`;
   }
 
@@ -1440,7 +1471,11 @@ class XtreamEpgPanel extends HTMLElement {
     const again = todo.length > 0 && !rows.some((r) => this._qState(r) === "open");
     const start = root.getElementById("q-start");
     start.disabled = !!st.running || !todo.length;
-    start.textContent = todo.length ? `${fmt(todo.length)} Sender ${again ? "erneut " : ""}prüfen` : "Prüfen";
+    const pool = again ? rows.length : rows.filter((r) => this._qState(r) === "open").length;
+    start.textContent = !todo.length ? "Prüfen"
+      : pool > todo.length ? `Nächste ${fmt(todo.length)} von ${fmt(pool)} ${again ? "erneut " : ""}prüfen`
+      : `${fmt(todo.length)} Sender ${again ? "erneut " : ""}prüfen`;
+    start.title = pool > todo.length ? `Pro Durchgang werden höchstens ${fmt(Q_MAX)} Sender geprüft – danach einfach erneut starten.` : "";
     const stop = root.getElementById("q-stop");
     if (stop.hidden) stop.disabled = false;
     stop.hidden = !st.running;
@@ -1732,7 +1767,7 @@ class XtreamEpgPanel extends HTMLElement {
       <div class="small muted" style="margin:14px 0 6px">Gewählte Zuordnung nach Methode / Sicherheit:</div>
       <div class="methods">${methods}</div>
       <div class="methods" style="margin-top:6px">${confs}</div>
-      ${this._gapsHtml(st.missing_sources, cfg)}
+      ${this._gapsHtml(st.missing_sources, cfg, runStats)}
       <div class="gap-copy">
         <button class="flat" id="copy-missing" title="Alle Kanäle ohne EPG (kein Treffer / Treffer ohne Programme) als Text – z. B. für die Suche nach passenden Quellen">📋 Kanäle ohne EPG kopieren</button>
         <span class="small muted">Liste aller Kanäle ohne Treffer, nach Kategorie – zum Einfügen in den Chat für die Quellensuche.</span>
@@ -1742,8 +1777,14 @@ class XtreamEpgPanel extends HTMLElement {
     if (hadFocus) input.focus();
   }
 
-  _gapsHtml(gaps, cfg) {
+  _gapsHtml(gaps, cfg, runStats = new Map()) {
     if (!Array.isArray(gaps) || !gaps.length) return "";
+    const full = cfg.length >= SRC_MAX;
+    // Bei voller Liste: Quellen, die am wenigsten liefern, als Kandidaten zum Entfernen nennen
+    const weak = full ? cfg.filter((c) => c.kind !== "provider")
+      .map((c) => [c, runStats.get(c.id) ?? runStats.get(c.display)])
+      .sort((a, b) => (a[0].enabled - b[0].enabled) || ((a[1]?.programmes_used ?? 0) - (b[1]?.programmes_used ?? 0)))
+      .slice(0, 3).map(([c, x]) => `${esc(c.name)} (${c.enabled ? `${fmt(x?.matched ?? 0)} Kanäle` : "aus"})`).join(", ") : "";
     const same = (u) => String(u || "").toLowerCase().replace(/\.gz$/, ""); // .xml und .xml.gz = gleiche Quelle
     const have = new Set(cfg.map((c) => same(c.display)));
     const short = (u) => {
@@ -1760,7 +1801,7 @@ class XtreamEpgPanel extends HTMLElement {
           .map((u) =>
             u.configured || have.has(same(u.url))
               ? `<span class="pill ok" title="${esc(u.url)}">✓ ${esc(short(u.url))}</span>`
-              : `<button class="flat gap-add" data-add="${esc(u.url)}" title="${esc(u.url)}" aria-label="${esc(short(u.url))} als Quelle hinzufügen">+ ${esc(short(u.url))}</button>`
+              : `<button class="flat gap-add" data-add="${esc(u.url)}" title="${esc(full ? `Höchstens ${SRC_MAX} Quellen – zuerst eine entfernen` : u.url)}" aria-label="${esc(short(u.url))} als Quelle hinzufügen" ${full ? "disabled" : ""}>+ ${esc(short(u.url))}</button>`
           )
           .join(" ");
         const src = g.source_channels != null ? ` · ${fmt(g.source_channels)} passende Kanäle in deinen Quellen` : "";
@@ -1770,6 +1811,7 @@ class XtreamEpgPanel extends HTMLElement {
       })
       .join("");
     return `<h2 style="margin-top:20px">Fehlende Quellen <span class="small muted">(hier fehlt am meisten EPG)</span></h2>
+      ${full ? `<div class="notice">Du nutzt bereits ${fmt(cfg.length)} von höchstens ${SRC_MAX} Quellen – für einen Vorschlag zuerst oben eine Quelle entfernen (✕). Am wenigsten liefern: ${weak}.</div>` : ""}
       <div class="table-wrap"><table class="gap-table">
         <thead><tr><th>Land / Dienst</th><th class="num opt">Ohne EPG</th><th>Vorschlag (Klick = hinzufügen)</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
@@ -1810,6 +1852,7 @@ class XtreamEpgPanel extends HTMLElement {
       this._renderSources();
     } catch (e) {
       this._srcMsg(e.message || e, true);
+      if (preset != null) this._toast(`Quelle nicht hinzugefügt: ${e.message || e}`); // Meldung oben waere ausser Sicht
     }
   }
 
@@ -1937,7 +1980,7 @@ class XtreamEpgPanel extends HTMLElement {
       n++;
     }
     const st = this._status?.stats || {};
-    const head = [`Xtream EPG Hub – Kanäle ohne EPG: ${n} (Events/PPV und ausgeschlossene Kategorien nicht enthalten)`,
+    const head = [`Xtream IPTV Hub – Kanäle ohne EPG: ${n} (Events/PPV und ausgeschlossene Kategorien nicht enthalten)`,
       `Quellen: ${names.join(", ") || "–"}`, `Abdeckung: ${st.coverage ?? "–"} %`, ""];
     const body = [...by.entries()].sort((a, b) => b[1].length - a[1].length)
       .map(([cat, list]) => `## ${cat} (${list.length})\n${list.join("\n")}\n`);

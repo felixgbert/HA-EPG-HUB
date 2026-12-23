@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+import unicodedata
 from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
@@ -17,12 +19,34 @@ MISS_DAYS = 30
 MAX_PER_RUN = 600  # Abfragen je Lauf (je Titel 1-3) - der Rest folgt beim naechsten
 PARALLEL = 4
 REGION = {"DE": "DE", "EN": "US", "ES": "ES", "FR": "FR", "IT": "IT", "TR": "TR", "NL": "NL", "PT": "PT",
-          "PL": "PL", "AR": "AE", "LATAM": "MX"}
+          "PL": "PL", "AR": "AE", "LATAM": "MX", "SE": "SE", "DK": "DK", "NO": "NO", "FI": "FI", "NORDIC": "SE",
+          "GR": "GR", "IN": "IN", "RO": "RO", "BG": "BG", "HU": "HU", "BE": "BE", "BR": "BR", "IL": "IL",
+          "PH": "PH", "RU": "RU", "CZ": "CZ", "SK": "SK", "HR": "HR", "QC": "CA", "JP": "JP", "IS": "IS"}
 LANGUAGE = {"DE": "de-DE", "ES": "es-ES", "FR": "fr-FR", "IT": "it-IT", "TR": "tr-TR"}
 
 
 class TmdbAuthError(Exception):
     """Schluessel ungueltig (HTTP 401) - weitere Abfragen sinnlos."""
+
+
+class TmdbBusyError(Exception):
+    """TMDB bremst (429) oder hat eine Stoerung (5xx): Titel nicht als "ohne Treffer" merken, spaeter erneut."""
+
+
+def _norm(text: str) -> str:
+    text = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "", text.replace("&", "and"))
+
+
+def best_result(results: list[Any], title: str, year_checked: bool) -> dict[str, Any] | None:
+    """Treffer, dessen Titel (uebersetzt oder Original) dem gesuchten entspricht - sonst falsche Dienste fuer
+    gleichnamige Teil-Treffer ("Dark" -> "Dark Matter"). Ohne genauen Titel nur, wenn das Jahr schon geprueft ist."""
+    items = [r for r in results[:8] if isinstance(r, dict) and r.get("id")]
+    want = _norm(title)
+    for r in items:
+        if want and want in {_norm(r.get(k)) for k in ("name", "original_name", "title", "original_title")}:
+            return r
+    return items[0] if items and year_checked else None
 
 
 def auth(key: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -71,6 +95,8 @@ async def lookup(session, key: str, title: str, year: str, lang: str, brand, kin
                     wait = 2.0
                 await asyncio.sleep(wait)
                 return await get(path, params, retry=False)
+            if resp.status == 429 or resp.status >= 500:
+                raise TmdbBusyError(f"HTTP {resp.status}")
             if resp.status != 200:
                 return {}
             data = await resp.json(content_type=None)
@@ -79,13 +105,21 @@ async def lookup(session, key: str, title: str, year: str, lang: str, brand, kin
     params = {"query": title, "include_adult": "false", "language": LANGUAGE.get(lang, "en-US")}
     year_field = "first_air_date_year" if kind == "tv" else "year"
     results = (await get(f"/search/{kind}", {**params, year_field: year} if year else params)).get("results") or []
-    if not results and year:
-        results = (await get(f"/search/{kind}", params)).get("results") or []
-    if not results or not isinstance(results[0], dict) or not results[0].get("id"):
+    hit = best_result(results, title, bool(year))
+    if hit is None and year:
+        hit = best_result((await get(f"/search/{kind}", params)).get("results") or [], title, False)
+    if hit is None:
         return ""
-    region = REGION.get(lang, "DE")
-    data = await get(f"/{kind}/{int(results[0]['id'])}/watch/providers", {})
+    region = REGION.get(lang, "US")
+    data = await get(f"/{kind}/{int(hit['id'])}/watch/providers", {})
     return pick_service(((data.get("results") or {}).get(region) or {}).get("flatrate") or [], brand)
+
+
+def cache_stats(cache: dict[str, Any], now: float | None = None) -> dict[str, int]:
+    """Fuer das Panel, auch nach einem Neustart: geprueft / einem Dienst zugeordnet (nur frische Eintraege)."""
+    now = time.time() if now is None else now
+    fresh_items = [v for v in cache.values() if fresh(v, now)]
+    return {"cached": len(fresh_items), "cached_found": sum(bool(v.get("s")) for v in fresh_items)}
 
 
 async def resolve(session, key: str, todo: list[tuple[str, ...]], cache: dict[str, Any], brand,
@@ -109,6 +143,10 @@ async def resolve(session, key: str, todo: list[tuple[str, ...]], cache: dict[st
                 svc = await lookup(session, key, title, year, lang, brand, kind)
             except TmdbAuthError:
                 error = "TMDB-Schlüssel ungültig"
+                stop.set()
+                return
+            except TmdbBusyError as err:
+                error = error or f"TMDB ausgelastet ({err}) – später weiter"
                 stop.set()
                 return
             except Exception as err:  # noqa: BLE001 - Netzfehler: dieser Titel beim naechsten Mal

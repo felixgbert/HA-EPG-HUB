@@ -40,6 +40,6 @@
   <rect x="196" y="408" width="120" height="18" rx="9" fill="#fff" opacity=".95"/>
 </svg>
 
-  <text x="292" y="150" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="112" font-weight="700" fill="#7FB2FF">EPG<tspan fill="#3FD6E6" font-weight="600"> Hub</tspan></text>
-  <text x="298" y="212" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="38" font-weight="500" fill="#B8C4D6">Xtream EPG for Home Assistant</text>
+  <text x="292" y="150" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="112" font-weight="700" fill="#7FB2FF"><tspan font-weight="700">IPTV</tspan><tspan fill="#3FD6E6" font-weight="600"> Hub</tspan></text>
+  <text x="298" y="212" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="38" font-weight="500" fill="#B8C4D6">Xtream IPTV for Home Assistant</text>
 </svg>

@@ -131,7 +131,7 @@ class XtreamEpgConfigFlow(ConfigFlow, domain=DOMAIN):
 
 class XtreamEpgOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        # Quellen werden im Panel "EPG Hub" verwaltet (Reihenfolge, an/aus, hinzufuegen).
+        # Quellen werden im Panel "IPTV Hub" verwaltet (Reihenfolge, an/aus, hinzufuegen).
         # Alte Schluessel bleiben erhalten, damit die einmalige Uebernahme nicht verloren geht.
         errors: dict[str, str] = {}
         if user_input is not None:

@@ -10,7 +10,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Version von Xtream EPG Hub
+      label: Version von Xtream IPTV Hub
       placeholder: "1.0.0"
     validations:
       required: true

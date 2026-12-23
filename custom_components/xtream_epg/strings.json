@@ -62,7 +62,7 @@
           "event_epg": "Build EPG for events/PPV from the channel name (e.g. “Fri 18 Dec 14:50 CET”)",
           "provider_proxy": "Proxy for connections to the provider (optional)"
         },
-        "description": "Manage EPG sources (order, add, enable/disable) in the “EPG Hub” panel in the sidebar.",
+        "description": "Manage EPG sources (order, add, enable/disable) in the “IPTV Hub” panel in the sidebar.",
         "data_description": {
           "interval_hours": "How often the EPG is rebuilt. Unchanged sources are not downloaded again.",
           "days_past": "Programmes from the past kept in the EPG (for catch-up).",
@@ -192,7 +192,7 @@
   "issues": {
     "build_failed": {
       "title": "EPG for {title} could not be built",
-      "description": "The last {count} EPG builds failed. Your IPTV player keeps receiving the last successfully built EPG.\n\nLast error: {error}\n\nOpen the **EPG Hub** panel in the sidebar → **Debug** for details. This notice disappears automatically after the next successful build."
+      "description": "The last {count} EPG builds failed. Your IPTV player keeps receiving the last successfully built EPG.\n\nLast error: {error}\n\nOpen the **IPTV Hub** panel in the sidebar → **Debug** for details. This notice disappears automatically after the next successful build."
     }
   }
 }

@@ -2,6 +2,22 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.8.0] – 2026-12-23
+
+### Geändert
+- **Neuer Name: Xtream IPTV Hub** (Seitenleiste „IPTV Hub“), neues Logo. Aus dem EPG-Werkzeug ist ein IPTV-Werkzeug geworden: Playlist, Filme & Serien, Stream-Weiterleitung, Bildqualität und EPG. Domain `xtream_epg`, Entitäten, Dienste, EPG-URL und Playlist-Zugangsdaten bleiben unverändert – kein Neueinrichten nötig.
+- README neu gegliedert: zuerst, was das Tool heute kann, dann die Details.
+
+### Verbessert
+- **TMDB:** Übernommen wird nur ein Treffer mit gleichem Titel (übersetzt oder Original, Akzente egal) – ohne Jahr wird nicht mehr der erstbeste Treffer genommen („Dark“ ≠ „Dark Matter“). Abo-Dienste werden für weitere Sprachen im passenden Land abgefragt (Skandinavien, Griechenland, Indien, Brasilien …, sonst USA statt Deutschland).
+- **TMDB:** Das Panel zeigt auch nach einem Neustart, wie viele Titel geprüft und einem Dienst zugeordnet sind und wie viele noch offen sind.
+- **Filme & Serien → Sprachen:** Kürzel wie JP, CN, BN, QC, AF, LA haben jetzt Namen („Japanisch“, „Bengalisch“, „Québec (Französisch)“ …); unbekannte Länderkürzel bekommen den deutschen Ländernamen. Beim Überfahren zeigt jede Sprache Beispiel-Kategorien des Anbieters, damit klar ist, was dahintersteckt. Auch die Länderauswahl der Live-Sender nennt jetzt alle Länder beim Namen (z. B. Japan, Vietnam, Marokko).
+- **Bildqualität:** Die Schaltfläche sagt jetzt z. B. „Nächste 500 von 7.900 prüfen“ statt nur „500 Sender prüfen“ – pro Durchgang werden höchstens 500 Sender gemessen.
+
+### Behoben
+- **TMDB:** Bremste TMDB (HTTP 429) oder war gestört (5xx), wurde der Titel 30 Tage lang als „ohne Dienst“ gemerkt. Jetzt wird er beim nächsten Durchgang erneut gefragt.
+- **Fehlende Quellen:** Vorschläge ließen sich scheinbar nicht anklicken. Grund: Bei 30 Quellen (Höchstzahl) wurde das Hinzufügen abgelehnt, die Meldung stand aber außer Sicht oben im Quellen-Bereich. Jetzt sind die Vorschläge bei voller Liste deaktiviert, ein Hinweis nennt die Quellen, die am wenigsten liefern, und jeder Fehler erscheint als Meldung.
+
 ## [2.7.5] – 2026-12-23
 
 ### Behoben

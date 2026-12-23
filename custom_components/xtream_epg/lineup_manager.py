@@ -396,6 +396,8 @@ class Lineup:
                 for c in g["channels"]]} for g in live["groups"]],
             "vod": vod["preview"], "series": series["preview"],
             "vod_langs": _merge_counts(vod.get("available") or {}, series.get("available") or {}),
+            "vod_lang_samples": {k: v for part in (series.get("samples") or {}, vod.get("samples") or {})
+                                 for k, v in part.items()},
             "rights": live["rights"], "regions": live["regions"],
         }
         try:
@@ -474,7 +476,7 @@ class Lineup:
         except OSError as err:
             _LOGGER.warning("TMDB-Zwischenspeicher nicht geschrieben: %s", describe_error(err))
         self._tmdb_snapshot()
-        _LOGGER.info("TMDB: %d Serien abgefragt, %d einem Dienst zugeordnet", done, found)
+        _LOGGER.info("TMDB: %d Titel abgefragt, %d einem Dienst zugeordnet", done, found)
         self.schedule_rebuild()  # neue Zuordnungen einsortieren; noch offene Titel folgen danach
 
     # ---------- Playlist-EPG ----------
@@ -718,7 +720,8 @@ class Lineup:
     def panel(self, preview: bool = True) -> dict[str, Any]:
         """preview=False: ohne Sender-Vorschau (mehrere MB) - fuer Antworten auf Einstellungen."""
         cfg = {k: v for k, v in self.cfg.items() if k != "tmdb_key"} | {"tmdb_set": bool(self.cfg["tmdb_key"])}
-        return {"config": cfg, "tmdb": self.tmdb_state, "state": self.state, "username": self.username, "password": self.password,
+        tmdb_info = {**tmdb.cache_stats(self.tmdb_cache), "todo": len(self._tmdb_todo), **self.tmdb_state}
+        return {"config": cfg, "tmdb": tmdb_info, "state": self.state, "username": self.username, "password": self.password,
                 **({"preview": self.data.get("preview") or {}} if preview else {}),
                 "generated": self.data.get("generated"),
                 "counts": {"live": len(self.live_by_id), "vod": len(self.vod_ids), "series": len(self.series_ids)},

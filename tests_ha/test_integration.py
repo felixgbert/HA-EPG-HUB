@@ -348,7 +348,7 @@ async def test_lineup_playlist_epg_logos_and_short_epg(hass: HomeAssistant, aioc
     q = f"username={info['username']}&password={info['password']}"
 
     epg = await (await client.get(f"/xmltv.php?{q}")).text()
-    assert epg.count("<channel ") == 1 and "Xtream EPG Hub (Playlist)" in epg
+    assert epg.count("<channel ") == 1 and "Xtream IPTV Hub (Playlist)" in epg
     live = await (await client.get(f"/player_api.php?{q}&action=get_live_streams")).json()
     sid = live[0]["stream_id"]
     short = await (await client.get(f"/player_api.php?{q}&action=get_short_epg&stream_id={sid}&limit=2")).json()

@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 EVENT_LENGTH = timedelta(hours=3)  # Sport inkl. Verlaengerung/Vor- und Nachbericht
 PRE_LENGTH = timedelta(hours=48)  # so lange vorher steht "Demnächst: …" im EPG
 UNDATED_LENGTH = timedelta(hours=24)  # Event ohne Termin: so weit ab Build-Zeit (naechster Lauf erneuert es)
-GENERATED_NOTE = "EPG aus dem Kanalnamen erzeugt (Xtream EPG Hub)"
+GENERATED_NOTE = "EPG aus dem Kanalnamen erzeugt (Xtream IPTV Hub)"
 _LIVE_STATUS = {"live", "now", "jetzt"}
 _SOON_STATUS = {"next", "upcoming", "soon", "coming up", "gleich", "demnächst"}
 # Paarung im Titel: "A - B", "A vs. B", "A @ B" (Zahlen/Daten wie "2025 - 2026" zaehlen nicht)

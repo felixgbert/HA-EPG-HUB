@@ -1,4 +1,4 @@
-"""Constants for Xtream EPG Hub."""
+"""Constants for Xtream IPTV Hub."""
 from __future__ import annotations
 
 DOMAIN = "xtream_epg"

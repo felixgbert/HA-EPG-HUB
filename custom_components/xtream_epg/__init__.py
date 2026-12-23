@@ -1,4 +1,4 @@
-"""Xtream EPG Hub."""
+"""Xtream IPTV Hub."""
 from __future__ import annotations
 
 import os
@@ -40,7 +40,7 @@ def _get(hass: HomeAssistant, entry_id: str) -> XtreamEpgCoordinator:
 
 
 async def _async_register_panel(hass: HomeAssistant) -> None:
-    """Seitenleisten-Eintrag 'EPG Hub' (nur fuer Admins), solange mindestens ein Eintrag existiert."""
+    """Seitenleisten-Eintrag 'IPTV Hub' (nur fuer Admins), solange mindestens ein Eintrag existiert."""
     store = hass.data[DOMAIN]
     if not store.get("static"):
         await hass.http.async_register_static_paths(
@@ -54,7 +54,7 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
         hass,
         frontend_url_path=PANEL_URL_PATH,
         webcomponent_name=PANEL_COMPONENT,
-        sidebar_title="EPG Hub",
+        sidebar_title="IPTV Hub",
         sidebar_icon="mdi:television-guide",
         module_url=f"{STATIC_URL}/{PANEL_COMPONENT}.js?v={version}",
         require_admin=True,

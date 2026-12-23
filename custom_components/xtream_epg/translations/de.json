@@ -62,7 +62,7 @@
           "event_epg": "EPG für Events/PPV aus dem Kanalnamen erzeugen (z. B. „Fri 18 Dec 14:50 CET“)",
           "provider_proxy": "Proxy für Verbindungen zum Anbieter (optional)"
         },
-        "description": "Die EPG-Quellen (Reihenfolge, hinzufügen, an/aus) verwaltest du im Panel „EPG Hub“ in der Seitenleiste.",
+        "description": "Die EPG-Quellen (Reihenfolge, hinzufügen, an/aus) verwaltest du im Panel „IPTV Hub“ in der Seitenleiste.",
         "data_description": {
           "interval_hours": "Wie oft das EPG neu erstellt wird. Unveränderte Quellen werden nicht erneut heruntergeladen.",
           "days_past": "Vergangene Sendungen, die im EPG bleiben (für Catch-up).",
@@ -192,7 +192,7 @@
   "issues": {
     "build_failed": {
       "title": "EPG für {title} konnte nicht erstellt werden",
-      "description": "Die letzten {count} Läufe sind fehlgeschlagen. Dein IPTV-Player bekommt weiterhin das zuletzt erfolgreich erstellte EPG.\n\nLetzter Fehler: {error}\n\nDetails im Panel **EPG Hub** in der Seitenleiste → **Debug**. Dieser Hinweis verschwindet automatisch nach dem nächsten erfolgreichen Lauf."
+      "description": "Die letzten {count} Läufe sind fehlgeschlagen. Dein IPTV-Player bekommt weiterhin das zuletzt erfolgreich erstellte EPG.\n\nLetzter Fehler: {error}\n\nDetails im Panel **IPTV Hub** in der Seitenleiste → **Debug**. Dieser Hinweis verschwindet automatisch nach dem nächsten erfolgreichen Lauf."
     }
   }
 }

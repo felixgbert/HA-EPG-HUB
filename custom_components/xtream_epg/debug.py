@@ -55,7 +55,7 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
     out: list[str] = []
     w = out.append
 
-    w("# Xtream EPG Hub – Debug-Report")
+    w("# Xtream IPTV Hub – Debug-Report")
     w(f"Version {meta.get('version', '?')} · HA {meta.get('ha_version', '?')} · "
       f"erstellt {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC")
     w(f"Optionen: {ctx.get('opts')}")

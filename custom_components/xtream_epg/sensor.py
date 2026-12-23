@@ -130,7 +130,7 @@ class XtreamSensor(CoordinatorEntity[XtreamEpgCoordinator], SensorEntity):
         entry = coordinator.config_entry
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name=entry.title,
-                                            manufacturer="Xtream EPG Hub")
+                                            manufacturer="Xtream IPTV Hub")
 
     @property
     def available(self) -> bool:

@@ -1,45 +1,51 @@
 <p align="center">
-  <img src="assets/logo.png" alt="EPG Hub" width="520">
+  <img src="assets/logo.png" alt="Xtream IPTV Hub" width="520">
 </p>
 
 <p align="center">
-  <b>Ein einziges, sauberes EPG für deine Xtream-Playlist – direkt aus Home Assistant.</b><br>
+  <b>Dein IPTV-Anbieter, aufgeräumt: Playlist, Filme &amp; Serien und ein EPG, das stimmt – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.8.0-blue" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
 </p>
 
 ---
 
-## ✨ Was macht EPG Hub?
+## ✨ Was macht Xtream IPTV Hub?
 
-📺 Liest **alle Live-Kanäle** deiner Xtream-Playlist (Server, Benutzername, Passwort),
-🔎 sucht jeden Kanal in **jeder** deiner XMLTV-Quellen,
-🗳️ entscheidet bei mehreren Treffern **per Mehrheit anhand der echten Programmdaten**
-und 🔗 stellt daraus **eine einzige EPG-URL** für deinen IPTV-Player bereit.
+Xtream IPTV Hub (früher *Xtream EPG Hub*) macht Home Assistant zur Zentrale für deinen Xtream-Anbieter. Dein Player meldet sich bei Home Assistant an wie bei einem Anbieter – und bekommt eine aufgeräumte Liste statt zehntausender Sender:
 
-Die Kanal-IDs im erzeugten EPG sind die `epg_channel_id`s deines Providers – dein Player ordnet also automatisch zu, ganz ohne manuelles Mapping.
+* 📋 **Kuratierte Playlist:** nur deine Länder, jeder Sender einmal in der besten Quelle, saubere Namen, einheitliche Logos, Gruppen nach Inhalt (Top-Sender, Sport, Unterhaltung, Nachrichten …), Events je Paket – stündlich aktuell.
+* 🎬 **Filme &amp; Serien:** nach Streaming-Dienst gebündelt (`DE | Netflix`, `EN | Disney+` …), sonst in einheitlichen Genres, Titel bereinigt, Dubletten nur einmal; mit eigenem TMDB-Schlüssel kommen auch Titel aus Sammelgruppen zu ihrem Dienst.
+* 🗓️ **EPG, das stimmt:** jeder Sender wird in bis zu 30 XMLTV-Quellen gesucht und **per Mehrheit anhand der echten Programme** zugeordnet – West-, +1-, UHD- und Sprachversionen bleiben eigene Sender. Sport-Titel bekommen echte Paarungen, Event-/PPV-Kanäle ein EPG aus dem Namen.
+* 🔒 **Streams über Home Assistant**, auf Wunsch per VPN-Proxy (z. B. Gluetun) – der Player sieht die Zugangsdaten deines Anbieters nicht.
+* 🎞️ **Bildqualität messen:** echte Auflösung statt Anbieter-Angabe, auf Wunsch im Sendernamen.
+* 🧭 **Panel in der Seitenleiste** mit Live-Status, Hinweisen, Quellen-Vorschlägen, manueller Zuordnung und Debug-Report.
+
+Wer nur das EPG braucht, nutzt die **EPG-URL** mit der Original-Liste des Anbieters: Die Kanal-IDs im erzeugten EPG sind die `epg_channel_id`s deines Anbieters – der Player ordnet automatisch zu, ganz ohne manuelles Mapping.
 
 **Highlights**
 * 🗳️ Mehrheitsentscheid über bis zu 30 XMLTV-Quellen anhand der tatsächlich laufenden Sendungen – nicht nur nach Namen
 * ⚽ Sport-Titel mit echten Paarungen aus öffentlichen Spielplänen, Darts je Partie, Sportart als Kategorie
-* 📅 EPG für Event-/PPV-Kanäle direkt aus dem Kanalnamen
+* 📅 EPG für Event-/PPV-Kanäle direkt aus dem Kanalnamen, freie Event-Slots als „Derzeit kein Event“
 * 🧭 Zeigt, wo EPG fehlt, und schlägt getestete freie Quellen vor
 * 🛡️ Robust im Dauerbetrieb: Wiederholungen, Cache, Prüfung jeder Datei, letztes gutes EPG bleibt bei Ausfällen erhalten
 
 ## 🚀 Installation
 
 1. **HACS** → ⋮ → *Benutzerdefinierte Repositories* → URL dieses Repositorys, Kategorie **Integration**.
-2. *Xtream EPG Hub* installieren und Home Assistant **neu starten**.
-3. *Einstellungen → Geräte & Dienste → Integration hinzufügen → Xtream EPG Hub* → Server-URL, Benutzername, Passwort.
-4. Links in der Seitenleiste erscheint **📺 EPG Hub**. Nach dem ersten Lauf (je nach Quellen ein paar Minuten) findest du dort die **EPG-URL** zum Kopieren, z. B.
-   `http://homeassistant.local:8123/api/xtream_epg/<geheimer-token>/epg.xml` (auch als `epg.xml.gz`).
-5. Diese URL im IPTV-Player als EPG eintragen – fertig! 🎉
+2. *Xtream IPTV Hub* installieren und Home Assistant **neu starten**.
+3. *Einstellungen → Geräte & Dienste → Integration hinzufügen → Xtream IPTV Hub* → Server-URL, Benutzername, Passwort.
+4. Links in der Seitenleiste erscheint **📺 IPTV Hub**. Unter **Playlist → Einschalten** Länder wählen; im Player „Xtream Codes“ wählen und Server, Benutzer und Passwort aus dem Panel eintragen – fertig! 🎉
+5. Nur EPG gewünscht? Nach dem ersten Lauf (je nach Quellen ein paar Minuten) steht unter **Status → System** die **EPG-URL**, z. B.
+   `http://homeassistant.local:8123/api/xtream_epg/<geheimer-token>/epg.xml` (auch als `epg.xml.gz`) – im Player zur Liste des Anbieters eintragen.
 
-## 🖥️ Das Panel „EPG Hub“
+> ℹ️ Umbenannt von *Xtream EPG Hub*: Nur der angezeigte Name hat sich geändert. Domain (`xtream_epg`), Entitäten, Dienste, EPG-URL und Playlist-Zugangsdaten bleiben gleich – ein Update genügt.
 
-Nur für Administratoren sichtbar. Ein Tool für beides: Die **Playlist** steht im Mittelpunkt, das EPG baut EPG Hub dafür automatisch. Oben steht immer der **Live-Status** des Laufs (Senderliste → EPG → Playlist) mit Fortschritt und Phasen. Darunter zwei Hauptbereiche und – abgesetzt – die Details:
+## 🖥️ Das Panel „IPTV Hub“
+
+Nur für Administratoren sichtbar. Ein Tool für beides: Die **Playlist** steht im Mittelpunkt, das EPG baut IPTV Hub dafür automatisch. Oben steht immer der **Live-Status** des Laufs (Senderliste → EPG → Playlist) mit Fortschritt und Phasen. Darunter zwei Hauptbereiche und – abgesetzt – die Details:
 
 | Tab | Inhalt |
 | --- | --- |
@@ -60,7 +66,7 @@ Nur für Administratoren sichtbar. Ein Tool für beides: Die **Playlist** steht 
 | 📋 **Alle Kategorien & Kanäle** | Suche + Filter. Pro Kanal: Treffer ja/nein, Quelle, Methode, Sicherheit (Konsens 2/3, Einzelquelle, Konflikt, Manuell) und die **nächste Sendung** zur schnellen Kontrolle |
 | 🔍 **Detailansicht** | Klick auf einen Kanal zeigt **alle Kandidaten aller Quellen** mit ihren nächsten 3 Sendungen und warum sie gewählt oder verworfen wurden (abweichend / leer / doppelt) |
 | 💡 **Vorschläge** | Bei Kanälen ohne Treffer: wonach gesucht wurde und die ähnlichsten Kanäle aus allen Quellen – mit einem Klick übernehmen |
-| 🧭 **Fehlende Quellen** | Zeigt, für welche Länder/Dienste (z. B. Mexiko, US-Lokalsender, arabischer Sport) die meisten Kanäle ohne EPG sind, und schlägt passende freie XMLTV-Quellen vor – ein Klick fügt sie hinzu. Ohne Zutun testet EPG Hub nach jedem Lauf selbst die vielversprechendsten davon (höchstens 2 je Lauf) und behält eine Quelle nur, wenn sie mindestens 5 Sendern als einzige Quelle EPG bringt – im Quellen-Tab als „automatisch“ markiert, Verlauf im Debug-Report. **📋 Kanäle ohne EPG kopieren** liefert alle Kanäle ohne Treffer als Text, nach Kategorie, für die Suche nach weiteren Quellen |
+| 🧭 **Fehlende Quellen** | Zeigt, für welche Länder/Dienste (z. B. Mexiko, US-Lokalsender, arabischer Sport) die meisten Kanäle ohne EPG sind, und schlägt passende freie XMLTV-Quellen vor – ein Klick fügt sie hinzu (bei 30 Quellen ist Schluss: dann nennt das Panel die Quellen, die am wenigsten liefern). Ohne Zutun testet IPTV Hub nach jedem Lauf selbst die vielversprechendsten davon (höchstens 2 je Lauf) und behält eine Quelle nur, wenn sie mindestens 5 Sendern als einzige Quelle EPG bringt – im Quellen-Tab als „automatisch“ markiert, Verlauf im Debug-Report. **📋 Kanäle ohne EPG kopieren** liefert alle Kanäle ohne Treffer als Text, nach Kategorie, für die Suche nach weiteren Quellen |
 | ✋ **Manuell zuordnen** | „Verwenden“ neben einem Kandidaten oder eine eigene Kanal-ID eintragen – gilt ab dem nächsten Lauf |
 
 ## 🧠 So funktioniert die Zuordnung
@@ -71,7 +77,7 @@ Nur für Administratoren sichtbar. Ein Tool für beides: Die **Playlist** steht 
 * 🆔 **EPG-ID**: `epg_channel_id` des Providers == Kanal-ID in der Quelle.
 * 🔤 **Name**: normalisiert – Qualitäts-Angaben (`LQ`, `ᵁᴴᴰ 3840P`, `60fps`) werden ignoriert, Länder-Präfixe in allen gängigen Schreibweisen (`DE:`, `|DE|`, `[DE]`, `DE ▎`, `┃DE┃`, `4K | DE |`, `VIP DE:` …) **und beliebige Anbieter-Kürzel** (`ABC:`, `XYZ+:`, `A&B:`, `PL VIP:` …), hochgestellte Tags (`ᴿᴬᵂ ⁶⁰ᶠᵖˢ ⱽᴵᴾ`), HD/FHD/4K/1080p, Umlaute, Sonderzeichen; „Sender Germany“ = „Sender (DE)“ = „Sender“. Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
 * 🚫 Platzhalter-EPG-IDs des Anbieters (`null`, `none`, `0`, `TS` …) werden ignoriert – ebenso IDs, die der Anbieter für viele völlig verschiedene Sender vergibt.
-* 🌍 Steht kein Land im Namen, liefert die Kategorie den Hinweis (`DE| FILME` → `.de` bevorzugt). US-Lokalsender erkennt EPG Hub auch an Bundesstaat und Network (`AZ: FOX 10`, `LA KATC ABC 3`). Steht derselbe Sender in mehreren Länder-Kategorien, gilt für alle Kopien **ein** Land: das Land deiner Home-Assistant-Installation, sonst das häufigste.
+* 🌍 Steht kein Land im Namen, liefert die Kategorie den Hinweis (`DE| FILME` → `.de` bevorzugt). US-Lokalsender erkennt IPTV Hub auch an Bundesstaat und Network (`AZ: FOX 10`, `LA KATC ABC 3`). Steht derselbe Sender in mehreren Länder-Kategorien, gilt für alle Kopien **ein** Land: das Land deiner Home-Assistant-Installation, sonst das häufigste.
 * 🗺️ **Quellen ohne Länderkennung** (z. B. reine Namen als IDs) bekommen ihr Land automatisch aus den Sendern, die sie mit anderen Quellen gemeinsam haben.
 * 🔤 **Namensvarianten** (`HD+` → `HD`, `Sender AR` → `Sender`) gelten nur als Notlösung: „SPORT1“ landet nie bei „SPORT1+“, solange es SPORT1 selbst gibt. Eine Variante mit Länderkürzel muss aus dieser Region stammen („France 24 AR“ ≠ französisches France 24).
 * 📡 Feed-Kennungen werden beachtet: `EAST`/`EU` wird ignoriert, `PACIFIC`/`WEST` darf nur den Pacific-/West-Feed treffen.
@@ -157,11 +163,11 @@ Aus der kompletten Xtream-Liste (z. B. 56.000 Sender) entsteht eine aufgeräumte
 * 🌍 **Nur deine Länder** (z. B. Deutschland, Spanien, Großbritannien, USA). Für alle anderen Kategorien wird auch kein EPG mehr gesucht – die Läufe werden deutlich schneller.
 * 🧩 **Gleiche Sender nur einmal:** Steckt „Sky Cinema Premieren“ in „WOW Entertainment“, „SKY GO CINEMA“ und als `(MOBILE)`-Variante, gibt es **einen** Eintrag. Abgespielt wird die beste Quelle – gemessen im Tab Bildqualität, sonst laut Name; Quellen mit Fehler rutschen nach hinten.
 * 🏷️ **Saubere Namen:** ohne Länder-Präfix, Qualitäts- und Anbieter-Tags, mit richtiger Schreibweise („DE: SAT.1 GOLD ᴴᴰ“ → „Sat.1 Gold“, „UK: BBC ONE HD“ → „BBC One“).
-* 🗂️ **Gruppen nach Inhalt:** Länder mit allen Sendern bekommen `DE | Top-Sender` (in Deutschland eine Rangliste mit rund 100 Sendern – Anzahl einstellbar, einzelne Sender per ☆/★ dazu oder heraus), `Sport`, `Unterhaltung` (Filme, Serien und Shows – Pay-TV-Marken wie Sky und Warner zuerst), `Dokus & Wissen`, `Nachrichten`, `Kinder`, `Lifestyle & Reisen`, `Regional` (`Musik`, `Shopping`, `Religion` sind standardmäßig abgewählt und fallen samt Sendern weg) – egal aus welchem Paket ein Sender kommt (Sky Cinema und Sky Atlantic → Unterhaltung, Sky Sport → Sport). Sender ohne EPG stehen am Ende ihrer Gruppe. Regionalsender lassen sich nach Bundesland wählen, Replay-Kanäle („Bundesliga Replay“) bleiben standardmäßig draußen. Events zeigen nur Aktuelles: beendete, leere Slots, Platzhalter-Termine und Events mehr als 7 Tage voraus fallen weg; jede Stunde gleicht EPG Hub die Senderliste ab (ohne EPG-Lauf), neue Events bekommen ihr EPG sofort aus dem Namen. Neue Sender ordnet ein Wort im Namen („Kids“, „News“, „Doku“ …) oder die Kategorie des Anbieters ein. Doppelte unter anderem Namen („Nitro“ = „RTL Nitro“, „HR“ = „Hessischer Rundfunk“) werden ein Sender. Events stehen je Paket in `Events: DAZN`, `Events: Magenta` …, Zusätze wie „Exclusive“ oder „Sky Go“ trennen nicht mehr.
+* 🗂️ **Gruppen nach Inhalt:** Länder mit allen Sendern bekommen `DE | Top-Sender` (in Deutschland eine Rangliste mit rund 100 Sendern – Anzahl einstellbar, einzelne Sender per ☆/★ dazu oder heraus), `Sport`, `Unterhaltung` (Filme, Serien und Shows – Pay-TV-Marken wie Sky und Warner zuerst), `Dokus & Wissen`, `Nachrichten`, `Kinder`, `Lifestyle & Reisen`, `Regional` (`Musik`, `Shopping`, `Religion` sind standardmäßig abgewählt und fallen samt Sendern weg) – egal aus welchem Paket ein Sender kommt (Sky Cinema und Sky Atlantic → Unterhaltung, Sky Sport → Sport). Sender ohne EPG stehen am Ende ihrer Gruppe. Regionalsender lassen sich nach Bundesland wählen, Replay-Kanäle („Bundesliga Replay“) bleiben standardmäßig draußen. Events zeigen nur Aktuelles: beendete, leere Slots, Platzhalter-Termine und Events mehr als 7 Tage voraus fallen weg; jede Stunde gleicht IPTV Hub die Senderliste ab (ohne EPG-Lauf), neue Events bekommen ihr EPG sofort aus dem Namen. Neue Sender ordnet ein Wort im Namen („Kids“, „News“, „Doku“ …) oder die Kategorie des Anbieters ein. Doppelte unter anderem Namen („Nitro“ = „RTL Nitro“, „HR“ = „Hessischer Rundfunk“) werden ein Sender. Events stehen je Paket in `Events: DAZN`, `Events: Magenta` …, Zusätze wie „Exclusive“ oder „Sky Go“ trennen nicht mehr.
 * ✋ **Alles anpassbar** im Panel: Sender umbenennen, in eine andere oder neue Gruppe verschieben, ausblenden; Gruppen umbenennen, ausblenden und per ▲▼ sortieren. Die Sender-IDs bleiben stabil – Favoriten im Player gehen nicht verloren.
 * ⚽ **Lieblings-Sport:** Wettbewerbe nach Wichtigkeit wählen (z. B. LaLiga, Bundesliga, Formel 1). Nach jedem Lauf zählt das Tool im fertigen EPG, **welcher Sender welchen Wettbewerb in den nächsten Tagen live zeigt** – wer LaLiga überträgt, hat gerade die Rechte. Danach werden die Sportsender sortiert: zuerst die Anbieter-Familie des liebsten Wettbewerbs (DAZN 1, DAZN 2 …), dann die des nächsten (Sky …); die Event-Gruppen rücken mit. Das Panel zeigt, was gefunden wurde („LaLiga → DAZN (12×)“). Findet das EPG nichts (Sommerpause), gilt eine kleine Rechte-Liste als Notlösung.
 * 🖼️ **Ein Logo für jeden Sender:** quadratisch und einheitlich – aus [tv-logos](https://github.com/tv-logo/tv-logos) (moderne, freigestellte Logos), sonst aus der [iptv-org-Datenbank](https://github.com/iptv-org/database) (auch über die EPG-ID), sonst vom Anbieter; ohne jedes Logo ein schlichtes Kürzel. Home Assistant setzt sie auf eine Kachel (helle Logos dunkel, sonst hell; oder freigestellt), speichert sie und liefert sie selbst aus. Eigene Logos per „Logo“ am Sender.
-* 🎬 **Filme und Serien** der gewählten Sprachen (eigene Auswahl, unabhängig von den Live-Ländern, z. B. Deutsch + Englisch), nach Streaming-Dienst gebündelt (`DE | Netflix`, `DE | HBO Max`, `EN | Disney+` …), Titel bereinigt („DE - THE BATMAN - 2022 [4K]“ → „The Batman (2022)“), doppelte Filme nur einmal in bester Qualität. Gruppen nach Bildqualität (4K, Bluray, 3D) gibt es nicht: solche Titel stehen beim Dienst, sonst unter `Filme` bzw. `Serien`; Kategorien ohne Dienst kommen in einheitliche deutsche Genres – in jeder Sprache gleich benannt (`Action`, `Komödie`, `Horror`, `Thriller & Krimi`, `Sport`, `Weihnachten`, `Reihen & Sammlungen`, `Telenovelas & Soaps` …; „Películas Terror“ → `ES | Horror`, „Soccer Hockey“ → `EN | Sport`, „Studio Ghibli“ → `Reihen & Sammlungen`). Allgemeine Gruppen, Jahrgänge und Neuerscheinungen („Serie“, „Filme 2025/2026“, „New Release“, „Subtitles“) heißen einheitlich `Filme`/`Serien`; Gruppen mit weniger als 10 Titeln gehen darin auf. Mit eigenem, kostenlosem TMDB-Schlüssel kommen Titel aus `Filme`/`Serien` zu ihrem Abo-Dienst.
+* 🎬 **Filme und Serien** der gewählten Sprachen (eigene Auswahl, unabhängig von den Live-Ländern, z. B. Deutsch + Englisch), nach Streaming-Dienst gebündelt (`DE | Netflix`, `DE | HBO Max`, `EN | Disney+` …), Titel bereinigt („DE - THE BATMAN - 2022 [4K]“ → „The Batman (2022)“), doppelte Filme nur einmal in bester Qualität. Gruppen nach Bildqualität (4K, Bluray, 3D) gibt es nicht: solche Titel stehen beim Dienst, sonst unter `Filme` bzw. `Serien`; Kategorien ohne Dienst kommen in einheitliche deutsche Genres – in jeder Sprache gleich benannt (`Action`, `Komödie`, `Horror`, `Thriller & Krimi`, `Sport`, `Weihnachten`, `Reihen & Sammlungen`, `Telenovelas & Soaps` …; „Películas Terror“ → `ES | Horror`, „Soccer Hockey“ → `EN | Sport`, „Studio Ghibli“ → `Reihen & Sammlungen`). Allgemeine Gruppen, Jahrgänge und Neuerscheinungen („Serie“, „Filme 2025/2026“, „New Release“, „Subtitles“) heißen einheitlich `Filme`/`Serien`; Gruppen mit weniger als 10 Titeln gehen darin auf. Mit eigenem, kostenlosem TMDB-Schlüssel kommen Titel aus `Filme`/`Serien` zu ihrem Abo-Dienst: übernommen wird nur ein Treffer mit gleichem Titel (übersetzt oder Original) bzw. passendem Jahr, abgefragt im Land der Sprache; bremst TMDB oder ist gestört, folgen die Titel später, statt als „ohne Dienst“ gemerkt zu werden. Das Panel zeigt, wie viele Titel geprüft und zugeordnet sind.
 
 **Umfang je Land:** *Alle Sender* (Standard für Deutschland, Österreich, Schweiz) oder *Sport + Top-Sender*: eine Gruppe mit den 10–20 wichtigsten Sendern des Landes (offizieller Name, z. B. BBC One, ITV1 · La 1, Antena 3 · ABC, CBS, CNN) und eine mit allen Sportsendern, dazu die Sport-Events nach Anbieter. Oder *Nur Sport*: nur Sportsender und Sport-Events. 24/7-Kanäle bleiben standardmäßig draußen.
 
@@ -185,7 +191,7 @@ Aus der kompletten Xtream-Liste (z. B. 56.000 Sender) entsteht eine aufgeräumte
 
 ## 🎞️ Bildqualität prüfen
 
-* Kategorie oder Suche wählen und **Prüfen** klicken – bis zu 500 Sender pro Durchgang, nacheinander, jederzeit zu stoppen. Geprüft wird nur auf Klick, nie automatisch.
+* Kategorie oder Suche wählen und **Prüfen** klicken – bis zu 500 Sender pro Durchgang (die Schaltfläche zeigt dann „Nächste 500 von …“; danach einfach erneut starten), nacheinander, jederzeit zu stoppen. Geprüft wird nur auf Klick, nie automatisch.
 * Gemessen wird mit `ffprobe` (in Home Assistant OS und Container enthalten) aus den ersten Sekunden des Streams.
 * **Belegt eine Verbindung** deines Anbieters. Sind alle belegt, startet die Prüfung nicht; nach fünf Ablehnungen in Folge bricht sie ab. Während der Prüfung also besser nicht fernsehen.
 * `WEB` und `MOBILE` (in Klammern oder am Ende) gelten als „ohne Angabe“ und werden im Vorschlag durch die gemessene Qualität ersetzt.
@@ -213,7 +219,7 @@ Beispiel-Automation – Benachrichtigung, wenn der Lauf fehlschlägt:
 
 ```yaml
 automation:
-  - alias: "EPG Hub: Fehler melden"
+  - alias: "IPTV Hub: EPG-Fehler melden"
     trigger:
       - platform: state
         entity_id: sensor.mein_anbieter_epg_status   # an deine Entität anpassen

@@ -712,7 +712,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _write_failure_debug(self, error: str) -> None:
         """Auch bei einem fehlgeschlagenen Lauf einen (kurzen) Debug-Report hinterlassen."""
-        lines = ["# Xtream EPG Hub – Debug-Report (Lauf FEHLGESCHLAGEN)",
+        lines = ["# Xtream IPTV Hub – Debug-Report (Lauf FEHLGESCHLAGEN)",
                  f"Zeit: {dt_util.utcnow().strftime('%Y-%m-%d %H:%M')} UTC", f"Fehler: {self._scrub(error)}",
                  f"Kanaele gespeichert: {len(self.channels)} · Kategorien: {len(self.categories)}", "", "## Quellen"]
         for st in self._statuses:

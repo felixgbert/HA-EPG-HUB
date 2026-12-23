@@ -1,6 +1,6 @@
 {
   "domain": "xtream_epg",
-  "name": "Xtream EPG Hub",
+  "name": "Xtream IPTV Hub",
   "categories": [
     "media_entertainment.tv_streaming"
   ],
@@ -21,5 +21,5 @@
   "requirements": [
     "defusedxml>=0.7.1"
   ],
-  "version": "2.7.5"
+  "version": "2.8.0"
 }

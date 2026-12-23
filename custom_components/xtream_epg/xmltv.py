@@ -324,7 +324,7 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
     max_shift = timedelta(seconds=max(shifts.values(), default=0))
     total = 0
     scanned = 0
-    out.write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub">\n')
+    out.write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream IPTV Hub">\n')
     for oc in out_channels:
         out.write(_channel_xml(oc).encode("utf-8"))
     checker = BlockChecker()

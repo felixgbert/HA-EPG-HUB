@@ -23,7 +23,7 @@ from defusedxml import ElementTree as DET
 from .scan import ChannelFilter, Utf8Reader, scan_programmes, tag_times
 from .xmltv import GZIP_LEVEL, _xmltv_time, open_xml, parse_time, xml_text
 
-_HEAD = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream EPG Hub (Playlist)">\n'
+_HEAD = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream IPTV Hub (Playlist)">\n'
 DESC_MAX = 2000
 
 

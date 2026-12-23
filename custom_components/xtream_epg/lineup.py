@@ -661,6 +661,7 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
     year = year or datetime.now().year
     info: dict[str, tuple[str, str, int]] = {}  # Kategorie-ID -> (Sprache, Gruppe, Rang)
     cat_lang: dict[str, str] = {}
+    samples: dict[str, list[str]] = {}  # Sprache -> Beispiel-Kategorien (Panel: was steckt hinter "JP", "LA" ...)
     for c in categories:
         if not isinstance(c, dict):
             continue
@@ -669,6 +670,8 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
         if lang == "XX" or _ADULT_RE.search(name):
             continue
         cat_lang[str(c.get("category_id"))] = lang
+        if len(samples.setdefault(lang, [])) < 3:
+            samples[lang].append(name.strip()[:40])
         if lang not in langs:
             continue
         hit = _vod_brand(name)
@@ -760,4 +763,4 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
             item = {k: v for k, v in item.items() if k not in ("num", "category_ids")}
             out.append({**item, "num": n, "category_id": str(cid), "category_ids": [cid]})
     return {"categories": cats, "items": out, "preview": preview, "ids": {str(i.get(id_field)) for i in out},
-            "available": available, "unresolved": unresolved}
+            "available": available, "samples": samples, "unresolved": unresolved}

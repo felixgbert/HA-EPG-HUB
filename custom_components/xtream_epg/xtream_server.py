@@ -174,7 +174,7 @@ class PlayerApiView(_Base):
         now = dt_util.now()
         return {
             "user_info": {
-                "username": username or lu.username, "password": lu.password, "message": "Xtream EPG Hub", "auth": 1,
+                "username": username or lu.username, "password": lu.password, "message": "Xtream IPTV Hub", "auth": 1,
                 "status": "Active", "exp_date": p.get("exp_date"), "is_trial": str(p.get("is_trial") or "0"),
                 "active_cons": "0", "created_at": p.get("created_at"),
                 "max_connections": str(p.get("max_connections") or "1"),

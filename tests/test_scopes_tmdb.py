@@ -164,3 +164,41 @@ def test_vod_groups_cleanup_and_movie_lookup():
     assert L.generic_group("2020 & Old", 2026) and L.generic_group("Serie", 2026)
     assert L.generic_group("Películas 2026", 2026) and L.generic_group("New Release")
     assert not L.generic_group("Series (TR)", 2026) and not L.generic_group("Studio Ghibli")
+
+
+def test_tmdb_best_result_needs_matching_title():
+    res = [{"id": 1, "name": "Dark Matter"}, {"id": 2, "name": "Dark", "original_name": "Dark"}]
+    assert tmdb.best_result(res, "Dark", False)["id"] == 2
+    assert tmdb.best_result([{"id": 1, "name": "Dark Matter"}], "Dark", False) is None  # kein Raten ohne Jahr
+    assert tmdb.best_result([{"id": 1, "name": "Dark Matter"}], "Dark", True)["id"] == 1  # Jahr schon geprueft
+    assert tmdb.best_result([{"id": 3, "title": "Die fabelhafte Welt der Amélie"}],
+                            "Die fabelhafte Welt der Amelie", False)["id"] == 3
+    assert tmdb.cache_stats({"a": {"s": "Netflix", "t": 100}, "b": {"s": "", "t": 100}}, now=200) == \
+        {"cached": 2, "cached_found": 1}
+
+
+def test_tmdb_busy_is_not_cached_as_miss():
+    """429/5xx: Titel nicht 30 Tage als "ohne Treffer" merken, sondern spaeter erneut fragen."""
+    async def main():
+        async def busy(request):
+            return web.Response(status=503)
+
+        app = web.Application()
+        app.router.add_get("/3/search/tv", busy)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        old, tmdb.API = tmdb.API, f"http://127.0.0.1:{port}/3"
+        try:
+            cache = {}
+            async with aiohttp.ClientSession() as session:
+                done, found, error = await tmdb.resolve(session, "k", [("a", "Severance", "", "DE")], cache,
+                                                        L._vod_brand)
+            assert done == 0 and cache == {} and "ausgelastet" in error
+        finally:
+            tmdb.API = old
+            await runner.cleanup()
+
+    asyncio.run(main())
