@@ -2,6 +2,13 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.7.3] – 2026-12-23
+
+### Behoben
+- **Sky Sport Bundesliga 1 (und ähnliche Fälle):** Auch über den Namen kam noch das falsche Programm – das Anbieter-EPG führt den falsch beschrifteten Sender „DE: SKY SPORT BUNDESLIGA 1 HEVC“ unter „SkySport1.de“. Namenstreffer im Anbieter-EPG unter einer ID, die laut freien Quellen einen anderen Sender bezeichnet, zählen nicht mehr.
+- **Ähnliche Namen überstimmen keine genauen Treffer mehr:** Unscharfe Treffer zählen nur, wenn keine Quelle den Sendernamen genau kennt (bisher galt das je Quelle – zwei „Sky Sport F1“ überstimmten so zwei richtige „Sky Sport Bundesliga 1“).
+- Ergebnis von 2.7.2 im Live-Abgleich: Sky Sport Bundesliga 2–10 und Sky Sport Austria 2–4 haben ihr eigenes Programm statt Sky Sport 2–10; die britischen Sky-Sports-Sender das britische statt des deutschen; US-„West“-Sender die Pacific-Zeiten; SYFY und BBC History ihr eigenes Programm.
+
 ## [2.7.2] – 2026-12-23
 
 ### Behoben

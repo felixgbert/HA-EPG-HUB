@@ -35,12 +35,13 @@ SPORT = ["Fussball Live", "Tennis", "Golf", "Formel 1"]
 COOKING = ["Kochen mit Max", "Backen", "Grillen", "Kochen 2"]
 
 
-def build(tmp_path, sources: list[bytes], channels: list[dict], overrides=None):
+def build(tmp_path, sources: list[bytes], channels: list[dict], overrides=None, provider: int | None = None):
+    """provider: Index der Quelle, die als Anbieter-EPG gilt."""
     srcs = []
     for i, data in enumerate(sources):
         p = tmp_path / f"s{i}.xml"
         p.write_bytes(data)
-        srcs.append({"name": f"s{i}", "path": str(p), "order": i})
+        srcs.append({"name": f"s{i}", "path": str(p), "order": i, **({"kind": "provider"} if i == provider else {})})
     stats = run_build(
         channels=channels, sources=srcs, overrides=overrides or {}, opts={},
         out_path=str(tmp_path / "out.xml"), gz_path=str(tmp_path / "out.gz"),
@@ -1281,3 +1282,17 @@ def test_provider_id_of_other_channel_is_ignored(tmp_path):
     got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
     assert got == {"DE: SKY SPORT 1 HD": ["SkySport1.de"], "DE: SKY SPORT AUSTRIA 1 HEVC": ["SkySportAustria1.de"],
                    "DE: SKY SPORT BUNDESLIGA 1 HEVC": ["SkySportBundesliga1.de"]}
+
+
+def test_provider_name_under_foreign_id_and_fuzzy_outvoting(tmp_path):
+    """Anbieter-EPG listet "DE: SKY SPORT BUNDESLIGA 1 HEVC" unter "SkySport1.de" - der Name von "WOW: SKY SPORT
+    BUNDESLIGA 1" (ohne eigene ID) landet dort nicht. Und zwei aehnliche Namen ("Sky Sport F1") ueberstimmen den genauen
+    Treffer nicht."""
+    prov = xmltv({"SkySport1.de": "DE: SKY SPORT BUNDESLIGA 1 HEVC"}, {"SkySport1.de": COOKING})
+    free = xmltv({"SkySport1.de": "Sky Sport 1", "SkySportBundesliga1.de": "Sky Sport Bundesliga 1"},
+                 {"SkySport1.de": COOKING, "SkySportBundesliga1.de": SPORT})
+    f1a = xmltv({"SkySportF1.de": "Sky Sport F1"}, {"SkySportF1.de": COOKING})
+    f1b = xmltv({"SKY.SPORT.F1.at": "Sky Sport F1"}, {"SKY.SPORT.F1.at": COOKING})
+    _, rep = build(tmp_path, [prov, free, f1a, f1b], [chan(1, "WOW: SKY SPORT BUNDESLIGA 1 ᴴᴰ ◉")], provider=0)
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[1] for m in e["m"]] == ["SkySportBundesliga1.de"]
