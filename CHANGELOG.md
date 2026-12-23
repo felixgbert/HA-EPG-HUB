@@ -2,6 +2,16 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.9.0] – 2026-12-23
+
+### Verbessert
+- **Zuordnung findet mehr Sender, deren Programm schon in einer geladenen Quelle steht** (Auswertung von 2.335 Kanälen ohne EPG: bei 284 lag das richtige Programm bereits vor). Neu als schwache Varianten – ein genauer Name gewinnt immer:
+  - Füllwörter am Ende: „AXS“ = „AXS TV“, „WWE“ = „WWE Network“, „Pursuit“ = „Pursuit Channel“, „MDR“ = „MDR Fernsehen“, „Multimedios Televisión“ = „Multimedios TV“
+  - angeklebtes „HD“ und „HDTV“: „SYFYHD“ = „Syfy“, „NBA TV HDTV“ = „NBA TV“
+  - führendes „The“: „The Victory Channel“ = „Victory Channel“
+  - nur die letzte Klammer weg (Plattform der Quelle): „UniMás (West) (DirecTV US)“ = „UniMás West“ – die Feed-Angabe bleibt erhalten
+- Auf Namensebene finden damit 66 statt 37 dieser 284 Kanäle ihre Quelle. Der Rest sind vor allem US-Lokalsender, die die Quellen nur unter dem Rufzeichen führen, Abkürzungen und umbenannte Sender – dafür bleibt die manuelle Zuordnung.
+
 ## [2.8.0] – 2026-12-23
 
 ### Geändert

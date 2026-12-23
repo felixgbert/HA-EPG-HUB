@@ -45,8 +45,11 @@ _PREFIX_MARKERS = frozenset({
 QUALITY = frozenset({
     "hd", "fhd", "uhd", "sd", "4k", "8k", "hevc", "h265", "h264", "raw", "hq", "fullhd", "hdr",
     "50fps", "60fps", "25fps", "fps", "backup", "vip", "720p", "1080p", "1080i", "2160p", "1080", "720",
-    "2160", "multisub", "multiaudio", "orig", "dolby", "atmos", "dd", "ac3", "lq", "mq",
+    "2160", "multisub", "multiaudio", "orig", "dolby", "atmos", "dd", "ac3", "lq", "mq", "hdtv",
 })
+# Fuellwoerter am Namensende: "AXS TV" = "AXS", "WWE Network" = "WWE", "MDR Fernsehen" = "MDR" - nur als schwache
+# Variante (ein genauer Name gewinnt immer)
+_FILLER_TAIL = frozenset({"tv", "television", "network", "channel", "fernsehen", "canal"})
 _QUALITY_RE = re.compile(r"^(?:\d{3,4}p|\d{2,3}fps|\d{2,3}hz)$")  # "3840P", "50FPS"
 # Laender-Woerter am Namensende ("RTL Germany", "Sky Sport AT", "RTL (DE)") -> zusaetzlicher Schluessel
 _COUNTRY_WORDS = frozenset(set(_CC) | {
@@ -275,6 +278,21 @@ def name_keys_full(name: str) -> tuple[list[str], dict[str, str], set[str]]:
     return list(keys), dict(req), set(weak)  # Kopien: Aufrufer duerfen veraendern
 
 
+def _filler_variants(toks: tuple[str, ...] | list[str]) -> list[str]:
+    """Schwache Varianten: ohne Fuellwort am Ende, ohne fuehrendes "The", ohne angeklebtes "HD" ("SYFYHD")."""
+    t = list(toks)
+    out: list[str] = []
+    if len(t) > 1 and t[0] == "the":
+        t = t[1:]
+        out.append("".join(t))
+    if len(t) > 1 and t[-1] in _FILLER_TAIL:
+        t = t[:-1]
+        out.append("".join(t))
+    if t and len(t[-1]) >= 5 and t[-1].endswith("hd") and t[-1][:-2].isalpha():
+        out.append("".join(t[:-1] + [t[-1][:-2]]))
+    return [v for v in out if len(v) >= 3 and not v.isdigit()]
+
+
 @lru_cache(maxsize=1 << 17)
 def _name_keys_cached(name: str) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...], frozenset[str]]:
     _, rest = split_prefix((name or "")[:500])
@@ -285,6 +303,10 @@ def _name_keys_cached(name: str) -> tuple[tuple[str, ...], tuple[tuple[str, str]
     m = _DASH_TAG_RE.match(rest)
     if m:
         rests.append(rest[m.end():])
+    # nur die letzte Klammer weg - meist Plattform/Quelle: "UniMas (West) (DirecTV US)" -> "UniMas (West)"
+    last_br = re.sub(r"\s*(?:\([^()]*\)|\[[^\]]*\])\s*$", "", rest)
+    if last_br != rest and last_br not in rests and _BRACKETS_RE.search(last_br):
+        rests.append(last_br)
     keys: list[str] = []
     req: dict[str, str] = {}
     plain: set[str] = set()
@@ -309,6 +331,9 @@ def _name_keys_cached(name: str) -> tuple[tuple[str, ...], tuple[tuple[str, str]
         if (len(toks) > 1 and toks[-1] == "plus" and len("".join(toks[:-1])) >= 3
                 and _HD_PLUS_RE.search(r)):
             keys.append("".join(toks[:-1])[:150])
+            weak.add(keys[-1])
+        for variant in _filler_variants(toks):
+            keys.append(variant[:150])
             weak.add(keys[-1])
     for k in list(keys):
         for long_, short in _REGION_ABBR.items():

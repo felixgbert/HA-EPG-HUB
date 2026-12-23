@@ -227,9 +227,9 @@ def test_timezone_shifted_source_still_agrees():
 
 def test_suggestions_for_unmatched(tmp_path):
     s0 = xmltv({"RTL.Crime.de": "RTL Crime", "rtl.de": "RTL", "kochen.de": "Koch TV"}, {"rtl.de": ["A"]})
-    _, rep = build(tmp_path, [s0], [chan(1, "DE: RTL Crime TV")])  # 0.89 < Fuzzy-Schwelle 0.90
+    _, rep = build(tmp_path, [s0], [chan(1, "DE: RTL Crime XL")])  # 0.89 < Fuzzy-Schwelle 0.90
     e = rep["epg"][rep["channels"][0]["out"]]
-    assert e["c"] == "none" and "rtlcrimetv" in e["q"]
+    assert e["c"] == "none" and "rtlcrimexl" in e["q"]
     assert e["s"][0][1] == "RTL.Crime.de" and e["s"][0][3] >= 0.85
     assert all(s[1] != "kochen.de" for s in e["s"])
 
@@ -284,7 +284,7 @@ def test_provider_tags_stripped(name, expected):
 
 def test_extra_key_variants():
     assert "48hours" in name_keys("PLUTO - 48 Hours")
-    assert name_keys("PK: GEO TV (NA)") == ["geotvna", "geotv"]
+    assert name_keys("PK: GEO TV (NA)") == ["geotvna", "geotv", "geo"]  # "geo": schwache Variante (Fuellwort)
 
 
 def test_category_country_hint_and_tag(tmp_path):
@@ -1341,3 +1341,21 @@ def test_west_feed_keeps_name_over_main_channel_id(tmp_path):
     _, rep = build(tmp_path, [src], [chan(1, "US: SYFY WEST HD", "Syfy.us"), chan(2, "US: SYFY HD", "Syfy.us")])
     got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
     assert got["US: SYFY WEST HD"][:1] == ["SyfyPacific.us"]
+
+
+def test_filler_words_and_platform_brackets(tmp_path):
+    """"AXS" = "AXS TV", "WWE" = "WWE Network", "SYFYHD" = "Syfy", Plattform-Klammer der Quelle weg - aber nur als
+    Variante: ein genauer Name gewinnt, und "West" bleibt erhalten."""
+    from xtream_epg.matcher import name_keys_full
+    keys, _, weak = name_keys_full("AXS TV (DirecTV US)")
+    assert "axs" in keys and "axs" in weak
+    assert "unimaswest" in name_keys_full("UniMás (West) (DirecTV US)")[0]
+    assert "syfy" in name_keys_full("TV: SYFYHD")[0] and "nbatv" in name_keys_full("PRIME: NBA TV HDTV")[0]
+    assert "victorychannel" in name_keys_full("US: THE VICTORY CHANNEL HD")[0]
+    src = xmltv({"AXS.TV.us2": "AXS TV (DirecTV US)", "WWE.Network.us2": "WWE Network (DirecTV US)",
+                 "Golf.de": "Golf", "Golf.Channel.us2": "Golf Channel (DirecTV US)"},
+                {"AXS.TV.us2": SPORT, "WWE.Network.us2": COOKING, "Golf.de": SPORT, "Golf.Channel.us2": COOKING})
+    _, rep = build(tmp_path, [src], [chan(1, "AT&T: AXS ᴿᴬᵂ"), chan(2, "US: WWE HD"), chan(3, "US: GOLF CHANNEL HD")])
+    got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
+    assert got["AT&T: AXS ᴿᴬᵂ"] == ["AXS.TV.us2"] and got["US: WWE HD"] == ["WWE.Network.us2"]
+    assert got["US: GOLF CHANNEL HD"] == ["Golf.Channel.us2"]  # genauer Name vor Variante "golf"
