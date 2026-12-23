@@ -1319,3 +1319,25 @@ def test_fuzzy_kept_when_exact_hit_is_empty(tmp_path):
     _, rep = build(tmp_path, [empty, near], [chan(1, "PRIME: ADULT ANIMATION ᴿᴬᵂ")])
     e = rep["epg"][rep["channels"][0]["out"]]
     assert [m[1] for m in e["m"]] == ["AdultAnimation.paramount+"]
+
+
+def test_same_channel_spelling_is_narrow():
+    """Nur Fuellwort, doppelter Buchstabe oder Umlaut gelten als gleicher Sender - Zusaetze wie West, +1, UHD,
+    Regionen oder Ziffern nie (2.7.4 hatte sonst West-, +1- und UHD-Sender wieder dem Hauptsender gegeben)."""
+    from xtream_epg.matcher import _same_channel_spelling as same
+    assert same("geo", "geotelevision") and same("buzzr", "buzzrtv")
+    assert same("paramount", "paramountnetwork")
+    assert same("atresseries", "atreseries") and same("mdrthueringen", "mdrthuringen")
+    for key, lk in (("syfywest", "syfy"), ("itv2plus1", "itv2"), ("bbconesouthwest", "bbconesoutheast"),
+                    ("skysportbundesliga1", "skysportbundesligauhd"), ("skysport1", "skysport2"),
+                    ("skysportsnewshq", "skysportnews"), ("sport1", "sport")):
+        assert not same(key, lk), (key, lk)
+
+
+def test_west_feed_keeps_name_over_main_channel_id(tmp_path):
+    """"US: SYFY WEST HD" mit Anbieter-ID Syfy.us: freie Quellen fuehren Syfy und Syfy West getrennt -
+    der West-Sender bekommt das West-Programm, nicht das der Ostkueste."""
+    src = xmltv({"Syfy.us": "Syfy", "SyfyPacific.us": "Syfy West"}, {"Syfy.us": SPORT, "SyfyPacific.us": COOKING})
+    _, rep = build(tmp_path, [src], [chan(1, "US: SYFY WEST HD", "Syfy.us"), chan(2, "US: SYFY HD", "Syfy.us")])
+    got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
+    assert got["US: SYFY WEST HD"][:1] == ["SyfyPacific.us"]

@@ -86,6 +86,25 @@ def less_specific_id(key: str, epg_id: str) -> bool:
     return bool(m and local) and not re.search(r"\d", local) and key.startswith(local) and len(key) > len(local)
 
 
+_ID_FILLER = ("network", "channel", "television", "tv")
+
+
+def _same_channel_spelling(key: str, lk: str) -> bool:
+    """Name und ID meinen sicher denselben Sender: der Name ist die ID ohne Fuellwort ("paramount" =
+    "paramountnetwork") oder unterscheidet sich nur in einem doppelten Buchstaben ("atresseries" = "atreseries") oder Umlaut.
+    Bewusst eng: "syfywest"/"syfy", "itv2plus1"/"itv2", "bbconesouthwest"/"...east" bleiben verschiedene Sender."""
+    if lk.startswith(key) and lk[len(key):] in _ID_FILLER:
+        return True
+    long, short = (key, lk) if len(key) > len(lk) else (lk, key)
+    if len(long) != len(short) + 1 or len(short) < 6:
+        return False
+    for i in range(1, len(long)):
+        umlaut = long[i] == "e" and long[i - 1] in "aou"  # "thueringen" = "thuringen"
+        if (umlaut or (long[i] == long[i - 1] and long[i].isalpha())) and long[:i] + long[i + 1:] == short:
+            return True
+    return False
+
+
 def id_names_other_channel(key: str, epg_id: str, sources: list[SourceIndex]) -> bool:
     """Anbieter-ID nennt einen anderen Sender als der Name: "DE: SKY SPORT BUNDESLIGA 1 HEVC" und "DE: SKY SPORT
     AUSTRIA 1 HEVC" tragen beide "SkySport1.de". Erkennbar daran, dass freie Quellen beide Namen als verschiedene
@@ -94,8 +113,8 @@ def id_names_other_channel(key: str, epg_id: str, sources: list[SourceIndex]) ->
     lk = local[0] if local else ""
     if not key or not lk or lk == key or len(lk) < 4:
         return False
-    if lk.startswith(key) or key.startswith(lk) or SequenceMatcher(None, key, lk).ratio() >= 0.85:
-        return False  # Kurzform ("Paramount" = ParamountNetwork) oder Schreibvariante ("atresseries"/"atreseries")
+    if _same_channel_spelling(key, lk):
+        return False
     seen = False
     for s in sources:
         if getattr(s, "provider", False):

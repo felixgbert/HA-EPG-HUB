@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.7.5] – 2026-12-23
+
+### Behoben
+- Die Regel für Kurzformen aus 2.7.4 war zu weit gefasst: „SYFY WEST“ galt als Kurzform von „Syfy“, „ITV 2+1“ als „ITV2“, „Sky Sport Bundesliga 1“ als „Bundesliga UHD“ – dadurch bekamen West-, +1- und UHD-Sender wieder das Programm des Hauptsenders. Jetzt gelten nur noch ein Füllwort (Network, Channel, TV, Television), ein doppelter Buchstabe oder ein Umlaut als gleicher Sender.
+
 ## [2.7.4] – 2026-12-23
 
 ### Behoben (Nebenwirkungen aus 2.7.3, im Live-Abgleich gefunden)
