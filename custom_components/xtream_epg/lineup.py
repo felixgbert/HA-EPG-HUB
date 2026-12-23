@@ -16,7 +16,7 @@ from typing import Any
 
 from .events import drop_reason
 from .lineup_rules import (
-    BRACKET_WORDS, BRANDS, CANON, COUNTRY_WORDS, EVENTS_GROUP, FALLBACK_GROUP, QUALITY_WORDS, TAIL_WORDS, VOD_BRANDS, VOD_LANG,
+    EVENT_NAME_ALIASES, MIN_VOD_GROUP, VOD_GENRES, BRACKET_WORDS, BRANDS, CANON, COUNTRY_WORDS, EVENTS_GROUP, FALLBACK_GROUP, QUALITY_WORDS, TAIL_WORDS, VOD_BRANDS, VOD_LANG,
     VOD_LANG_WORDS, ADULT_RE, TOP, SPORT_RE, SPORT_GROUPS, TOP_GROUP, SPORT_GROUP, LOOP_RE, ALIASES, CAT_GENRE_WORDS,
     EVENT_CAT_DROP, EVENTS_PREFIX, GENRE_FALLBACK, GENRE_SHARED, GENRE_WORDS, GENRES, OLD_GENRES, REGIONS, REPLAY_RE,
     TOP_COUNT, TOP_MORE,
@@ -29,6 +29,8 @@ from .rights import family, rank as rights_rank
 _BRANDS = {cc: [(g, re.compile("|".join(f"(?:{p})" for p in pats)), [re.compile(p) for p in pats]) for g, pats in rules]
            for cc, rules in BRANDS.items()}
 _VOD_BRANDS = [(g, re.compile(p)) for g, p in VOD_BRANDS]
+_EVENT_NAME_ALIASES = [(re.compile(p, re.I), r) for p, r in EVENT_NAME_ALIASES]
+_VOD_GENRES = [(g, re.compile(p)) for g, p in VOD_GENRES]
 _BRACKET_RE = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
 _YEAR_RE = re.compile(r"\s*(?:[-–|]\s*)?[(\[]?\b((?:19|20)\d\d)\b[)\]]?\s*$")
 _EDGE = " -–—|:•·_,.*#=~/&"
@@ -156,12 +158,16 @@ def event_name(name: str) -> str:
     """PPV-Kanaele tragen das aktuelle Spiel im Namen ("End | Pacers vs. Clippers | ... | DE: SOCCER PPV 1"):
     in der Playlist steht der feste Kanalname ("Soccer PPV 1") - das Spiel zeigt das EPG."""
     parts = [p for p in name.split("|") if p.strip()]
+    out = tidy(name)
     if len(parts) > 1:
         for p in reversed(parts):
             code, rest = split_prefix(p.strip())
             if code and _letters(rest):
-                return tidy(p.strip())
-    return tidy(name)
+                out = tidy(p.strip())
+                break
+    for rx, repl in _EVENT_NAME_ALIASES:  # "Dplus PPV 1" -> "Discovery+ PPV 1" (wie die Gruppe)
+        out = rx.sub(repl, out)
+    return out
 
 
 @lru_cache(maxsize=1 << 16)
@@ -359,8 +365,9 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
                epg_has: set[str], quality: dict[str, dict[str, Any]], cfg: dict[str, Any], ids: dict[str, int],
                cat_ids: dict[str, int], counts: dict[str, dict[str, int]] | None = None,
                now: datetime | None = None, tz: str = "Europe/Berlin",
-               run_names: dict[str, str] | None = None) -> dict[str, Any]:
-    """rows: Stream-ID -> EPG-Kanal-ID aus dem letzten Lauf; epg_has: EPG-Kanal-IDs mit Sendungen.
+               run_names: dict[str, str] | None = None, epg_real: set[str] | None = None) -> dict[str, Any]:
+    """rows: Stream-ID -> EPG-Kanal-ID aus dem letzten Lauf; epg_has: EPG-Kanal-IDs mit Sendungen;
+    epg_real: davon die mit Sendungen aus einer Quelle (nicht nur aus dem Event-Namen erzeugt).
     now/tz: Event-Filter (beendet, leere Slots, Platzhalter, > 7 Tage voraus) und EPG aus dem Event-Namen;
     run_names: Stream-ID -> Name beim letzten Lauf (Event umbenannt -> dessen EPG ist veraltet).
     counts: EPG-Kanal-ID -> {Wettbewerb: Uebertragungen} (rights.scan_epg) fuer die Sortierung nach Favoriten."""
@@ -387,11 +394,26 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
     event_drops: dict[str, int] = {}
     ev_filter = now is not None and cfg.get("event_filter", True)
     stable_id, stable_cat = _Ids(ids), _Ids(cat_ids)
+    real = epg_has if epg_real is None else epg_real
+    # Event-Kategorie ohne aktuelles Event ("SPORT EUROPE PPV", alle Slots leer): der erste Slot bleibt mit
+    # "Derzeit kein Event" stehen - die Kategorie verschwindet nicht und taucht beim naechsten Event wieder auf.
+    spare: dict[str, list[dict[str, Any]]] = {}
+    with_event: set[str] = set()
+    idle_ids: set[int] = set()
+
+    def _all_channels():
+        yield from channels
+        for cat_id, chs in spare.items():
+            if cat_id not in with_event:
+                pick = min(chs, key=lambda c: _natural(event_name(c.get("name") or "")))
+                idle_ids.add(id(pick))
+                yield pick
 
     found: dict[str, int] = {}
     merged: dict[str, dict[str, Any]] = {}
-    for ch in channels:
+    for ch in _all_channels():
         name = ch.get("name") or ""
+        idle = id(ch) in idle_ids
         cat = str(ch.get("cat") or "")
         kind = classify(name, cat_names.get(cat, ""))
         if kind == "header":
@@ -399,7 +421,8 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         cc = channel_country(ch, cat_names)
         if not cc:
             continue
-        found[cc] = found.get(cc, 0) + 1
+        if not idle:
+            found[cc] = found.get(cc, 0) + 1
         if cc not in wanted or cat in excluded:
             continue
         if no_loop and is_loop(name, cat_names.get(cat, "")):
@@ -419,9 +442,16 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         fixed = False
         if kind == "event" and ev_filter:
             why = drop_reason(name, now, tz)
-            if why == "leerer Slot" and rows.get(str(ch.get("id")), "") in epg_has:
-                # fester PPV-Kanal mit echtem EPG ("DE: MAGENTA SPORT PPV 3" = Sport 3 - myTeamTV): behalten
+            if why == "leerer Slot" and rows.get(str(ch.get("id")), "") in real:
+                # fester PPV-Kanal mit echtem EPG ("DE: MAGENTA SPORT PPV 3" = Sport 3 - myTeamTV): behalten.
+                # Ein Programm, das der letzte Lauf nur aus dem damaligen Event-Namen erzeugt hat, zaehlt nicht.
                 why, fixed = "", True
+            if why and idle:
+                why = ""
+            elif why in ("leerer Slot", "beendet"):
+                spare.setdefault(cat, []).append(ch)
+            elif not why:
+                with_event.add(cat)
             if why:
                 event_drops[why] = event_drops.get(why, 0) + 1
                 continue
@@ -438,7 +468,7 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         else:
             key = f"{cc}|{dedupe_key(text)}"
         entry = merged.setdefault(key, {"key": key, "cc": cc, "kind": kind, "text": text, "top": top,
-                                        "alias": alias, "sources": [], "fixed": fixed})
+                                        "alias": alias, "sources": [], "fixed": fixed, "idle": idle})
         if entry["top"] is None and top is not None:  # "LA1" kam zuerst, "La 1" ist der Top-Sender
             entry["top"], entry["text"] = top, text
         entry["sources"].append(ch)
@@ -486,8 +516,9 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         epg = next((o for o in outs if o and o in epg_has), next((o for o in outs if o), ""))
         has_epg = epg in epg_has
         if entry["kind"] == "event" and now is not None and not entry["fixed"] and not (
-                has_epg and (run_names or {}).get(str(best.get("id"))) == raw_name):
-            # neues oder umbenanntes Event: EPG aus dem aktuellen Namen (Playlist-EPG), nicht das vom letzten Lauf
+                epg in real and (run_names or {}).get(str(best.get("id"))) == raw_name):
+            # Event ohne Quellen-EPG: Sendungen stuendlich aus dem aktuellen Namen (Playlist-EPG) - nicht das, was der
+            # letzte Lauf (bis zu 12 h alt) aus dem damaligen Namen erzeugt hat; dessen Bloecke laufen ab.
             epg, has_epg = f"ev.{best.get('id')}", True
         q = quality.get(str(best.get("id"))) or {}
         g = groups.setdefault(label, {"label": label, "cc": cc, "channels": [], "auto": auto_label == label,
@@ -563,6 +594,14 @@ def _vod_brand(name: str) -> tuple[str, int] | None:
     return None
 
 
+def _vod_genre(name: str) -> tuple[str, int] | None:
+    low = unicodedata.normalize("NFKC", name).lower()
+    for i, (group, pat) in enumerate(_VOD_GENRES):
+        if pat.search(low):
+            return group, i
+    return None
+
+
 def vod_language(name: str) -> str:
     """Sprache einer Film-/Serienkategorie: "DE| NETFLIX" -> DE, "GERMANY SERIE" -> DE, "NETFLIX SERIES" -> EN."""
     code = split_prefix(name)[0]
@@ -580,32 +619,40 @@ def vod_language(name: str) -> str:
     return VOD_LANG_WORDS.get(first, "EN")
 
 
+GENERIC_RANK = NO_ORDER + 2  # "Filme"/"Serien": am Ende, jede andere Kategorie ist aussagekraeftiger
 COLLECTION = "Sammlung"  # 4K/UHD/Bluray/3D: wird aufgeloest (Dienst per TMDB, sonst "Filme"/"Serien")
 _YEAR_TAIL = re.compile(r"\s*\((\d{4})\)\s*$")
-_GENERIC_WORDS = {"serie", "serien", "series", "filme", "film", "movies", "movie", "peliculas", "películas", "pelis"}
+# Kategorien ohne eigenen Inhalt: allgemein, nur Jahrgang/Neuerscheinung, Untertitel, Studio. Ihre Titel kommen zum
+# Dienst (TMDB) oder nach "Filme"/"Serien".
+_GENERIC_WORDS = {"serie", "serien", "series", "filme", "film", "movies", "movie", "peliculas", "películas", "pelis",
+                  "new", "neu", "neue", "neuheiten", "release", "releases", "novedades", "latest", "recent", "recently",
+                  "added", "subtitles", "subtitulos", "subtitulado", "subtitled", "sub", "subs", "eng", "vose", "omu",
+                  "italian", "universal", "warner", "bros", "sony", "mgm", "lionsgate", "a24", "studio", "studios",
+                  "hd", "fhd", "vip", "premium", "multi", "audio", "dual", "mix", "plus", "all", "alle", "todas"}
 _CAT_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 
 
-def generic_group(label: str, year: int) -> bool:
-    """Allgemeine Film-/Serienkategorie ohne Dienst/Genre: "Serie", "Series", "Filme 1940/2024", "2020 & Old".
-    Neuerscheinungen ("Filme 2025/2026", "Películas 2026") bleiben eigene Gruppen."""
+def generic_group(label: str, year: int | None = None) -> bool:
+    """Allgemeine Film-/Serienkategorie ohne Dienst/Genre: "Serie", "Series", "Filme 1940/2024", "2020 & Old",
+    "Filme 2025/2026", "New Release", "Italian Sub Eng". Jahrgaenge sind keine Gruppe - die Titel kommen zum Dienst."""
     low = label.lower()
-    years = [int(y) for y in _CAT_YEAR_RE.findall(low)]
-    words = re.sub(r"\b(?:19|20)\d{2}\b|[/&,+–-]|\b(?:old|and|und|y)\b", " ", low).split()
-    if not (words or years) or not all(w in _GENERIC_WORDS for w in words):  # nur Jahre ("2020 & Old") zaehlt auch
-        return False
-    return not years or max(years) < year - 1
+    years = _CAT_YEAR_RE.findall(low)
+    words = re.sub(r"\b(?:19|20)\d{2}\b|\b\d{2}\b|[/&,+–()\[\]-]|\b(?:old|and|und|y)\b", " ", low).split()
+    return bool(words or years) and all(w in _GENERIC_WORDS for w in words)  # nur Jahre ("2020 & Old") zaehlt auch
 
 
 def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, id_field: str,
               langs: list[str], hidden_groups: set[str], cat_ids: dict[str, int], prefix: str,
-              services: dict[str, str] | None = None, year: int | None = None) -> dict[str, Any]:
+              services: dict[str, str] | None = None, year: int | None = None,
+              min_group: int = MIN_VOD_GROUP) -> dict[str, Any]:
     """Filme (id_field="stream_id") oder Serien ("series_id"): nur Kategorien der gewaehlten Sprachen (eigene Auswahl,
     unabhaengig von den Live-Laendern), nach Dienst gebuendelt, Titel bereinigt, Doppelte (gleicher Titel und Jahr)
     nur einmal - in bester Qualitaet. "available": Titel je Sprache beim Anbieter (fuer die Auswahl im Panel).
     services: "Sprache|Titel" -> Dienst-Gruppe (TMDB) fuer Titel aus Sammelgruppen ("DE 4K", Kategorien ohne Dienst);
     "unresolved": solche Titel ohne Eintrag [(Schluessel, Titel ohne Jahr, Jahr, Sprache, Art)] fuer die naechste
-    Abfrage. Sammelgruppen (4K, Bluray ...) verschwinden: Dienst laut TMDB, sonst "Filme"/"Serien"."""
+    Abfrage. Sammelgruppen (4K, Bluray ...) verschwinden: Dienst laut TMDB, sonst "Filme"/"Serien".
+    Gruppen je Sprache: Dienste, dann einheitliche Genres (VOD_GENRES), dann uebrige Anbieter-Kategorien, zuletzt
+    "Filme"/"Serien"; Gruppen unter `min_group` Titeln gehen in "Filme"/"Serien" auf."""
     langs = [str(x).upper() for x in dict.fromkeys(langs)]
     is_series = id_field == "series_id"
     generic, kind, svc_prefix = ("Serien", "tv", "") if is_series else ("Filme", "movie", "m|")
@@ -629,7 +676,13 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
             group, rank = hit
         else:
             label = category_label(name) or FALLBACK_GROUP
-            group, rank = (generic if generic_group(label, year) else label), NO_ORDER
+            g_hit = None if generic_group(label, year) else _vod_genre(name)
+            if g_hit:
+                group, rank = g_hit[0], len(_VOD_BRANDS) + g_hit[1]
+            elif generic_group(label, year):
+                group, rank = generic, GENERIC_RANK
+            else:
+                group, rank = label, NO_ORDER
         info[str(c.get("category_id"))] = (lang, group, rank)
     available: dict[str, int] = {}
     for item in items:
@@ -660,6 +713,16 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
                 label, r = f"{lang} | {group}", rank
             best[key] = (s, it, label, r)
 
+    def merge_small() -> None:
+        sizes: dict[str, int] = {}
+        for _, _, label, _ in best.values():
+            sizes[label] = sizes.get(label, 0) + 1
+        for key, (s, item, label, rank) in list(best.items()):
+            lang, group = label.split(" | ", 1)
+            if group not in (generic, COLLECTION) and sizes[label] < min_group:
+                best[key] = (s, item, f"{lang} | {generic}", GENERIC_RANK)
+
+    merge_small()  # vor TMDB: deren Titel bekommen so auch einen Dienst
     brand_rank = {g: i for i, (g, _) in enumerate(_VOD_BRANDS)}
     unresolved: list[tuple[str, str, str, str, str]] = []
     for key, (s, item, label, rank) in list(best.items()):
@@ -670,11 +733,12 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
         if svc and svc in brand_rank:
             best[key] = (s, item, f"{lang} | {svc}", brand_rank[svc])
         elif group == COLLECTION:
-            best[key] = (s, item, f"{lang} | {generic}", NO_ORDER)
+            best[key] = (s, item, f"{lang} | {generic}", GENERIC_RANK)
         if svc is None:
             m = _YEAR_TAIL.search(item["name"])
             unresolved.append((svc_prefix + key, _YEAR_TAIL.sub("", item["name"]), m.group(1) if m else "", lang, kind))
 
+    merge_small()  # TMDB hat einzelne Titel einem sonst kleinen Dienst zugeordnet
     by_label: dict[str, list[dict[str, Any]]] = {}
     ranks: dict[str, tuple] = {}
     for _, item, label, rank in best.values():

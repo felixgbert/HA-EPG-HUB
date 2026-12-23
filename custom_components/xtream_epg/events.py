@@ -52,8 +52,10 @@ _DATE_PATTERNS = [
     re.compile(_WD + r"(?P<d>\d{1,2})\.(?P<m>\d{1,2})\.(?P<y>\d{2,4})?,?\s+" + _TIME, re.I),
     # "2026-12-19 20:30", "2026-12-22 | 00:30 (GMT)"
     re.compile(r"(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})(?:[ T]|\s*[|│┃·,]\s*)" + _TIME, re.I),
+    # "23-12-2026 | 13:24 (GMT)", "23-12-2026 13:24" (Tag zuerst; mit Schraegstrich waere es mehrdeutig)
+    re.compile(r"\b(?P<d>\d{1,2})-(?P<m>\d{1,2})-(?P<y>\d{4})(?:[ T]|\s*[|│┃·,]\s*)" + _TIME, re.I),
 ]
-_STATUS = re.compile(r"^(?P<s>live|next|upcoming|now|soon|coming up|replay|ended|finished|jetzt|gleich|demnächst)"
+_STATUS = re.compile(r"^(?P<s>live|next|upcoming|now|soon|coming up|replay|ended|end|finished|jetzt|gleich|demnächst)"
                      r"(?:\s*[:\-–]\s*|$)", re.I)
 _CHANNEL = re.compile(r"^[A-Z]{2,4}\s*[:|]\s*\S")  # "DE: DYN PPV 1"
 _CHANNEL_THEN_TITLE = re.compile(r"^([A-Z]{2,4}\s*:\s*[^:]*?\b(?:PPV|EVENTS?)\b\s*\d*)\s*[:\-–]\s*(\S.*)$", re.I)
@@ -62,7 +64,7 @@ _AT_SEP = re.compile(r"\s+@\s+(?=[A-Za-z]{3}\b|\d)")  # "Titel @ Dec 18 07:30" -
 _LEAD_TAG = re.compile(r"^[A-Z]{2}\s*:\s+(?=\S)")
 PLACEHOLDER_AFTER = timedelta(days=366)  # "(2098-12-31 08:00:01)" = Platzhalter des Anbieters
 _JUNK_WORDS = {"8k", "4k", "uhd", "fhd", "hd", "sd", "exclusive", "raw", "hevc", "multi", "audio", "de", "en",
-               "ger", "eng", "ᴴᴰ", "ᵁᴴᴰ", "ᴿᴬᵂ", "only", "backup"}
+               "ger", "eng", "ᴴᴰ", "ᵁᴴᴰ", "ᴿᴬᵂ", "only", "backup", "all"}  # "all": Sprachangabe ("| all |")
 _JUNK_RE = re.compile(r"^\d+(?:fps|p|k)$", re.I)
 # bleiben in Grossbuchstaben ("UFC", "FC Bayern", "NBA")
 _ABBR = {"ufc", "bbc", "nba", "nfl", "nhl", "mlb", "wwe", "aew", "pfl", "fc", "sc", "sv", "vfb", "vfl", "bvb", "psg", "usa",
@@ -196,7 +198,7 @@ def parse_undated(name: str) -> Event | None:
     "DE: BUNDESLIGA REPLAY 1") und beendete Events ("ENDED | …") ergeben None."""
     name, channel = _prepare(name)
     status, channel, parts = _segments(name, None, channel)
-    if not parts or status in ("replay", "ended", "finished") or _NO_EVENT.search(name):
+    if not parts or status in ("replay", "ended", "end", "finished") or _NO_EVENT.search(name):
         return None
     if status not in _LIVE_STATUS | _SOON_STATUS and not _PAIR.search(parts[0]):
         return None
@@ -323,8 +325,27 @@ def undated_programmes(ev: Event, now: datetime, lo: datetime, hi: datetime, spo
     return out
 
 
+IDLE_TITLE = "Derzeit kein Event"
+IDLE_BLOCK = timedelta(hours=4)
+IDLE_SPAN = timedelta(hours=48)
+
+
+def idle_programmes(now: datetime) -> list[tuple]:
+    """Slot ohne Event: Hinweis-Bloecke ab der vollen Stunde statt leerem EPG (sonst wirkt der Sender kaputt).
+    Der stuendliche Abgleich ersetzt sie, sobald der Anbieter dem Slot ein Event gibt."""
+    t = now.replace(minute=0, second=0, microsecond=0)
+    end = t + IDLE_SPAN
+    desc = "Auf diesem Event-Kanal ist gerade nichts angekündigt. Kommt ein Event, steht es nach dem nächsten " \
+           "stündlichen Abgleich hier."
+    out = []
+    while t < end:
+        out.append((t, t + IDLE_BLOCK, IDLE_TITLE, "", desc, ""))
+        t += IDLE_BLOCK
+    return out
+
+
 EVENT_AHEAD = timedelta(days=7)  # Events weiter in der Zukunft erst spaeter in die Playlist
-_DONE_STATUS = {"ended", "finished"}
+_DONE_STATUS = {"ended", "end", "finished"}
 
 
 def drop_reason(name: str, now: datetime, local: str = "Europe/Berlin", ahead: timedelta = EVENT_AHEAD) -> str:

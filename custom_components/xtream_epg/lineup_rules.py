@@ -383,20 +383,53 @@ COUNTRY_WORDS = frozenset({
 })
 
 # Streaming-Dienste fuer Film- und Serienkategorien (Muster auf den kleingeschriebenen Kategorienamen)
+# Kurzformen in PPV-Kanalnamen -> Name des Anbieters, wie ihn die Gruppe traegt ("DE: DPLUS PPV 1" in "DISCOVERY+ PPV")
+EVENT_NAME_ALIASES: list[tuple[str, str]] = [(r"^(?:dplus|d\+)(?=\s)", "Discovery+")]
+
 VOD_BRANDS: list[tuple[str, str]] = [
     ("Netflix", r"netflix"), ("Amazon Prime", r"amazon|prime ?video|\bprime\b"), ("Disney+", r"disney"),
     ("Apple TV+", r"apple"), ("SkyShowtime", r"sky ?showtime"), ("Sky & WOW", r"\bsky\b|\bwow\b"),
     ("Paramount+", r"paramount|showtime"),  # Showtime laeuft bei Paramount+
     ("RTL+", r"rtl ?(\+|plus)|\brtl\b"), ("Joyn", r"joyn"), ("MagentaTV", r"magenta"),
     ("HBO Max", r"\bhbo\b|\bmax\b"), ("Hulu", r"hulu"), ("Peacock", r"peacock"), ("Movistar+", r"movistar"),
-    ("Filmin", r"filmin"), ("Discovery+", r"discovery"), ("DAZN", r"dazn"),
+    ("Filmin", r"filmin"), ("Discovery+", r"discovery"), ("DAZN", r"dazn"), ("Vix", r"\bvix\b"),
+    ("Atresplayer", r"atres ?player"),
     ("ARD & ZDF Mediathek", r"mediathek|\bard\b|\bzdf\b"), ("Crunchyroll", r"crunchyroll"),
     ("Kino", r"\bkino\b|cinema|\bcine\b|theater|theatre|estreno|im kino"),
-    ("Kinder", r"\bkids?\b|kinder|infantil|children|family|familie|animation|zeichentrick|nickelodeon|\bnick\b"),
+    ("Kinder", r"\bkids?\b|kinder|infantil|children|family|familie|animation|animaci[oó]n|zeichentrick|nickelodeon|"
+               r"\bnick\b"),
     ("Dokus", r"doku|docu|documentar"), ("Reality-TV", r"reality"), ("Anime", r"anime"),
     # Sammelgruppen nach Bildqualitaet - keine eigene Gruppe: Titel kommen zum Dienst (TMDB) oder nach "Filme"/"Serien"
     ("Sammlung", r"\b4k\b|\buhd\b|2160|blu ?ray|\b3d\b"),
 ]
+
+# Film-/Serienkategorien ohne Dienst -> einheitliche Genre-Gruppen, in jeder Sprache gleich benannt ("Películas Terror"
+# und "Horror" -> "Horror"). Reihenfolge = Vorrang beim Treffer und Reihenfolge in der Playlist (nach den Diensten).
+VOD_GENRES: list[tuple[str, str]] = [
+    ("Action", r"\baction\b|\bacci[oó]n\b"),
+    ("Abenteuer", r"adventure|abenteuer|aventura"),
+    ("Komödie", r"comed|kom[oö]die|humor"),
+    ("Drama", r"\bdramas?\b"),
+    ("Thriller & Krimi", r"thriller|suspense|crime|\bkrimi|mystery|polic[ií]a"),
+    ("Horror", r"horror|terror|miedo"),
+    ("Science-Fiction & Fantasy", r"sci-?fi|science.?fiction|ciencia.?ficci|fantasy|fantas[ií]a|fantasie"),
+    ("Romantik", r"roman(?:ce|tic|tik|ti)"),
+    ("Western", r"western"),
+    ("Krieg & Geschichte", r"\bwar\b|\bkrieg|guerra|\bhistor"),
+    ("Weihnachten", r"christmas|xmas|weihnacht|navidad"),  # vor "Religion" ("christ")
+    ("Musik & Konzerte", r"concert|konzert|musical|\bmusic|\bmusik|m[uú]sica"),
+    ("Sport", r"\bsports?\b|soccer|fu(?:ss|ß)ball|football|f[uú]tbol|formula ?1|formel ?1|\bf1\b|motogp|wrestling|"
+              r"\bwwe\b|\bufc\b|boxing|\bboxen\b|boxeo|la ?liga|partidos|fifa|\bnba\b|\bnfl\b|\bnhl\b|tennis|"
+              r"\bgolf\b|workout|fitness|\bafl\b|baseball|basketball|hockey|rugby|cricket"),
+    ("Religion", r"bibl|christian|christlich|religi|faith|glaube|gospel"),
+    ("Klassiker", r"classic|cl[aá]sic|klassik|antigu|oldies"),  # vor "Reihen" ("Antiguas y Sagas")
+    ("Reihen & Sammlungen", r"collection|colecci|\bsagas?\b|james bond|\b007\b|marvel|\bdc\b|ghibli|bud spencer|"
+                            r"terence hill|imdb|\btop ?\d+|harry potter|star wars|universe|universo|trilog"),
+    ("Telenovelas & Soaps", r"telenovela|novela|\bsoaps?\b|turcas|turkish|\(tr\)|t[uü]rk"),  # vor "Bollywood"
+    ("Bollywood", r"bollywood|indian|hindi|desi|tamil|telugu"),
+]
+# Gruppen mit weniger Titeln gehen in "Filme"/"Serien" auf ("Studio Ghibli" mit 1 Film)
+MIN_VOD_GROUP = 10
 
 # Sprache von Film-/Serienkategorien ohne Kuerzel am ersten Wort: "GERMANY SERIE", "ESPAÑA NETFLIX", "ENGLISH KIDS".
 # Kategorien ganz ohne Sprachangabe ("NETFLIX SERIES") gelten als Englisch.

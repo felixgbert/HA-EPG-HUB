@@ -2,6 +2,26 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.7.0] – 2026-12-23
+
+### Behoben – EPG-Zuordnung
+- **Ähnliche Sender bekommen kein fremdes Programm mehr.** Drei Fehlerklassen, an der echten Senderliste gefunden:
+  - Sender mit „+“ sind eigene Sender: „DAZN FAST+“ lief mit dem Programm von „DAZN FAST“, „Bally Sports South Plus“ mit dem von „Bally Sports South“. Ein Plus-Sender ohne eigenes EPG bleibt jetzt lieber leer. Nur „HD+“ (Plattform) zählt als derselbe Sender.
+  - UHD-Sender sind eigene Sender: „Sky Sport Bundesliga 1“ bekam teils das EPG von „Sky Sport Bundesliga UHD“.
+  - Sprachfassungen in Klammern: „MY SPORTS 1 HD (FR)“ bekam das Programm des deutschen MySports 1.
+
+### Behoben – Events
+- **Event-EPG immer aktuell:** Event-Sender ohne Quellen-EPG bekommen ihre Sendungen stündlich aus dem aktuellen Namen. Bisher nutzte die Playlist bei gleichem Namen die Blöcke des letzten EPG-Laufs (bis zu 12 h alt), die längst abgelaufen waren – „Soccer PPV 34“ zeigte keine Sendung.
+- Ein leerer Slot gilt nur noch als fester Sender, wenn er echtes EPG aus einer Quelle hat – nicht, wenn der letzte Lauf nur das Spiel von gestern aus dem Namen erzeugt hatte („Disney+ PPV 1“ ohne Sendung).
+- **Jede Event-Kategorie bleibt sichtbar:** Hat eine Kategorie gerade kein Event („SPORT EUROPE PPV“, alle Slots leer), bleibt ihr erster Slot mit „Derzeit kein Event“ in der Playlist.
+- Datum „23-12-2026 | 13:24 (GMT)“ (Tag zuerst) wird erkannt; Status „End“ gilt als beendet (stand vorher als Titel „End“ im EPG); die Sprachangabe „all“ steht nicht mehr im Titel.
+- „Dplus PPV 1“ heißt „Discovery+ PPV 1“ – wie seine Gruppe.
+
+### Geändert – Filme & Serien
+- **Einheitliche Gruppen in allen Sprachen:** erst Streaming-Dienste (neu: Vix, Atresplayer), dann feste deutsche Genres (`Action`, `Komödie`, `Horror`, `Sport`, `Weihnachten`, `Reihen & Sammlungen`, `Telenovelas & Soaps` …), zuletzt `Filme`/`Serien`. „Películas Terror“ → Horror, „Soccer Hockey“ und „Fussball“ → Sport, „Studio Ghibli“/„James Bond 007“/„IMDb Top 100“ → Reihen & Sammlungen.
+- Jahrgänge und Neuerscheinungen („Filme 2025/2026“, „Películas 2026“, „New Release“), Untertitel- und Studio-Kategorien sind keine eigenen Gruppen mehr: die Titel kommen per TMDB zum Dienst, sonst nach `Filme`/`Serien`.
+- Gruppen mit weniger als 10 Titeln gehen in `Filme`/`Serien` auf. An der echten Liste: 100 → 59 Film- und 56 → 50 Seriengruppen.
+
 ## [2.6.3] – 2026-12-22
 
 ### Behoben

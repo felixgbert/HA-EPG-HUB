@@ -56,7 +56,7 @@ SERIES = [{"series_id": 1, "name": "Severance (2022)", "category_id": "1"},
 
 def _series(services=None):
     return L.build_vod(SERIES, SERIES_CATS, id_field="series_id", langs=["DE"], hidden_groups=set(), cat_ids={},
-                       prefix="s:", services=services)
+                       prefix="s:", services=services, min_group=1)
 
 
 def test_build_vod_resolves_collection_groups():
@@ -152,13 +152,15 @@ def test_vod_groups_cleanup_and_movie_lookup():
              {"stream_id": 8, "name": "Bambi (1942)", "category_id": "7"},
              {"stream_id": 9, "name": "Alien (1979)", "category_id": "2"}]
     res = L.build_vod(items, cats, id_field="stream_id", langs=["DE"], hidden_groups=set(), cat_ids={}, prefix="m:",
-                      services={"m|DE|heat 1995": "Netflix"}, year=2026)
+                      services={"m|DE|heat 1995": "Netflix"}, year=2026, min_group=1)
     groups = {c["category_name"]: [i["name"] for i in res["items"] if i["category_id"] == c["category_id"]]
               for c in res["categories"]}
     assert groups == {"DE | Netflix": ["Heat (1995)"], "DE | Paramount+": ["Dexter (2006)"],
                       "DE | HBO Max": ["Dune (2021)"], "DE | Kinder": ["Bambi (1942)"],
-                      "DE | Filme 2025/2026": ["Neu (2026)"], "DE | Western": ["Rio Bravo (1959)"],
-                      "DE | Filme": ["Alien (1979)"]}
-    assert res["unresolved"] == [("m|DE|alien 1979", "Alien", "1979", "DE", "movie")]
+                      "DE | Western": ["Rio Bravo (1959)"],
+                      "DE | Filme": ["Alien (1979)", "Neu (2026)"]}  # Jahrgang ist keine Gruppe
+    assert sorted(res["unresolved"]) == [("m|DE|alien 1979", "Alien", "1979", "DE", "movie"),
+                                         ("m|DE|neu 2026", "Neu", "2026", "DE", "movie")]
     assert L.generic_group("2020 & Old", 2026) and L.generic_group("Serie", 2026)
-    assert not L.generic_group("Películas 2026", 2026) and not L.generic_group("Series (TR)", 2026)
+    assert L.generic_group("Películas 2026", 2026) and L.generic_group("New Release")
+    assert not L.generic_group("Series (TR)", 2026) and not L.generic_group("Studio Ghibli")

@@ -982,16 +982,23 @@ def test_international_feed_from_two_countries_is_used(tmp_path):
     assert [m[1] for m in e["m"]] == ["CNNInternational.uk", "CNNInternational.us"]
 
 
-def test_plus_variant_only_used_when_exact_name_is_missing(tmp_path):
-    """"SPORT1+" und "SPORT1" sind verschiedene Sender: "SPORT1" darf nicht ueber den Schluessel 'sport1' (ohne '+')
-    beim Plus-Sender landen. Fehlt "SPORT1+" in den Quellen, bleibt die Variante als Notloesung erlaubt."""
+def test_plus_channels_never_share_epg_with_main_channel(tmp_path):
+    """"SPORT1+" und "SPORT1" sind verschiedene Sender - auch wenn einer davon in den Quellen fehlt, bekommt er nicht
+    das Programm des anderen (so lief "DAZN FAST+" mit dem Programm von "DAZN FAST"). Nur "HD+" ist dieselbe Sendung."""
     both = xmltv({"SPORT1.de": "SPORT1", "SPORT1+.de": "SPORT1+"}, {"SPORT1.de": SPORT, "SPORT1+.de": COOKING})
     _, rep = build(tmp_path, [both], [chan(1, "DE: SPORT1 HD"), chan(2, "DE: SPORT1+ HD")])
     got = {c["name"]: [m[1] for m in rep["epg"][c["out"]]["m"]] for c in rep["channels"]}
     assert got == {"DE: SPORT1 HD": ["SPORT1.de"], "DE: SPORT1+ HD": ["SPORT1+.de"]}
     only_plus = xmltv({"SPORT1+.de": "SPORT1+"}, {"SPORT1+.de": COOKING})
-    _, rep = build(tmp_path, [only_plus], [chan(1, "DE: SPORT1 HD")])
-    assert [m[1] for m in rep["epg"][rep["channels"][0]["out"]]["m"]] == ["SPORT1+.de"]
+    got = lambda rep: {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}  # noqa: E731
+    _, rep = build(tmp_path, [only_plus], [chan(1, "DE: SPORT1 HD"), chan(2, "DE: SPORT1+ HD")])
+    assert got(rep) == {"DE: SPORT1 HD": [], "DE: SPORT1+ HD": ["SPORT1+.de"]}
+    fast = xmltv({"DaznFast.de": "DE - Dazn Fast"}, {"DaznFast.de": SPORT})
+    _, rep = build(tmp_path, [fast], [chan(1, "DE: DAZN FAST+ ᴴᴰ"), chan(2, "JOYN: DAZN FAST ᴿᴬᵂ")])
+    assert got(rep) == {"DE: DAZN FAST+ ᴴᴰ": [], "JOYN: DAZN FAST ᴿᴬᵂ": ["DaznFast.de"]}
+    hdplus = xmltv({"RTL.de": "RTL"}, {"RTL.de": SPORT})
+    _, rep = build(tmp_path, [hdplus], [chan(1, "DE: RTL HD+")])
+    assert [m[1] for m in rep["epg"][rep["channels"][0]["out"]]["m"]] == ["RTL.de"]
 
 
 def test_titles_match_by_distinctive_words():
@@ -1222,3 +1229,31 @@ def test_sport_word_beats_city_names():
     assert sport_and_league(idx, "Handball Club Hamburg - Tsv Hannover-Burgdorf", name, NOW)[0] == "Handball"
     vb = "LIVE | SWD POWERVOLLEYS DÜREN - TV ROTTENBURG | Tue 22 Dec 18:40 CET | DE: DYN PPV 2"
     assert sport_and_league(idx, "Swd Powervolleys Düren - TV Rottenburg", vb, NOW)[0] == "Volleyball"
+
+
+def test_language_version_needs_same_language_epg(tmp_path):
+    """"CH: MY SPORTS 1 HD (FR)" ist die franzoesische Fassung mit eigenem Programm - nicht das EPG von MySports1.ch
+    (deutsch). Gibt es die franzoesische Fassung in der Quelle, passt sie; "(DE)" in DE stoert nie."""
+    src = xmltv({"MySports1.ch": "MySports 1", "SkySportBundesliga1.de": "Sky Sport Bundesliga 1"},
+                {"MySports1.ch": SPORT, "SkySportBundesliga1.de": SPORT})
+    _, rep = build(tmp_path, [src], [chan(1, "CH: MY SPORTS 1 HD (FR)"), chan(2, "CH: MY SPORTS 1 HD"),
+                                     chan(3, "DE: SKY SPORT BUNDESLIGA 1 HD (DE)")])
+    got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
+    assert got == {"CH: MY SPORTS 1 HD (FR)": [], "CH: MY SPORTS 1 HD": ["MySports1.ch"],
+                   "DE: SKY SPORT BUNDESLIGA 1 HD (DE)": ["SkySportBundesliga1.de"]}
+    fr = xmltv({"MySports1.ch": "MySports 1", "MySports1F.ch": "MySports 1 FR"},
+               {"MySports1.ch": SPORT, "MySports1F.ch": COOKING})
+    _, rep = build(tmp_path, [fr], [chan(1, "CH: MY SPORTS 1 HD (FR)"), chan(2, "CH: MY SPORTS 1 HD")])
+    got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
+    assert got["CH: MY SPORTS 1 HD"] == ["MySports1.ch"] and "MySports1.ch" not in got["CH: MY SPORTS 1 HD (FR)"]
+
+
+def test_uhd_channel_is_its_own_channel(tmp_path):
+    """"Sky Sport Bundesliga UHD" ist ein eigener Sender: "SKY SPORT BUNDESLIGA 1 HD" bekommt nicht dessen EPG,
+    "SKY SPORT BUNDESLIGA UHD" / "... 4K" schon."""
+    src = xmltv({"skysportbundesligauhd.de": "Sky Sport Bundesliga UHD", "SkySportBundesliga.de": "Sky Sport Bundesliga"},
+                {"skysportbundesligauhd.de": COOKING, "SkySportBundesliga.de": SPORT})
+    _, rep = build(tmp_path, [src], [chan(1, "WOW: SKY SPORT BUNDESLIGA 1 ᴴᴰ ◉"), chan(2, "DE: SKY SPORT BUNDESLIGA UHD")])
+    got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
+    assert "skysportbundesligauhd.de" not in got["WOW: SKY SPORT BUNDESLIGA 1 ᴴᴰ ◉"]
+    assert got["DE: SKY SPORT BUNDESLIGA UHD"][:1] == ["skysportbundesligauhd.de"]

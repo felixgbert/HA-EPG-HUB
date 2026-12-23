@@ -105,13 +105,13 @@ def test_vod():
         {"stream_id": 3, "name": "FR: Le Film", "category_id": "12"},
         {"stream_id": 4, "name": "EN: Heat", "category_id": "13", "year": "1995"},
     ]
-    res = L.build_vod(items, cats, id_field="stream_id", langs=["DE", "EN"], hidden_groups=set(), cat_ids={}, prefix="m:")
+    res = L.build_vod(items, cats, id_field="stream_id", langs=["DE", "EN"], hidden_groups=set(), cat_ids={}, prefix="m:", min_group=1)
     assert [c["category_name"] for c in res["categories"]] == ["DE | Netflix", "EN | Action"]
     batman = next(i for i in res["items"] if i["name"] == "The Batman (2022)")
     assert batman["stream_id"] == 2 and batman["category_id"] == res["categories"][0]["category_id"]
     assert res["ids"] == {"2", "4"}
     assert res["available"] == {"DE": 2, "FR": 1, "EN": 1}  # alle Sprachen des Anbieters, fuer die Auswahl
-    fr = L.build_vod(items, cats, id_field="stream_id", langs=["fr"], hidden_groups=set(), cat_ids={}, prefix="m:")
+    fr = L.build_vod(items, cats, id_field="stream_id", langs=["fr"], hidden_groups=set(), cat_ids={}, prefix="m:", min_group=1)
     assert [c["category_name"] for c in fr["categories"]] == ["FR | Films"]
 
 

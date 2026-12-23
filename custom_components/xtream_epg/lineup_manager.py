@@ -20,7 +20,7 @@ from homeassistant.util import dt as dt_util
 from yarl import URL
 
 from . import lineup_epg, logos, tmdb
-from .events import name_programmes
+from .events import idle_programmes, name_programmes
 from .const import DOMAIN, HTTP_HEADERS
 from .lineup import _vod_brand, build_live, build_vod, country_categories, merge_old_genres
 from .lineup_rules import EVENTS_PREFIX, GENRES, REGIONS, TOP, TOP_COUNT, VOD_LANG
@@ -34,7 +34,7 @@ from .xtream import XtreamError
 
 # Hochzaehlen, wenn sich die Regeln fuer Namen/Gruppen aendern: nach einem Update baut HA die Playlist
 # dann beim Start aus den gespeicherten Listen neu, statt bis zum naechsten EPG-Lauf den alten Stand zu zeigen.
-RULES_VERSION = 14
+RULES_VERSION = 15
 
 if TYPE_CHECKING:
     from .coordinator import XtreamEpgCoordinator
@@ -106,20 +106,24 @@ def _write_bytes(path: str, data: bytes) -> None:
             os.remove(tmp)
 
 
-def _report_links(path: str) -> tuple[dict[str, str], set[str], dict[str, str]]:
-    """Stream-ID -> EPG-Kanal-ID, die EPG-Kanaele mit Sendungen und Stream-ID -> Name, alles vom letzten Lauf."""
+def _report_links(path: str) -> tuple[dict[str, str], set[str], dict[str, str], set[str]]:
+    """Stream-ID -> EPG-Kanal-ID, die EPG-Kanaele mit Sendungen, Stream-ID -> Name und die EPG-Kanaele mit Sendungen
+    aus einer Quelle (nicht nur aus dem Event-Namen erzeugt), alles vom letzten Lauf."""
     report = _read(path) or {}
     items = [r for r in report.get("channels") or [] if isinstance(r, dict)]
     rows = {str(r.get("sid")): r.get("out") or "" for r in items}
     names = {str(r.get("sid")): r.get("name") or "" for r in items}
     has = {out for out, e in (report.get("epg") or {}).items()
            if isinstance(e, dict) and (sum((e.get("p") or {}).values()) > 0 or e.get("g"))}
-    return rows, has, names
+    real = {out for out, e in (report.get("epg") or {}).items()
+            if isinstance(e, dict) and sum((e.get("p") or {}).values()) > 0}
+    return rows, has, names, real
 
 
 def _event_items(name: str, now: Any, tz: str) -> list[tuple]:
+    """Sendungen aus dem Event-Namen; ohne Event ("NO EVENT STREAMING", beendet) ein Hinweis statt leerem EPG."""
     league, sport = league_from_text(name)
-    return name_programmes(name, now, tz, sport or guess_sport(name), league)
+    return name_programmes(name, now, tz, sport or guess_sport(name), league) or idle_programmes(now)
 
 
 def _merge_counts(*parts: dict[str, int]) -> dict[str, int]:
@@ -178,7 +182,8 @@ class Lineup:
         self._epg_sig: tuple | None = None
         self._counts: tuple[float | None, dict[str, dict[str, int]]] = (None, {})
         # Zuordnung aus dem letzten Lauf (Bericht ~10 MB): nur neu lesen, wenn es einen neuen Lauf gab
-        self._links: tuple[float | None, tuple[dict[str, str], set[str], dict[str, str]]] = (None, ({}, set(), {}))
+        self._links: tuple[float | None, tuple[dict[str, str], set[str], dict[str, str], set[str]]] = \
+            (None, ({}, set(), {}, set()))
         # Sender-Schluessel -> {"c": Kandidaten-Adressen, "f": Datei, "t": letzter Versuch}
         self.logo_map: dict[str, dict[str, Any]] = {}
         self._logo_index: dict[str, Any] | None = None
@@ -374,12 +379,12 @@ class Lineup:
             r_mtime = None
         if r_mtime is None or self._links[0] != r_mtime:
             self._links = (r_mtime, _report_links(coord.report_path))
-        rows, has, run_names = self._links[1]
+        rows, has, run_names, real = self._links[1]
         cfg = self.cfg  # "nicht ins EPG" im Tab Kanaele blendet keine Sender aus der Playlist aus
         live = build_live(coord.channels, coord.categories, rows=rows, epg_has=has, quality=coord.quality.results,
                           cfg=cfg, ids=self.ids, cat_ids=self.cat_ids, counts=self._sport_counts(),
                           now=dt_util.utcnow(), tz=self._hass.config.time_zone or "Europe/Berlin",
-                          run_names=run_names)
+                          run_names=run_names, epg_real=real)
         self.event_drops = live["event_drops"]
         self._attach_logos(live)
         vod, series = self._build_vod()

@@ -63,6 +63,7 @@ _COLON_TAG_RE = re.compile(r"^\s*(?P<tag>[^\s:][^:]{0,9}?)\s*:\s+(?=\S)")
 # Quellen-Schreibweise "PLUTO - 48 Hours", "AHL - Team" -> zusaetzlicher Schluessel ohne Kuerzel
 _DASH_TAG_RE = re.compile(r"^\s*[A-Z][A-Z0-9]{1,5}\s+[-–]\s+(?=\S)")
 _BRACKETS_RE = re.compile(r"\([^)]*\)|\[[^\]]*\]")
+_HD_PLUS_RE = re.compile(r"(?:u|f)?hd\s*(?:\+|plus\b)", re.I)  # "RTL HD+", "SAT.1 HD Plus"
 # Regionalfenster: "SWR Baden-Wuerttemberg" heisst in Quellen oft "SWR BW" (Schluessel nach Umlaut-Ersetzung)
 _REGION_ABBR = {
     "badenwuerttemberg": "bw", "rheinlandpfalz": "rp", "nordrheinwestfalen": "nrw", "niedersachsen": "nds",
@@ -260,7 +261,10 @@ def _name_keys_cached(name: str) -> tuple[tuple[str, ...], tuple[tuple[str, str]
             keys.append(k)
             if cc and k not in plain:
                 req.setdefault(k, cc)
-        if len(toks) > 1 and toks[-1] == "plus" and len("".join(toks[:-1])) >= 3:
+        # Nur "HD+" (Plattform) ist dieselbe Sendung: "RTL HD+" -> RTL. "SPORT1+", "DAZN FAST+", "Bally Sports South
+        # Plus" sind eigene Sender - lieber kein Programm als das des Hauptsenders.
+        if (len(toks) > 1 and toks[-1] == "plus" and len("".join(toks[:-1])) >= 3
+                and _HD_PLUS_RE.search(r)):
             keys.append("".join(toks[:-1])[:150])
             weak.add(keys[-1])
     for k in list(keys):
@@ -455,6 +459,18 @@ def infer_source_countries(indexes: list[SourceIndex], min_share: float = 0.5, m
 
 # Ausspielwege einer Zeitzone: "Starz (Pacific)", "HBO West" - nur fuer Kanaele, die das auch im Namen tragen
 _FEED_RE = re.compile(r"\b(pacific|west|western|mountain)\b")
+# Sprachfassung in Klammern ("CH: MY SPORTS 1 HD (FR)"): eigener Sender mit eigenem Programm. Ein EPG-Kanal ueber den
+# Namen passt nur, wenn er dieselbe Sprache traegt - die Landessprache des Senders ("(DE)" in DE) zaehlt nicht.
+# UHD-Sender sind eigene Sender ("Sky Sport Bundesliga UHD" zeigt nicht das Programm von "Sky Sport Bundesliga 1"):
+# ein EPG-Kanal mit UHD/4K im Namen passt ueber den Namen nur zu einem Sender, der selbst UHD/4K heisst.
+_UHD_RE = re.compile(r"uhd(?=\b|_|\.|$)|\b4k\b|\b2160p?\b|ᵁᴴᴰ", re.I)
+_LANG_TAG_RE = re.compile(r"\((fr|it|en|es|de|pt|tr|ar|nl|pl)\)", re.I)
+_LANG_WORDS = {"fr": r"fr|f|french|fran[cç]ais|romandie", "it": r"it|i|italian|italiano", "en": r"en|english",
+               "es": r"es|spanish|espa[nñ]ol|castellano", "de": r"de|d|german|deutsch", "pt": r"pt|portugu[eê]s",
+               "tr": r"tr|turkish|t[uü]rk[cç]e", "ar": r"ar|arabic", "nl": r"nl|dutch|nederlands", "pl": r"pl|polish|polski"}
+_LANG_RX = {k: re.compile(rf"(?:\b|_)(?:{v})(?:\b|_)", re.I) for k, v in _LANG_WORDS.items()}
+_HOME_LANG = {"de": "de", "at": "de", "ch": "de", "uk": "en", "us": "en", "ie": "en", "au": "en", "ca": "en",
+              "es": "es", "it": "it", "fr": "fr", "pt": "pt", "tr": "tr", "nl": "nl", "pl": "pl"}
 
 # Zeitversetzte Sender: "ATV 4K +6H", "TMC +1 HEVC", "E4 (+1)". Russische "+2/+4/+7" sind Orbit-Fassungen fuer
 # oestliche Zeitzonen (also FRUEHER) - dort wird nichts verschoben.
@@ -708,6 +724,8 @@ def find_candidates(
         grp.hint = hint or ""
         req = req_of.get(gi, {})
         feeds = set(_FEED_RE.findall(" ".join(m[5] for m in mem).lower()))
+        tags = {t.lower() for m in mem for t in _LANG_TAG_RE.findall(m[5])} - {_HOME_LANG.get(hint or "", "")}
+        uhd = any(_UHD_RE.search(m[5]) for m in mem)
 
         def search(keys: list[str], key: str, epg_l: str, ov: str | None, weak: set[str] = frozenset()) -> None:
             for s in sources:
@@ -719,6 +737,10 @@ def find_candidates(
                     if method in ("name", "variant", "fuzzy"):
                         # "STARZ EAST" ist nicht "Starz (Pacific)" (3 h spaeter); "FRANCE 24 AR" nicht France 24 FR
                         if set(_FEED_RE.findall(f"{cid} {s.display.get(cid, '')}".lower())) - feeds:
+                            return
+                        if tags and not all(_LANG_RX[t].search(f"{cid} {s.display.get(cid, '')}") for t in tags):
+                            return  # "MY SPORTS 1 (FR)" ist nicht "MySports1.ch" (deutsch)
+                        if not uhd and _UHD_RE.search(f"{cid} {s.display.get(cid, '')}"):
                             return
                         if need and not (country and same_region(need, country)):
                             return

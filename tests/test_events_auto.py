@@ -197,3 +197,44 @@ def test_fixed_ppv_with_epg_kept():
     cats_out = {str(c["category_id"]): c["category_name"] for c in res["categories"]}
     assert cats_out[str(streams[10]["cat"])] == "DE | Events: Magenta"
     assert cats_out[str(streams[12]["cat"])] == "DE | Sport"  # MS Sport ist kein Magenta-PPV
+
+
+def test_event_slots_consistent():
+    """Echte Anbieter-Namen (23.12.2026): Datum Tag zuerst, Status "End", leere Kategorien, Dplus-Kurzform und ein
+    Slot, dessen EPG vom letzten Lauf nur aus dem damaligen Namen erzeugt war."""
+    now = datetime(2026, 12, 23, 9, 20, tzinfo=timezone.utc)
+    darts = ("Next | World Darts Championship | Day 13 (Session 1) | all | 23-12-2026 | 13:24 (GMT) | 8K EXCLUSIVE | "
+             "DE: SOCCER PPV 34")
+    items = name_programmes(darts, now)
+    assert datetime(2026, 12, 23, 13, 24, tzinfo=timezone.utc) in [i[0] for i in items]  # Vorlauf, dann Beginn
+    assert "all" not in items[0][2].lower().split()
+    assert drop_reason("End | Nuggets vs. Clippers | all | 22-12-2026 | 00:00 (GMT) | 8K EXCLUSIVE | DE: SOCCER PPV 1",
+                       now) == "beendet"
+    chans = [
+        {"id": 1, "name": darts, "cat": "1672"},
+        {"id": 2, "name": "- NO EVENT STREAMING - | 8K EXCLUSIVE | DE: SOCCER PPV 35", "cat": "1672"},
+        *({"id": 100 + n, "name": f"- NO EVENT STREAMING - | 8K EXCLUSIVE | DE: SPORT EUROPE PPV {n}", "cat": "2457"}
+          for n in (3, 1, 2)),
+        {"id": 20, "name": "- NO EVENT STREAMING - | 8K EXCLUSIVE | DE: DISNEY+ PPV 1", "cat": "2262"},
+        {"id": 30, "name": "NEXT | LOENHOUT | FRAUEN ELITE | Wed 23 Dec 13:42 CET (DE) | 8K EXCLUSIVE | DE: DPLUS PPV 1",
+         "cat": "980"},
+    ]
+    cats = [("1672", "DE| SOCCER PPV"), ("2457", "DE| SPORT EUROPE PPV"), ("2262", "DE| DISNEY+ PPV"),
+            ("980", "DE| DISCOVERY+ PPV")]
+    # Disney+ PPV 1: der Lauf hatte nur Bloecke aus dem alten Namen (g) - kein echtes EPG
+    res = L.build_live(chans, cats, rows={"20": "xtream.20", "1": "xtream.1"}, epg_has={"xtream.20", "xtream.1"},
+                       epg_real=set(), quality={}, cfg={"countries": ["de"], "top_count": 34}, ids={}, cat_ids={},
+                       now=now, run_names={"1": darts})
+    cat_name = {str(c["category_id"]): c["category_name"] for c in res["categories"]}
+    by_group: dict[str, list[str]] = {}
+    for s in res["streams"]:
+        by_group.setdefault(cat_name[str(s["cat"])], []).append(s["name"])
+        assert s["epg"].startswith("ev."), s  # immer frisch aus dem aktuellen Namen
+    assert by_group == {"DE | Events: Soccer": ["Soccer PPV 34"],
+                        "DE | Events: Sport Europe": ["Sport Europe PPV 1"],  # leer: nur der erste Slot
+                        "DE | Events: Disney+": ["Disney+ PPV 1"],
+                        "DE | Events: Discovery+": ["Discovery+ PPV 1"]}
+    from xtream_epg.events import idle_programmes
+    assert name_programmes("- NO EVENT STREAMING - | 8K EXCLUSIVE | DE: SPORT EUROPE PPV 1", now) == []
+    idle = idle_programmes(now)  # Playlist-EPG: Hinweis statt leer (lineup_manager._event_items)
+    assert idle[0][2] == "Derzeit kein Event" and idle[0][0] <= now < idle[0][1] and idle[-1][1] - now > timedelta(days=1)
