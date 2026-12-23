@@ -6,7 +6,7 @@
   <b>Dein IPTV-Anbieter, aufgeräumt: Playlist, Filme &amp; Serien und ein EPG, das stimmt – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.9.1-blue" alt="Version"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.9.2-blue" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
 </p>
 

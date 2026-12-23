@@ -362,9 +362,6 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
     if not cands:
         return Decision([], [], "none", (0, 0))
 
-    def best_of(items: list[Cand]) -> Cand:
-        return min(items, key=lambda c: (c.sort_key(), c.source_idx))
-
     live = [c for c in cands if (p := probes.get(c.key)) and p.count > 0]
     rejected: list[tuple[Cand, str]] = [(c, "empty") for c in cands if c not in live]
     # Nur Platzhalter ("No Data") oder kopiertes Fuellmaterial -> wie leer behandeln
@@ -386,11 +383,25 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
         for c in [c for c in live if c.method == "fuzzy"]:
             live.remove(c)
             rejected.append((c, "fuzzy"))
-    # Ebenso Namensvarianten ("Comedy" aus "OSN Comedy" fuer "Comedy TV"): nur, wenn kein genauer Treffer Programm hat
-    if any(c.method in ("override", "id", "name") for c in live):
-        for c in [c for c in live if c.method == "variant"]:
-            live.remove(c)
-            rejected.append((c, "variant"))
+    # Ebenso Namensvarianten ("Comedy" aus "OSN Comedy" fuer "Comedy TV"): zuerst ohne sie entscheiden, wenn ein
+    # genauer Treffer Programm hat. Faellt der danach weg (nur aus fremdem Land), zaehlen die Varianten doch -
+    # sonst bekaeme der Sender gar kein EPG, obwohl eine passende Variante da ist.
+    variants = [c for c in live if c.method == "variant"]
+    if variants and any(c.method in ("override", "id", "name") for c in live):
+        strict = _finish(group, cands, probes, [c for c in live if c not in variants],
+                         rejected + [(c, "variant") for c in variants])
+        if strict.chosen:
+            return strict
+    return _finish(group, cands, probes, live, rejected)
+
+
+def _finish(group: Group, cands: list[Cand], probes: dict[tuple[int, str], Probe], live: list[Cand],
+            rejected: list[tuple[Cand, str]]) -> Decision:
+    rejected = list(rejected)
+
+    def best_of(items: list[Cand]) -> Cand:
+        return min(items, key=lambda c: (c.sort_key(), c.source_idx))
+
     overrides = [c for c in cands if c.method == "override"]
 
     if overrides and not any(c.method == "override" for c in live):

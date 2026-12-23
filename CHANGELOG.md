@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an **Xtream IPTV Hub** (bis 2.7: Xtream EPG Hub). Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.9.2] – 2026-12-23
+
+### Behoben
+- Die Varianten-Regel aus 2.9.1 griff zu früh: Kannte nur eine Quelle aus einem anderen Land den genauen Namen, fiel dieser Treffer später weg – und die passende Variante war schon verworfen. Einige Sender (z. B. Sprach- und Golfsender) hatten dadurch gar kein EPG mehr. Jetzt wird zuerst ohne Varianten entschieden und nur dann mit ihnen, wenn dabei kein Treffer übrig bleibt.
+
 ## [2.9.1] – 2026-12-23
 
 ### Behoben

@@ -1371,3 +1371,13 @@ def test_variant_never_outvotes_exact_name(tmp_path):
     e = rep["epg"][rep["channels"][0]["out"]]
     assert [m[1] for m in e["m"]] == ["ComedyTV.us"]
     assert {r[1] for r in e["r"] if r[5] == "variant"} == {"OSNComedy.osn", "Comedy.x"}
+
+
+def test_variant_used_when_exact_name_is_only_foreign(tmp_path):
+    """"UK: ARIRANG TV": den genauen Namen kennt nur eine koreanische Quelle (faellt als fremdes Land weg), eine
+    britische nur "Arirang" - dann zaehlt die Variante, statt dass der Sender gar kein EPG bekommt."""
+    kr = xmltv({"Arirang.kr": "Arirang TV"}, {"Arirang.kr": SPORT})
+    uk = xmltv({"Arirang.uk": "Arirang"}, {"Arirang.uk": SPORT})
+    _, rep = build(tmp_path, [kr, uk], [chan(1, "UK: ARIRANG TV")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[1] for m in e["m"]] == ["Arirang.uk"]
