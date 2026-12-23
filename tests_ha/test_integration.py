@@ -281,6 +281,12 @@ async def test_lineup_serves_xtream_api(hass: HomeAssistant, aioclient_mock, has
     assert live[0]["name"] == "Das Erste" and live[0]["epg_channel_id"] == "das.erste.de"
     assert "src" not in live[0]  # Anbieter-IDs bleiben intern
 
+    # Weiterleitung zum Anbieter nur mit ausgeschalteter Durchleitung (Standard seit 2.3.1: Streams ueber Home
+    # Assistant - das Durchreichen pruefen tests/test_stream_proxy.py)
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id({"type": "xtream_epg/lineup/config", "entry_id": entry.entry_id, "proxy": False})
+    assert (await ws.receive_json())["success"]
+    await hass.async_block_till_done(wait_background_tasks=True)
     resp = await client.get(f"/live/{user}/{pw}/{live[0]['stream_id']}.m3u8", allow_redirects=False)
     assert resp.status == 302 and resp.headers["Location"] == f"{SERVER}/live/user/secret/1.m3u8"
 
@@ -363,7 +369,8 @@ async def test_lineup_playlist_epg_logos_and_short_epg(hass: HomeAssistant, aioc
     resp = await client.get("/xtream_epg_logo/" + icon.rsplit("/", 1)[1])
     assert resp.status == 200 and resp.headers["Content-Type"] == "image/png"
     assert (await resp.read())[:8] == b"\x89PNG\r\n\x1a\n"
-    assert (await client.get("/xtream_epg_logo/..%2F..%2Fsecrets.yaml")).status == 404
+    # Pfad mit "../": abgelehnt - je nach aiohttp-Version schon vom Webserver (400) oder von der Integration (404)
+    assert (await client.get("/xtream_epg_logo/..%2F..%2Fsecrets.yaml")).status in (400, 404)
     assert (await client.get("/xtream_epg_logo/" + "0" * 24 + ".png")).status == 404
 
     ws = await hass_ws_client(hass)
