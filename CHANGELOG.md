@@ -2,6 +2,12 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.7.1] – 2026-12-23
+
+### Behoben
+- Die neuen Regeln aus 2.7.0 (UHD- und Sprachfassungen) haben im Live-Abgleich auch richtige Zuordnungen verhindert: Im Anbieter-EPG tragen die Kanäle die Sendernamen des Anbieters samt Streamqualität („UK: ITV 1 4K“ für `itv1.uk`, „CH: MY SPORTS 1 4K“). Jetzt zählt für UHD nur die Kanal-ID der Quelle (`skysportbundesligauhd.de`, `SkySport4K.it`), für die Sprache nur echte EPG-Anzeigenamen. Damit haben ITV 1, Premier Sports 1/2 Ireland und die deutschen MySports 1–9 ihr EPG wieder.
+- „DE | Events: DYN“ zeigte „DYN PPV 1“ doppelt: Der Platzhalter-Slot für Kategorien ohne Event gilt jetzt je Playlist-Gruppe, nicht je Anbieter-Kategorie („DYN PPV“ und „DYN PPV EXCLUSIVE“ sind eine Gruppe).
+
 ## [2.7.0] – 2026-12-23
 
 ### Behoben – EPG-Zuordnung

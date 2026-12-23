@@ -1246,6 +1246,10 @@ def test_language_version_needs_same_language_epg(tmp_path):
     _, rep = build(tmp_path, [fr], [chan(1, "CH: MY SPORTS 1 HD (FR)"), chan(2, "CH: MY SPORTS 1 HD")])
     got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
     assert got["CH: MY SPORTS 1 HD"] == ["MySports1.ch"] and "MySports1.ch" not in got["CH: MY SPORTS 1 HD (FR)"]
+    prov = xmltv({"MySports1.ch": "CH: MY SPORTS 1 HD (FR)"}, {"MySports1.ch": SPORT})  # Anbieter-EPG-Anzeigename
+    _, rep = build(tmp_path, [prov], [chan(1, "CH: MY SPORTS 1 HD (FR)"), chan(2, "CH: MY SPORTS 1 ᴿᴬᵂ")])
+    got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
+    assert got == {"CH: MY SPORTS 1 HD (FR)": [], "CH: MY SPORTS 1 ᴿᴬᵂ": ["MySports1.ch"]}
 
 
 def test_uhd_channel_is_its_own_channel(tmp_path):
@@ -1257,3 +1261,8 @@ def test_uhd_channel_is_its_own_channel(tmp_path):
     got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
     assert "skysportbundesligauhd.de" not in got["WOW: SKY SPORT BUNDESLIGA 1 ᴴᴰ ◉"]
     assert got["DE: SKY SPORT BUNDESLIGA UHD"][:1] == ["skysportbundesligauhd.de"]
+    # Anbieter-EPG: Anzeigename mit Streamqualitaet ("UK: ITV 1 4K") - die ID itv1.uk ist der normale Sender
+    prov = xmltv({"itv1.uk": "UK: ITV 1 4K ◉", "SkySport4K.it": "Sky Sport 4K"}, {"itv1.uk": SPORT, "SkySport4K.it": SPORT})
+    _, rep = build(tmp_path, [prov], [chan(1, "UK: ITV 1 ᴴᴰ"), chan(2, "IT: SKY SPORT ITALIA")])
+    got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
+    assert got == {"UK: ITV 1 ᴴᴰ": ["itv1.uk"], "IT: SKY SPORT ITALIA": []}

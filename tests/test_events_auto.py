@@ -218,9 +218,13 @@ def test_event_slots_consistent():
         {"id": 20, "name": "- NO EVENT STREAMING - | 8K EXCLUSIVE | DE: DISNEY+ PPV 1", "cat": "2262"},
         {"id": 30, "name": "NEXT | LOENHOUT | FRAUEN ELITE | Wed 23 Dec 13:42 CET (DE) | 8K EXCLUSIVE | DE: DPLUS PPV 1",
          "cat": "980"},
+        # zwei Anbieter-Kategorien, eine Gruppe: die leere bekommt keinen zusaetzlichen Platzhalter-Slot
+        {"id": 40, "name": "NEXT | TV EMSDETTEN - HSC 2000 COBURG | Wed 23 Dec 18:40 CET (DE) | 8K EXCLUSIVE | DE: DYN PPV 14",
+         "cat": "901"},
+        {"id": 41, "name": "DE: DYN PPV 1 4K", "cat": "1215"},
     ]
     cats = [("1672", "DE| SOCCER PPV"), ("2457", "DE| SPORT EUROPE PPV"), ("2262", "DE| DISNEY+ PPV"),
-            ("980", "DE| DISCOVERY+ PPV")]
+            ("980", "DE| DISCOVERY+ PPV"), ("901", "DE| DYN PPV"), ("1215", "DE| DYN PPV EXCLUSIVE")]
     # Disney+ PPV 1: der Lauf hatte nur Bloecke aus dem alten Namen (g) - kein echtes EPG
     res = L.build_live(chans, cats, rows={"20": "xtream.20", "1": "xtream.1"}, epg_has={"xtream.20", "xtream.1"},
                        epg_real=set(), quality={}, cfg={"countries": ["de"], "top_count": 34}, ids={}, cat_ids={},
@@ -233,7 +237,8 @@ def test_event_slots_consistent():
     assert by_group == {"DE | Events: Soccer": ["Soccer PPV 34"],
                         "DE | Events: Sport Europe": ["Sport Europe PPV 1"],  # leer: nur der erste Slot
                         "DE | Events: Disney+": ["Disney+ PPV 1"],
-                        "DE | Events: Discovery+": ["Discovery+ PPV 1"]}
+                        "DE | Events: Discovery+": ["Discovery+ PPV 1"],
+                        "DE | Events: DYN": ["DYN PPV 14"]}
     from xtream_epg.events import idle_programmes
     assert name_programmes("- NO EVENT STREAMING - | 8K EXCLUSIVE | DE: SPORT EUROPE PPV 1", now) == []
     idle = idle_programmes(now)  # Playlist-EPG: Hinweis statt leer (lineup_manager._event_items)

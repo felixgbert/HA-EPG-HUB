@@ -462,12 +462,14 @@ _FEED_RE = re.compile(r"\b(pacific|west|western|mountain)\b")
 # Sprachfassung in Klammern ("CH: MY SPORTS 1 HD (FR)"): eigener Sender mit eigenem Programm. Ein EPG-Kanal ueber den
 # Namen passt nur, wenn er dieselbe Sprache traegt - die Landessprache des Senders ("(DE)" in DE) zaehlt nicht.
 # UHD-Sender sind eigene Sender ("Sky Sport Bundesliga UHD" zeigt nicht das Programm von "Sky Sport Bundesliga 1"):
-# ein EPG-Kanal mit UHD/4K im Namen passt ueber den Namen nur zu einem Sender, der selbst UHD/4K heisst.
-_UHD_RE = re.compile(r"uhd(?=\b|_|\.|$)|\b4k\b|\b2160p?\b|ᵁᴴᴰ", re.I)
+# ein EPG-Kanal mit UHD/4K in der ID passt ueber den Namen nur zu einem Sender, der selbst UHD/4K heisst. Nur die ID:
+# Anzeigenamen im Anbieter-EPG sind Sendernamen mit Streamqualitaet ("UK: ITV 1 4K" fuer itv1.uk).
+_UHD_RE = re.compile(r"uhd(?=\b|_|\.|$)|4k(?=\b|_|\.|$)|\b2160p?\b|ᵁᴴᴰ", re.I)
 _LANG_TAG_RE = re.compile(r"\((fr|it|en|es|de|pt|tr|ar|nl|pl)\)", re.I)
 _LANG_WORDS = {"fr": r"fr|f|french|fran[cç]ais|romandie", "it": r"it|i|italian|italiano", "en": r"en|english",
                "es": r"es|spanish|espa[nñ]ol|castellano", "de": r"de|d|german|deutsch", "pt": r"pt|portugu[eê]s",
                "tr": r"tr|turkish|t[uü]rk[cç]e", "ar": r"ar|arabic", "nl": r"nl|dutch|nederlands", "pl": r"pl|polish|polski"}
+_PROVIDER_STYLE_RE = re.compile(r"^\s*[A-Z][A-Z0-9&+]{1,5}\s*[:|]\s*\S")  # "CH: MY SPORTS 1 (FR)" = Sendername
 _LANG_RX = {k: re.compile(rf"(?:\b|_)(?:{v})(?:\b|_)", re.I) for k, v in _LANG_WORDS.items()}
 _HOME_LANG = {"de": "de", "at": "de", "ch": "de", "uk": "en", "us": "en", "ie": "en", "au": "en", "ca": "en",
               "es": "es", "it": "it", "fr": "fr", "pt": "pt", "tr": "tr", "nl": "nl", "pl": "pl"}
@@ -738,9 +740,12 @@ def find_candidates(
                         # "STARZ EAST" ist nicht "Starz (Pacific)" (3 h spaeter); "FRANCE 24 AR" nicht France 24 FR
                         if set(_FEED_RE.findall(f"{cid} {s.display.get(cid, '')}".lower())) - feeds:
                             return
-                        if tags and not all(_LANG_RX[t].search(f"{cid} {s.display.get(cid, '')}") for t in tags):
+                        shown = s.display.get(cid, "")
+                        if _PROVIDER_STYLE_RE.match(shown):  # Anbieter-EPG: Sendername, keine Aussage ueber das EPG
+                            shown = ""
+                        if tags and not all(_LANG_RX[t].search(f"{cid} {shown}") for t in tags):
                             return  # "MY SPORTS 1 (FR)" ist nicht "MySports1.ch" (deutsch)
-                        if not uhd and _UHD_RE.search(f"{cid} {s.display.get(cid, '')}"):
+                        if not uhd and _UHD_RE.search(cid):
                             return
                         if need and not (country and same_region(need, country)):
                             return

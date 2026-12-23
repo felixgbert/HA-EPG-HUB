@@ -403,8 +403,8 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
 
     def _all_channels():
         yield from channels
-        for cat_id, chs in spare.items():
-            if cat_id not in with_event:
+        for slot_group, chs in spare.items():
+            if slot_group not in with_event:
                 pick = min(chs, key=lambda c: _natural(event_name(c.get("name") or "")))
                 idle_ids.add(id(pick))
                 yield pick
@@ -446,12 +446,14 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
                 # fester PPV-Kanal mit echtem EPG ("DE: MAGENTA SPORT PPV 3" = Sport 3 - myTeamTV): behalten.
                 # Ein Programm, das der letzte Lauf nur aus dem damaligen Event-Namen erzeugt hat, zaehlt nicht.
                 why, fixed = "", True
+            # je Playlist-Gruppe: "DYN PPV" und "DYN PPV EXCLUSIVE" landen beide in "DE | Events: DYN"
+            slot_group = f"{cc}|{event_group(cat_names.get(cat, ''))}"
             if why and idle:
                 why = ""
             elif why in ("leerer Slot", "beendet"):
-                spare.setdefault(cat, []).append(ch)
+                spare.setdefault(slot_group, []).append(ch)
             elif not why:
-                with_event.add(cat)
+                with_event.add(slot_group)
             if why:
                 event_drops[why] = event_drops.get(why, 0) + 1
                 continue
