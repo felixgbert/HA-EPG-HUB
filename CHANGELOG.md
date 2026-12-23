@@ -1,6 +1,18 @@
 # Changelog
 
-Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
+Alle nennenswerten Änderungen an **Xtream IPTV Hub** (bis 2.7: Xtream EPG Hub). Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
+
+## [2.9.1] – 2026-12-23
+
+### Behoben
+- Eine Namensvariante aus 2.9.0 konnte einen genauen Namenstreffer überstimmen, wenn mehr Quellen die Variante kannten: „Comedy TV“ bekam das Programm von „OSN Comedy“, „PRIME: NBA“ das von NBA TV. Varianten zählen jetzt – wie ähnliche Namen – nur, wenn kein genauer Treffer Programm hat (im Panel: „Nur Namensvariante – genauer Treffer vorhanden“).
+
+### Sicherheit
+- Durchgereichte HLS-Streams: Segment-Adressen aus einer Liste des Anbieters dürfen nicht mehr auf Rechner im Heimnetz zeigen (Router, NAS, Home Assistant selbst) – außer der Anbieter steht selbst dort. Ebenso wird eine Weiterleitung des Anbieters ins Heimnetz beim Durchreichen blockiert. Vorher hätte eine manipulierte Liste Home Assistant interne Seiten abrufen und an den Player geben lassen können.
+- Diagnose-Download schwärzt jetzt auch die Proxy-Adresse zum Anbieter (kann Benutzer und Passwort enthalten).
+
+### Geändert
+- README ohne Sender- und Markennamen.
 
 ## [2.9.0] – 2026-12-23
 
@@ -129,7 +141,7 @@ Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Change
 ## [2.5.0] – 2026-12-22
 
 ### Hinzugefügt
-- **Proxy für Verbindungen zum Anbieter** (Integrationsoptionen): Anmeldung, Listen, Anbieter-EPG, Streams und Qualitätsmessung laufen über einen HTTP-Proxy, z. B. das Gluetun-Add-on mit Proton VPN. Freie EPG-Quellen, Spielpläne, TMDB und Logos laufen weiter direkt. Ist der Proxy nicht erreichbar, schlagen die Abrufe fehl – es gibt keinen stillen Rückfall auf den Heimanschluss.
+- **Proxy für Verbindungen zum Anbieter** (Integrationsoptionen): Anmeldung, Listen, Anbieter-EPG, Streams und Qualitätsmessung laufen über einen HTTP-Proxy, z. B. ein VPN-Container. Freie EPG-Quellen, Spielpläne, TMDB und Logos laufen weiter direkt. Ist der Proxy nicht erreichbar, schlagen die Abrufe fehl – es gibt keinen stillen Rückfall auf den Heimanschluss.
 
 ## [2.4.0] – 2026-12-22
 

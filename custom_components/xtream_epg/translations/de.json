@@ -31,7 +31,7 @@
           "provider_proxy": "Proxy für Verbindungen zum Anbieter (optional)"
         },
         "data_description": {
-          "provider_proxy": "Für VPN-Adressen des Anbieters: HTTP-Proxy des Gluetun-Add-ons, z. B. http://192.168.1.10:8888. Die Anmeldung wird dann schon über den Proxy geprüft."
+          "provider_proxy": "Für VPN-Adressen des Anbieters: HTTP-Proxy eines VPN-Containers, z. B. http://192.168.1.10:8888. Die Anmeldung wird dann schon über den Proxy geprüft."
         }
       }
     },
@@ -71,7 +71,7 @@
           "fuzzy_threshold": "Höher = strenger. 0,90 ist ein guter Standard.",
           "sports_enrich": "An OpenLigaDB/ESPN gehen nur Liga und Monat/Saison – keine Kanal- oder Zugangsdaten.",
           "event_epg": "Für Event-/PPV-Kanäle ohne EPG Sendungen aus dem Termin im Kanalnamen erzeugen.",
-          "provider_proxy": "HTTP-Proxy, z. B. das Gluetun-Add-on mit VPN: http://192.168.1.10:8888. Darüber laufen Anmeldung, Listen, Anbieter-EPG, Streams und Qualitätsmessung. Ist der Proxy nicht erreichbar, schlagen diese Abrufe fehl – nie ein stiller Rückfall auf den Heimanschluss. Leer = direkt."
+          "provider_proxy": "HTTP-Proxy, z. B. eines VPN-Containers: http://192.168.1.10:8888. Darüber laufen Anmeldung, Listen, Anbieter-EPG, Streams und Qualitätsmessung. Ist der Proxy nicht erreichbar, schlagen diese Abrufe fehl – nie ein stiller Rückfall auf den Heimanschluss. Leer = direkt."
         }
       }
     },

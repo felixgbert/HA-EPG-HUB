@@ -331,6 +331,8 @@ class HlsView(_Base):
         if hit is None:
             return web.Response(status=403, headers=_HEADERS)
         lu = lineups[hit[0]]
+        if not stream_proxy.allowed_target(hit[1], lu._coord.client.server):  # noqa: SLF001
+            return web.Response(status=403, headers=_HEADERS)
         return await stream_proxy.relay(request, lu._coord.provider_session, hit[1], _base_url(request),  # noqa: SLF001
                                         stream_proxy.link_key(lu.password))
 

@@ -93,7 +93,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._session = async_get_clientsession(hass)
         # Alles, was zum Anbieter geht (Anmeldung, Listen, Anbieter-EPG, Streams, Qualitaetsmessung), auf Wunsch
-        # ueber einen HTTP-Proxy (z. B. Gluetun mit VPN). Fest in der Session: ohne Proxy geht nichts raus - ist
+        # ueber einen HTTP-Proxy (z. B. VPN-Container). Fest in der Session: ohne Proxy geht nichts raus - ist
         # das VPN aus, scheitern die Abrufe, statt still ueber den Heimanschluss zu laufen.
         self.provider_proxy = str(entry.options.get(OPT_PROVIDER_PROXY) or "").strip()
         self._provider_session = async_create_clientsession(

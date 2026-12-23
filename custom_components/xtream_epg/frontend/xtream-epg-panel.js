@@ -47,6 +47,7 @@ const REASON = {
   foreign_only: "Nur in anderem Land – vermutlich anderes Programm",
   detail: "Gleiches Programm, andere Quelle ausführlicher",
   fuzzy: "Nur ähnlicher Name – genauer Treffer vorhanden",
+  variant: "Nur Namensvariante – genauer Treffer vorhanden",
 };
 const hhmm = (sec) => new Date(sec * 1000).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const MAX_ROWS = 1500;

@@ -10,7 +10,8 @@ from homeassistant.core import HomeAssistant
 from .const import DOMAIN
 
 TO_REDACT = {"password", "username", "token", "server", "unique_id", "title", "sources", "report_file",
-             "internal_xml", "internal_gz", "external_xml", "external_gz"}
+             "internal_xml", "internal_gz", "external_xml", "external_gz",
+             "provider_proxy"}  # Proxy-Adresse kann Zugangsdaten enthalten (http://benutzer:passwort@host:port)
 
 
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:

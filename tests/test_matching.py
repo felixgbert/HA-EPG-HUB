@@ -1359,3 +1359,15 @@ def test_filler_words_and_platform_brackets(tmp_path):
     got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
     assert got["AT&T: AXS ᴿᴬᵂ"] == ["AXS.TV.us2"] and got["US: WWE HD"] == ["WWE.Network.us2"]
     assert got["US: GOLF CHANNEL HD"] == ["Golf.Channel.us2"]  # genauer Name vor Variante "golf"
+
+
+def test_variant_never_outvotes_exact_name(tmp_path):
+    """"Comedy TV": zwei Quellen kennen genau "Comedy TV", eine nur "OSN Comedy" (Variante "comedy") - auch mit mehr
+    Stimmen fuer andere Programme gewinnt der genaue Name; Varianten nur ohne genauen Treffer."""
+    exact = xmltv({"ComedyTV.us": "Comedy TV"}, {"ComedyTV.us": SPORT})
+    var1 = xmltv({"OSNComedy.osn": "Comedy"}, {"OSNComedy.osn": COOKING})
+    var2 = xmltv({"Comedy.x": "Comedy Channel"}, {"Comedy.x": COOKING})
+    _, rep = build(tmp_path, [exact, var1, var2], [chan(1, "TV: COMEDY TV ᴿᴬᵂ")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[1] for m in e["m"]] == ["ComedyTV.us"]
+    assert {r[1] for r in e["r"] if r[5] == "variant"} == {"OSNComedy.osn", "Comedy.x"}

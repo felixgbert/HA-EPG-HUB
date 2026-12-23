@@ -16,7 +16,7 @@ import hmac
 import logging
 import re
 import time
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -70,6 +70,15 @@ def open_link(keys: list[bytes], exp: str, sig: str, enc: str, now: float | None
         if hmac.compare_digest(_sig(key, int(exp), url), sig):
             hit = i
     return None if hit is None else (hit, url)
+
+
+def allowed_target(url: str, provider_url: str) -> bool:
+    """Ziel einer signierten HLS-Adresse: kein Rechner im Heimnetz (Router, NAS, Home Assistant selbst) - ausser der
+    Anbieter steht selbst dort. Sonst koennte eine manipulierte Liste Home Assistant interne Seiten abrufen lassen."""
+    from .net import is_internal_host
+
+    host = urlsplit(url).hostname
+    return not is_internal_host(host) or is_internal_host(urlsplit(provider_url).hostname)
 
 
 def rewrite_playlist(text: str, src_url: str, base: str, key: bytes, now: float | None = None) -> str:
@@ -134,6 +143,9 @@ async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, 
         _LOGGER.debug("Stream nicht erreichbar: %s", type(err).__name__)
         return web.Response(status=502, text="Anbieter nicht erreichbar", headers=CORS)
     try:
+        if not allowed_target(str(resp.url), url):  # Weiterleitung des Anbieters ins Heimnetz
+            _LOGGER.debug("Weiterleitung ins lokale Netz blockiert")
+            return web.Response(status=502, text="Weiterleitung blockiert", headers=CORS)
         if resp.status >= 400:
             _LOGGER.debug("Anbieter lehnt Stream ab: HTTP %s", resp.status)
             return web.Response(status=resp.status, text=f"Anbieter: HTTP {resp.status}", headers=CORS)

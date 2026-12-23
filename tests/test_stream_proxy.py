@@ -148,3 +148,50 @@ def test_relay_retries_busy_provider(monkeypatch):
         await up_runner.cleanup()
 
     asyncio.run(main())
+
+
+def test_hls_targets_in_home_network_are_blocked():
+    from xtream_epg.stream_proxy import allowed_target
+    assert allowed_target("http://cdn.example.com/seg1.ts", "http://provider.example:8080")
+    assert not allowed_target("http://192.168.1.1/admin", "http://provider.example:8080")
+    assert not allowed_target("http://localhost:8123/api/states", "http://provider.example:8080")
+    assert allowed_target("http://192.168.1.20/seg.ts", "http://192.168.1.20:8080")  # Anbieter im Heimnetz
+
+
+def test_relay_blocks_provider_redirect_into_home_network(monkeypatch):
+    from xtream_epg import net
+    # Testserver laufen lokal: 127.0.0.1 gilt hier als "Internet", localhost als Heimnetz
+    monkeypatch.setattr(net, "is_internal_host", lambda h: h == "localhost")
+
+    async def main():
+        async def live(request):
+            raise web.HTTPFound(f"http://localhost:{request.url.port}/secret")
+
+        async def secret(request):
+            return web.Response(text="intern")
+
+        up = web.Application()
+        up.router.add_get("/live/1.ts", live)
+        up.router.add_get("/secret", secret)
+        runner = web.AppRunner(up)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        async with aiohttp.ClientSession() as session:
+            async def proxy(request):
+                return await P.relay(request, session, f"http://127.0.0.1:{port}/live/1.ts", "http://ha", KEY)
+            px = web.Application()
+            px.router.add_get("/{tail:.*}", proxy)
+            pr = web.AppRunner(px)
+            await pr.setup()
+            ps = web.TCPSite(pr, "127.0.0.1", 0)
+            await ps.start()
+            pport = ps._server.sockets[0].getsockname()[1]
+            async with aiohttp.ClientSession() as client:
+                async with client.get(f"http://127.0.0.1:{pport}/x") as r:
+                    assert r.status == 502 and "intern" not in await r.text()
+            await pr.cleanup()
+        await runner.cleanup()
+
+    asyncio.run(main())
