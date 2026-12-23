@@ -380,6 +380,12 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
         for c in loops:
             live.remove(c)
             rejected.append((c, "placeholder"))
+    # Aehnliche Namen nur, wenn kein genauer Treffer Programm hat: sonst ueberstimmen zwei unscharfe Treffer
+    # ("Sky Sport F1" fuer "Sky Sport Bundesliga 1") die richtigen
+    if any(c.method != "fuzzy" for c in live):
+        for c in [c for c in live if c.method == "fuzzy"]:
+            live.remove(c)
+            rejected.append((c, "fuzzy"))
     overrides = [c for c in cands if c.method == "override"]
 
     if overrides and not any(c.method == "override" for c in live):

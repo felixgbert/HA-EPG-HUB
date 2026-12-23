@@ -94,6 +94,8 @@ def id_names_other_channel(key: str, epg_id: str, sources: list[SourceIndex]) ->
     lk = local[0] if local else ""
     if not key or not lk or lk == key or len(lk) < 4:
         return False
+    if lk.startswith(key) or key.startswith(lk) or SequenceMatcher(None, key, lk).ratio() >= 0.85:
+        return False  # Kurzform ("Paramount" = ParamountNetwork) oder Schreibvariante ("atresseries"/"atreseries")
     seen = False
     for s in sources:
         if getattr(s, "provider", False):
@@ -784,7 +786,7 @@ def find_candidates(
                 for k in keys:
                     weak_src = s.weak.get(k, ())
                     for cid in s.names.get(k, ()):
-                        if s.provider and id_names_other_channel(k, cid.lower(), sources):
+                        if s.provider and (cid.lower() in junk or id_names_other_channel(k, cid.lower(), sources)):
                             continue  # Anbieter-EPG: Sendername unter fremder ID ("SKY SPORT BUNDESLIGA 1" -> SkySport1.de)
                         add(cid, "variant" if k in weak or cid in weak_src else "name", need=req.get(k, ""))
                 if any(c.method in ("override", "id", "name") for c in found):
@@ -809,10 +811,6 @@ def find_candidates(
             if sig not in done:  # gleichnamige Kanaele (HD/FHD/RAW-Varianten) nur einmal suchen
                 done.add(sig)
                 search(keys, key, epg_l, ov, weak)
-        if any(c.method in ("override", "id", "name") for c in grp.cands.values()):
-            # aehnliche Namen nur, wenn keine Quelle den Namen genau kennt: sonst ueberstimmen zwei unscharfe
-            # Treffer ("Sky Sport F1" fuer "Sky Sport Bundesliga 1") die richtigen
-            grp.cands = {k: c for k, c in grp.cands.items() if c.method != "fuzzy"}
         # Zeitversetzter Sender ohne eigenes EPG ("ATV 4K +6H"): EPG des Hauptsenders, spaeter verschoben.
         # Nur ohne Anbieter-ID - eine ID teilt sich der Kanal sonst mit dem Hauptsender (gleiche Gruppe).
         if not grp.cands and not grp.epg_id and not grp.override:

@@ -2,6 +2,13 @@
 
 Alle nennenswerten Änderungen an **Xtream EPG Hub**. Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.7.4] – 2026-12-23
+
+### Behoben (Nebenwirkungen aus 2.7.3, im Live-Abgleich gefunden)
+- Unscharfe Treffer fallen erst bei der Entscheidung weg – und nur, wenn ein genauer Treffer wirklich Programm hat. Vorher verloren Paramount+-Kanäle (Adult Animation, Paw Patrol …) ihr EPG, weil ein leerer genauer Treffer existierte. Im Panel steht der Grund „Nur ähnlicher Name – genauer Treffer vorhanden“.
+- Die Platzhalter-ID des Anbieters („TS“, für viele Sender vergeben) gilt auch als Namenstreffer nicht mehr – sie hatte Sky Sports PL, beIN Sports AU u. a. ein leeres Programm gegeben.
+- Kurzformen und Schreibvarianten zählen nicht als „anderer Sender“: „US: PARAMOUNT HD“ behält ParamountNetwork.us, „A TRES SERIES“ behält atreseries.es.
+
 ## [2.7.3] – 2026-12-23
 
 ### Behoben

@@ -1296,3 +1296,26 @@ def test_provider_name_under_foreign_id_and_fuzzy_outvoting(tmp_path):
     _, rep = build(tmp_path, [prov, free, f1a, f1b], [chan(1, "WOW: SKY SPORT BUNDESLIGA 1 ᴴᴰ ◉")], provider=0)
     e = rep["epg"][rep["channels"][0]["out"]]
     assert [m[1] for m in e["m"]] == ["SkySportBundesliga1.de"]
+
+
+def test_short_name_and_spelling_keep_provider_id(tmp_path):
+    """"US: PARAMOUNT HD" mit ID ParamountNetwork.us: "Paramount" ist die Kurzform, kein anderer Sender - die ID bleibt,
+    auch wenn die freie Quelle "Paramount" (Paramount Channel) getrennt fuehrt. Ebenso Schreibvarianten."""
+    src = xmltv({"ParamountNetwork.us": "Paramount Network", "ParamountChannel.es": "Paramount",
+                 "atreseries.es": "Atreseries", "AtresSeries2.es": "A Tres Series"},
+                {"ParamountNetwork.us": SPORT, "ParamountChannel.es": COOKING, "atreseries.es": SPORT,
+                 "AtresSeries2.es": COOKING})
+    _, rep = build(tmp_path, [src], [chan(1, "US: PARAMOUNT HD", "ParamountNetwork.us"),
+                                     chan(2, "ES: A TRES SERIES ᴴᴰ", "atreseries.es")])
+    got = {c["name"]: [m[1] for m in rep["epg"].get(c["out"], {}).get("m", [])] for c in rep["channels"]}
+    assert got["US: PARAMOUNT HD"][:1] == ["ParamountNetwork.us"]
+    assert got["ES: A TRES SERIES ᴴᴰ"][:1] == ["atreseries.es"]
+
+
+def test_fuzzy_kept_when_exact_hit_is_empty(tmp_path):
+    """Unscharfe Treffer fallen nur weg, wenn ein genauer Treffer Programm hat - ist der leer, bleibt der aehnliche."""
+    empty = xmltv({"AdultAnimation.x": "Adult Animation"}, {})
+    near = xmltv({"AdultAnimation.paramount+": "Adult Animation Channel"}, {"AdultAnimation.paramount+": COOKING})
+    _, rep = build(tmp_path, [empty, near], [chan(1, "PRIME: ADULT ANIMATION ᴿᴬᵂ")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[1] for m in e["m"]] == ["AdultAnimation.paramount+"]
