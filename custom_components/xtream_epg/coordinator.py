@@ -814,6 +814,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _fetch_channels(self, progress: bool = True) -> bool:
         """Senderliste und Kategorien vom Anbieter (XtreamError, wenn die Senderliste fehlt) -> geaendert?"""
         raw = await self.client.live_streams()
+        if not raw and self.channels:  # Stoerung beim Anbieter: sonst waeren Playlist und EPG bis zum naechsten Lauf leer
+            raise XtreamError("Anbieter liefert eine leere Senderliste")
         channels = [
             {"id": s.get("stream_id"), "name": s.get("name") or "",
              "epg": s.get("epg_channel_id") or "", "icon": s.get("stream_icon") or "",
@@ -833,8 +835,9 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         else:
             categories = [[str(c.get("category_id") or ""), str(c.get("category_name") or "")]
                           for c in cats if isinstance(c, dict)]
-            changed = changed or categories != self.categories
-            self.categories = categories
+            if categories or not self.categories:  # leere Antwort: bisherige Kategorien behalten
+                changed = changed or categories != self.categories
+                self.categories = categories
         return changed
 
     async def _fetch_fixtures(self, days_past: int, days_ahead: int) -> dict | None:

@@ -86,7 +86,7 @@ def _provider_path(lu: Any, kind: str, *parts: str) -> str:
     return f"{c.server}/{kind}/{creds}/" + "/".join(parts)
 
 
-async def _play(request: web.Request, lu: Any, url: str) -> web.StreamResponse:
+async def _play(request: web.Request, lu: Any, url: str, label: str = "", live: bool = False) -> web.StreamResponse:
     """Weiterleitung zum Anbieter oder (Standard) ueber Home Assistant durchreichen."""
     if not lu.cfg.get("proxy", True):
         return _redirect(url)
@@ -95,7 +95,7 @@ async def _play(request: web.Request, lu: Any, url: str) -> web.StreamResponse:
             return web.Response(status=200, headers=_HEADERS)
         return await stream_proxy.head(lu._coord.provider_session, request, url)  # noqa: SLF001
     return await stream_proxy.relay(request, lu._coord.provider_session, url, _base_url(request),  # noqa: SLF001
-                                    stream_proxy.link_key(lu.password))
+                                    stream_proxy.link_key(lu.password), lu.streams, label, live)
 
 
 class _Base(HomeAssistantView):
@@ -275,11 +275,13 @@ class StreamView(_Base):
             stream = lu.live_by_id.get(int(sid))
             if stream is None:
                 return web.Response(status=404, headers=_HEADERS)
-            return await _play(request, lu, _provider_path(lu, "live", f"{stream['src'][0]}.{ext or 'ts'}"))
+            return await _play(request, lu, _provider_path(lu, "live", f"{stream['src'][0]}.{ext or 'ts'}"),
+                               str(stream.get("name") or sid), live=ext in ("", "ts"))
         if kind == "movie" and sid not in lu.vod_ids:
             return web.Response(status=404, headers=_HEADERS)
         # Folgen-IDs stehen nur in den Serien-Infos des Anbieters - angemeldete Player duerfen jede Folge abrufen
-        return await _play(request, lu, _provider_path(lu, kind, f"{sid}.{ext or 'mp4'}"))
+        return await _play(request, lu, _provider_path(lu, kind, f"{sid}.{ext or 'mp4'}"),
+                           "Film" if kind == "movie" else "Serie")
 
     head = get
 
@@ -299,7 +301,8 @@ class TimeshiftView(_Base):
         if stream is None or not _NUM_RE.match(duration) or not _TS_RE.match(start):
             return web.Response(status=404, headers=_HEADERS)
         return await _play(request, lu, _provider_path(lu, "timeshift", duration, start,
-                                                     f"{stream['src'][0]}.{m.group(2) or 'ts'}"))
+                                                     f"{stream['src'][0]}.{m.group(2) or 'ts'}"),
+                           f"{stream.get('name') or ''} (Aufnahme)")
 
     head = get
 
@@ -334,7 +337,7 @@ class HlsView(_Base):
         if not stream_proxy.allowed_target(hit[1], lu._coord.client.server):  # noqa: SLF001
             return web.Response(status=403, headers=_HEADERS)
         return await stream_proxy.relay(request, lu._coord.provider_session, hit[1], _base_url(request),  # noqa: SLF001
-                                        stream_proxy.link_key(lu.password))
+                                        stream_proxy.link_key(lu.password), lu.streams, segment=True)
 
 
 VIEWS = (PlayerApiView, XmltvView, M3uView, StreamView, TimeshiftView, LogoView, HlsView)

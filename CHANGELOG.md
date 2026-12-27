@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an **Xtream IPTV Hub** (bis 2.7: Xtream EPG Hub). Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.9.3] – 2026-12-27
+
+### Behoben
+- **Streams luden endlos (HLS):** Kam die Liste des Anbieters in mehreren Paketen an (typisch über ein VPN), gab Home Assistant nur den ersten Teil weiter – dem Player fehlten die neuesten Segmente, oder eine Adresse war mittendrin abgeschnitten. Jetzt wird immer die ganze Liste gelesen.
+- **HLS:** Dasselbe Segment hatte bei jedem Abruf der Liste eine neue Adresse; manche Player luden deshalb Daten doppelt. Adressen bleiben jetzt bis zu einer Stunde gleich.
+- **Live-Sender (TS):** Trennt der Anbieter kurz oder kommen 12 s keine Daten, verbindet Home Assistant neu, statt den Stream zu beenden bzw. 45 s zu warten. Kurzer Sprung statt Ladekreis; liefert der Anbieter gar nicht mehr, endet der Stream nach wenigen Versuchen.
+- **Senderwechsel bei hängendem Sender:** Die alte Verbindung wird binnen etwa 1 s frei (vorher bis zu 45 s belegt).
+- **Bildqualitäts-Prüfung stört die Wiedergabe nicht mehr:** Sie prüfte nur beim Start, ob eine Verbindung frei ist. Jetzt pausiert sie, solange über Home Assistant geschaut wird.
+- **Leere Antwort des Anbieters löscht nichts mehr:** Lieferte er bei einer Störung eine leere Senderliste, waren alle Sender bis zum nächsten Abgleich aus der Playlist verschwunden. Jetzt bleibt der letzte Stand – auch bei Kategorien, Filmen und Serien.
+- **Proxy (VPN) lässt sich wieder entfernen:** Ein geleertes Proxy-Feld in den Optionen oder beim Neu-Konfigurieren behielt still den alten Wert.
+
+### Hinzugefügt
+- Debug-Report: Messwerte der letzten 30 Streams (Startzeit, Tempo, längste Lücke, Neuverbindungen) mit Einschätzung, ob Anbieter/VPN oder Player/WLAN bremst.
+
 ## [2.9.2] – 2026-12-23
 
 ### Behoben

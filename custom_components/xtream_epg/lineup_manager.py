@@ -27,6 +27,7 @@ from .lineup_rules import EVENTS_PREFIX, GENRES, REGIONS, TOP, TOP_COUNT, VOD_LA
 from .net import get_safe, is_internal_host, read_limited
 from .quality import RANK, claimed
 from .quality_check import PAUSE
+from .stream_log import StreamLog
 from .sports import guess_sport, league_from_text
 from .rights import COMPETITIONS, MAX_FAVORITES, NAMES, family, scan_epg
 from .util import describe_error
@@ -164,6 +165,7 @@ class Lineup:
         self.provider: dict[str, Any] = {}  # Ablaufdatum und Verbindungen beim Anbieter (fuer user_info)
         # Abrufe durch Player: Zeitpunkt, Anzahl, letzte Adressen (zum Erkennen fremder Zugriffe)
         self.access: dict[str, Any] = {"last": None, "count": 0, "clients": {}}
+        self.streams = StreamLog()  # laufende und letzte durchgereichte Streams (Debug-Report, Qualitaetspruefung)
         self.build_s: float | None = None
         self._access_pushed = -1e9
         self._summary: tuple[tuple, dict[str, Any]] | None = None  # Kennzahlen je Stand (Status kommt oft)
@@ -319,7 +321,9 @@ class Lineup:
                 _LOGGER.warning("%s nicht abrufbar (%s) - nutze gespeicherte Liste", action, describe_error(err))
                 failed.append(f"{action}: {describe_error(err)}")
                 continue
-            if isinstance(data, list):
+            if isinstance(data, list) and not data and raw.get(key):
+                failed.append(f"{action}: leere Antwort")  # Stoerung: gespeicherte Liste behalten
+            elif isinstance(data, list):
                 raw[key] = data
         await self._hass.async_add_executor_job(_write, self.vod_path, raw)
 
@@ -1049,6 +1053,11 @@ class Lineup:
         acc = self.access
         out += ["", "### Player", f"- Abrufe: {acc.get('count', 0)} · zuletzt: {acc.get('last') or '–'} · "
                 f"verschiedene Adressen: {len(acc.get('clients') or {})}"]
+        out += ["", "### Streams über Home Assistant (neueste zuerst)", ""]
+        if not cfg["proxy"]:
+            out.append("- ausgeschaltet: der Player spielt direkt beim Anbieter, hier wird nichts gemessen")
+        else:
+            out += self.streams.lines() or ["- seit dem Start von Home Assistant noch keiner"]
         return "\n".join(out) + "\n"
 
     # ---------- Auslieferung ----------

@@ -21,6 +21,9 @@ from urllib.parse import urljoin, urlsplit
 import aiohttp
 from aiohttp import web
 
+from .net import ResponseTooLarge, read_limited
+from .stream_log import Entry, StreamLog
+
 _LOGGER = logging.getLogger(__name__)
 # Grosser Lesepuffer: Anbieter liefern Live-TV in Schueben (ein Segment auf einmal). Mit dem aiohttp-Standard (64 KB)
 # drosselt Home Assistant die Verbindung per TCP, statt den Schub aufzunehmen - der Player bekommt Daten spaeter.
@@ -30,7 +33,14 @@ READ_BUFSIZE = 1024 * 1024
 BUSY_STATUS = {429, 458, 460, 509}
 BUSY_RETRY = (0.6, 1.0, 1.5, 2.0, 2.5)  # Sekunden, zusammen etwa 7,6 s
 MAX_PLAYLIST = 2 * 1024 * 1024  # HLS-Listen sind wenige KB
-LINK_TTL = 12 * 3600  # so lange gelten umgeschriebene Segment-Adressen
+LINK_TTL = 12 * 3600  # so lange gelten umgeschriebene Segment-Adressen (hoechstens; auf volle Stunden gerundet)
+LINK_STEP = 3600
+# Live-TS: kommt so lange nichts oder trennt der Anbieter, verbindet Home Assistant neu - der Player merkt hoechstens
+# einen kurzen Sprung, statt im Ladekreis zu haengen.
+LIVE_STALL = 12.0
+RECONNECT = (0.3, 1.0, 2.0, 4.0)  # Pausen; danach aufgeben
+MIN_HEALTHY = 10.0  # lief die Verbindung so lange, beginnt die Zaehlung der Versuche von vorn
+TS_PACKET = 188
 # kein Gesamt-Timeout: ein Live-Stream laeuft stundenlang; nur Verbindungsaufbau und Stillstand begrenzen
 TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=45)
 _REQ_HEADERS = ("Range", "User-Agent", "Accept", "If-Range")
@@ -39,6 +49,7 @@ CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "Co
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
 HLS_PATH = "/xtream_epg_hls"
 _URI_ATTR = re.compile(r'URI="([^"]+)"')
+_TARGET = re.compile(r"^#EXT-X-TARGETDURATION:\s*(\d+(?:\.\d+)?)", re.M)
 
 
 def link_key(secret: str) -> bytes:
@@ -50,7 +61,9 @@ def _sig(key: bytes, exp: int, url: str) -> str:
 
 
 def make_link(base: str, key: bytes, url: str, now: float | None = None) -> str:
-    exp = int(now if now is not None else time.time()) + LINK_TTL
+    # Ablauf auf volle Stunden: dasselbe Segment behaelt bei jedem Abruf der Liste dieselbe Adresse. Sonst laden
+    # Player, die Segmente/Schluessel an der Adresse erkennen, alles bei jeder Aktualisierung neu.
+    exp = (int(now if now is not None else time.time()) + LINK_TTL) // LINK_STEP * LINK_STEP
     enc = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
     return f"{base}{HLS_PATH}/{exp}/{_sig(key, exp, url)}/{enc}"
 
@@ -132,40 +145,194 @@ async def _open(request: web.Request, session: aiohttp.ClientSession, url: str,
     raise AssertionError("unreachable")
 
 
-async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, base: str,
-                key: bytes) -> web.StreamResponse:
+class _Stalled(Exception):
+    """Anbieter liefert nichts mehr."""
+
+
+async def _next_chunk(request: web.Request, resp: aiohttp.ClientResponse, stall: float | None) -> bytes:
+    """Naechste Daten; b"" am Ende. Geht der Player, waehrend der Anbieter haengt, wird das binnen 1 s bemerkt -
+    sonst bliebe die (oft einzige) Verbindung belegt und der naechste Sender startet nicht."""
+    if data := resp.content.read_nowait(-1):
+        return data
+    task = asyncio.ensure_future(resp.content.readany())
+    waited = 0.0
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=1.0 if stall is None else min(1.0, stall))
+            if done:
+                return task.result()
+            waited += 1.0 if stall is None else min(1.0, stall)
+            if _gone(request):
+                raise ConnectionResetError
+            if stall is not None and waited >= stall:
+                raise _Stalled
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})
+
+
+async def _pump(request: web.Request, out: web.StreamResponse, resp: aiohttp.ClientResponse, stall: float | None,
+                entry: Entry | None) -> None:
+    """Daten eines Abrufs weitergeben, bis der Anbieter fertig ist. Fehler des Players: ConnectionResetError."""
+    while True:
+        t = time.monotonic()
+        chunk = await _next_chunk(request, resp, stall)
+        t2 = time.monotonic()
+        if not chunk:
+            return
+        if entry is not None:
+            if entry.first is None:
+                entry.first = t2 - entry.t0
+            else:
+                entry.gap = max(entry.gap, t2 - t)
+            entry.size += len(chunk)
+        try:
+            await out.write(chunk)  # alles, was da ist, sofort weiter
+        except (aiohttp.ClientError, RuntimeError):
+            raise ConnectionResetError from None  # Player weg - nicht mit einem Fehler des Anbieters verwechseln
+        if entry is not None:
+            entry.blocked = max(entry.blocked, time.monotonic() - t2)
+
+
+async def _reopen(request: web.Request, session: aiohttp.ClientSession, url: str, headers: dict[str, str],
+                  origin: str) -> aiohttp.ClientResponse | None:
+    """Neue Verbindung fuer einen laufenden Live-Sender; None, wenn der Anbieter gerade keinen Stream liefert."""
+    try:
+        resp = await session.get(url, headers=headers, allow_redirects=True, read_bufsize=READ_BUFSIZE,
+                                 timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=LIVE_STALL + 3))
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return None
+    if resp.status == 200 and not _is_playlist(resp) and allowed_target(str(resp.url), origin):
+        return resp
+    resp.close()
+    return None
+
+
+async def _relay_live(request: web.Request, session: aiohttp.ClientSession, url: str, headers: dict[str, str],
+                      out: web.StreamResponse, resp: aiohttp.ClientResponse, entry: Entry | None) -> None:
+    """Endloser TS-Strom: bei Trennung oder Stillstand neu verbinden, solange der Player zuschaut."""
+    attempt = 0
+    sent = entry if entry is not None else Entry("", "TS")  # zaehlt die Bytes auch ohne Protokoll
+    current: aiohttp.ClientResponse | None = resp
+    try:
+        while True:
+            if current is not None:
+                began = time.monotonic()
+                try:
+                    await _pump(request, out, current, LIVE_STALL, sent)
+                except (_Stalled, aiohttp.ClientError, asyncio.TimeoutError) as err:
+                    _LOGGER.debug("Live-Stream unterbrochen: %s", type(err).__name__)
+                    if isinstance(err, _Stalled):
+                        sent.gap = max(sent.gap, LIVE_STALL)
+                finally:
+                    current.close()  # vor dem neuen Versuch: viele Konten erlauben nur eine Verbindung
+                current = None
+                if time.monotonic() - began >= MIN_HEALTHY:
+                    attempt = 0
+            if attempt >= len(RECONNECT):
+                sent.error = "Abgebrochen: Anbieter liefert nicht mehr"
+                return
+            await asyncio.sleep(RECONNECT[attempt])
+            attempt += 1
+            if _gone(request):
+                return
+            current = await _reopen(request, session, url, headers, url)
+            if current is None:
+                continue
+            sent.reconnects += 1
+            if rest := sent.size % TS_PACKET:  # angefangenes TS-Paket auffuellen, damit der Player im Takt bleibt
+                sent.size += TS_PACKET - rest
+                await out.write(b"\xff" * (TS_PACKET - rest))
+    finally:
+        if current is not None:
+            current.close()
+
+
+async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, base: str, key: bytes,
+                log: StreamLog | None = None, label: str = "", live: bool = False,
+                segment: bool = False) -> web.StreamResponse:
     """Abruf beim Anbieter und Weitergabe an den Player. Bricht der Player ab, wird die Verbindung zum Anbieter
-    sofort geschlossen (viele Konten erlauben nur eine Verbindung - der naechste Sender soll gleich starten)."""
+    sofort geschlossen (viele Konten erlauben nur eine Verbindung - der naechste Sender soll gleich starten).
+    live: endloser Sender (bei Aussetzern neu verbinden). segment: Teil einer HLS-Wiedergabe."""
     headers = {h: request.headers[h] for h in _REQ_HEADERS if h in request.headers}
+    if live:
+        headers.pop("Range", None)  # ein Live-Strom hat keinen Anfang, ab dem man spulen koennte
+        headers.pop("If-Range", None)
+    entry: Entry | None = None
+    if log is not None:
+        entry = log.hls() if segment else log.start(label or "?", "TS" if live else "Datei", show=live)
+    t0 = time.monotonic()
+
+    def fail(status: int, text: str) -> web.Response:
+        if entry is not None:
+            entry.error = text
+            log.show(entry)
+        return web.Response(status=status, text=text, headers=CORS)
+
+    resp: aiohttp.ClientResponse | None = None
     try:
-        resp = await _open(request, session, url, headers)
-    except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-        _LOGGER.debug("Stream nicht erreichbar: %s", type(err).__name__)
-        return web.Response(status=502, text="Anbieter nicht erreichbar", headers=CORS)
-    try:
+        try:
+            resp = await _open(request, session, url, headers)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            _LOGGER.debug("Stream nicht erreichbar: %s", type(err).__name__)
+            return fail(502, "Anbieter nicht erreichbar")
         if not allowed_target(str(resp.url), url):  # Weiterleitung des Anbieters ins Heimnetz
             _LOGGER.debug("Weiterleitung ins lokale Netz blockiert")
-            return web.Response(status=502, text="Weiterleitung blockiert", headers=CORS)
+            return fail(502, "Weiterleitung blockiert")
         if resp.status >= 400:
             _LOGGER.debug("Anbieter lehnt Stream ab: HTTP %s", resp.status)
-            return web.Response(status=resp.status, text=f"Anbieter: HTTP {resp.status}", headers=CORS)
+            return fail(resp.status, f"Anbieter: HTTP {resp.status}")
         if _is_playlist(resp):
-            raw = await resp.content.read(MAX_PLAYLIST + 1)
-            if len(raw) > MAX_PLAYLIST:
-                return web.Response(status=502, text="HLS-Liste zu groß", headers=CORS)
-            text = rewrite_playlist(raw.decode("utf-8", "replace"), str(resp.url), base, key)
-            return web.Response(text=text, content_type="application/vnd.apple.mpegurl", headers=CORS)
+            try:
+                # bis zum Ende lesen: content.read(n) liefert nur, was gerade da ist - Listen, die in mehreren
+                # Paketen kommen (typisch ueber VPN), waren sonst abgeschnitten und der Player lud endlos
+                raw = await read_limited(resp, MAX_PLAYLIST)
+            except ResponseTooLarge:
+                return fail(502, "HLS-Liste zu groß")
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                return fail(502, "HLS-Liste unvollständig")
+            text = raw.decode("utf-8", "replace")
+            if log is not None and entry is not None:
+                if not segment:  # Eintrag je Wiedergabe statt je Listenabruf
+                    log.finish(entry)
+                    entry = log.hls(label)
+                entry.error = ""
+                if m := _TARGET.search(text):
+                    entry.target = float(m.group(1))
+                if entry.first is None:
+                    entry.first = time.monotonic() - t0
+            return web.Response(text=rewrite_playlist(text, str(resp.url), base, key),
+                                content_type="application/vnd.apple.mpegurl", headers=CORS)
+        if log is not None and entry is not None:
+            log.show(entry)
         passed = {h: resp.headers[h] for h in _RESP_HEADERS if h in resp.headers}
         if "Content-Encoding" in resp.headers:  # aiohttp entpackt - die Laenge stimmt dann nicht mehr
             passed.pop("Content-Length", None)
+        if live:  # der Strom kann aus mehreren Verbindungen bestehen: keine Laenge, kein Spulen
+            for h in ("Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"):
+                passed.pop(h, None)
         out = web.StreamResponse(status=resp.status, headers={**CORS, **passed})
         await out.prepare(request)
         try:
-            async for chunk in resp.content.iter_any():  # alles, was da ist, sofort weiter - kein Warten auf Blockgroesse
-                await out.write(chunk)
+            if live:
+                await _relay_live(request, session, url, headers, out, resp, entry)
+            else:
+                part = Entry("", "HLS") if segment else entry
+                await _pump(request, out, resp, None, part)
+                if segment and entry is not None and part is not None:
+                    took = max(time.monotonic() - t0 - part.blocked, 0.001)
+                    entry.segments += 1
+                    entry.size += part.size
+                    entry.load += took
+                    entry.slow_segments += bool(entry.target and took > entry.target)
+                    entry.error = ""
             await out.write_eof()
         except (ConnectionResetError, aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
             pass  # Player hat abgebrochen bzw. Anbieter hat aufgehoert - beides normal beim Senderwechsel
         return out
     finally:
-        resp.close()
+        if resp is not None:
+            resp.close()
+        if log is not None and entry is not None and entry.kind != "HLS":
+            log.finish(entry)

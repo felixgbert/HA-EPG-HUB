@@ -6,7 +6,7 @@
   <b>Dein IPTV-Anbieter, aufgeräumt: Playlist, Filme &amp; Serien und ein EPG, das stimmt – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.9.2-blue" alt="Version"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.9.3-blue" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
 </p>
 
@@ -185,6 +185,8 @@ Aus der kompletten Xtream-Liste (oft zehntausende Sender) entsteht eine aufgerä
 * 🔒 **Mit VPN:** In den Integrationsoptionen unter *Proxy für Verbindungen zum Anbieter* einen HTTP-Proxy eintragen, z. B. einen VPN-Container mit HTTP-Proxy (`http://<proxy-ip>:<port>`). Dann gehen Anmeldung, Listen, Anbieter-EPG und Streams über das VPN. Ist der Proxy aus, schlagen sie fehl, statt über den Heimanschluss zu laufen.
 * 🧩 **Browser-Player:** Die Schnittstelle sendet CORS-Header. Der Player bzw. sein Connector muss Home Assistant **und** den Server deines Anbieters erreichen dürfen.
 
+**Streams laden dauernd oder ruckeln?** Im Tab *Debug* steht unter „Streams über Home Assistant“ für jede der letzten 30 Wiedergaben, wie schnell der Anbieter geliefert hat, wie lang die längste Lücke war und ob es an Anbieter/VPN oder an Player/WLAN lag. Bei „Anbieter/VPN“ zuerst einen anderen VPN-Server probieren: mit eingetragenem Proxy läuft jeder Stream durch diesen einen Server.
+
 **Sicherheit:** Eigene, zufällige Zugangsdaten je Playlist (im Panel erneuerbar), Vergleich in konstanter Zeit, falsche Anmeldungen zählen für die IP-Sperre von Home Assistant (`ip_ban_enabled`). Ohne eingeschaltete Playlist antworten die Adressen nicht. Nur bei ausgeschalteter Durchleitung sieht der Player die Zugangsdaten deines Anbieters (sie stehen in der Stream-Adresse) – nur eigene Geräte verwenden.
 
 **Grenzen:** Ein Ausfall der besten Quelle wird erst beim nächsten Lauf bzw. nach einer Bildqualitäts-Prüfung umgangen, nicht während der Wiedergabe. Sender ohne zugeordnetes EPG bekommen das Kurz-EPG weiterhin vom Anbieter. Logos und die Logo-Verzeichnisse (einmal pro Woche, ca. 8 MB) lädt Home Assistant aus dem Internet; die Logos gehören ihren Sendern.
@@ -193,7 +195,7 @@ Aus der kompletten Xtream-Liste (oft zehntausende Sender) entsteht eine aufgerä
 
 * Kategorie oder Suche wählen und **Prüfen** klicken – bis zu 500 Sender pro Durchgang (die Schaltfläche zeigt dann „Nächste 500 von …“; danach einfach erneut starten), nacheinander, jederzeit zu stoppen. Geprüft wird nur auf Klick, nie automatisch.
 * Gemessen wird mit `ffprobe` (in Home Assistant OS und Container enthalten) aus den ersten Sekunden des Streams.
-* **Belegt eine Verbindung** deines Anbieters. Sind alle belegt, startet die Prüfung nicht; nach fünf Ablehnungen in Folge bricht sie ab. Während der Prüfung also besser nicht fernsehen.
+* **Belegt eine Verbindung** deines Anbieters. Sind alle belegt, startet die Prüfung nicht; nach fünf Ablehnungen in Folge bricht sie ab. Läuft eine Wiedergabe über Home Assistant, pausiert die Prüfung und macht danach weiter. Geräte, die direkt beim Anbieter schauen, erkennt sie nur beim Start.
 * `WEB` und `MOBILE` (in Klammern oder am Ende) gelten als „ohne Angabe“ und werden im Vorschlag durch die gemessene Qualität ersetzt.
 * Vorschläge sind nur Vorschläge: Den Namen im Player bestimmt die Playlist des Anbieters. **Liste kopieren** liefert alle Ergebnisse als Tabelle.
 * Gemessen wird die Auflösung des Streams. Hochskaliertes Bild (z. B. HD-Material in einem 4K-Stream) lässt sich so nicht erkennen.

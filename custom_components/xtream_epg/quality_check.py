@@ -25,6 +25,7 @@ MAX_CHECK = 500  # Sender pro Durchgang
 MAX_PLAYLIST = 5000  # Sender pro Durchgang "Playlist messen" (laeuft im Hintergrund, jederzeit anhaltbar)
 REBUILD_EVERY = 50  # nach so vielen Messungen die Playlist neu bauen (Qualitaet im Namen)
 PAUSE = 1.5  # Sekunden zwischen zwei Sendern: der Anbieter gibt die Verbindung verzoegert frei
+PLAY_POLL = 0.5  # Sekunden: so schnell weicht eine laufende Messung der Wiedergabe
 MAX_BLOCKED = 5  # so viele Ablehnungen in Folge -> abbrechen, statt den Anbieter weiter anzufragen
 
 
@@ -112,6 +113,32 @@ class QualityChecker:
             return f"Alle Verbindungen sind belegt ({active} von {limit}) – bitte zuerst die Wiedergabe beenden"
         return None
 
+    def _playing(self) -> bool:
+        lineup = getattr(self._coord, "lineup", None)
+        return lineup is not None and lineup.streams.playing()
+
+    async def _wait_idle(self) -> None:
+        """Solange jemand ueber Home Assistant schaut, nicht messen: jede Messung belegt eine Verbindung beim
+        Anbieter (oft die einzige) - die Wiedergabe wuerde abreissen."""
+        if self._playing():
+            self._push(current="Pausiert – Wiedergabe läuft", last=None)
+        while self._playing() and not self._stop:
+            await asyncio.sleep(2)
+
+    async def _measure(self, url: str, binary: str) -> dict[str, Any] | None:
+        """Messen; None, wenn waehrenddessen die Wiedergabe begonnen hat (Messung abgebrochen, spaeter erneut)."""
+        task = asyncio.ensure_future(measure(self._coord.provider_session, url, binary))
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=PLAY_POLL)
+                if not task.done() and self._playing():
+                    return None
+            return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task})
+
     async def _run(self, todo: list[str], names: dict[str, str], binary: str) -> None:
         coord, error, blocked = self._coord, None, 0
         try:
@@ -120,13 +147,19 @@ class QualityChecker:
             for n, sid in enumerate(todo):
                 if n:
                     await asyncio.sleep(PAUSE)
+                await self._wait_idle()
                 if self._stop:
                     return
                 self._push(current=names[sid], last=None)
                 url = stream_url(coord.client.server, coord.client.username, coord.client.password, sid)
                 t0 = time.monotonic()
                 try:
-                    result = await measure(coord.provider_session, url, binary)
+                    while (result := await self._measure(url, binary)) is None:
+                        await self._wait_idle()
+                        if self._stop:
+                            return
+                        self._push(current=names[sid], last=None)
+                        t0 = time.monotonic()
                     blocked = 0
                 except QualityError as err:
                     result = {"err": str(err)}

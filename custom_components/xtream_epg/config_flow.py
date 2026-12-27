@@ -119,7 +119,9 @@ class XtreamEpgConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Required(CONF_SERVER, default=entry.data[CONF_SERVER]): str,
             vol.Required(CONF_USERNAME, default=entry.data[CONF_USERNAME]): str,
             vol.Optional(CONF_PASSWORD): TextSelector(TextSelectorConfig(type="password")),
-            vol.Optional(OPT_PROVIDER_PROXY, default=entry.options.get(OPT_PROVIDER_PROXY, "")): TextSelector(),
+            # suggested_value statt default: HA laesst geleerte Felder weg, ein default setzte den alten Wert wieder ein
+            vol.Optional(OPT_PROVIDER_PROXY, description={"suggested_value": entry.options.get(OPT_PROVIDER_PROXY, "")}):
+                TextSelector(),
         })
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
 
@@ -154,6 +156,8 @@ class XtreamEpgOptionsFlow(OptionsFlow):
             vol.Required(OPT_FUZZY_THRESHOLD, default=o.get(OPT_FUZZY_THRESHOLD, DEFAULT_FUZZY_THRESHOLD)): num(0.8, 1.0, 0.01),
             vol.Required(OPT_SPORTS, default=o.get(OPT_SPORTS, DEFAULT_SPORTS)): BooleanSelector(),
             vol.Required(OPT_EVENT_EPG, default=o.get(OPT_EVENT_EPG, DEFAULT_EVENT_EPG)): BooleanSelector(),
-            vol.Optional(OPT_PROVIDER_PROXY, default=o.get(OPT_PROVIDER_PROXY, "")): TextSelector(),
+            # suggested_value statt default: HA laesst geleerte Felder weg, ein default setzte den alten Wert wieder ein
+            vol.Optional(OPT_PROVIDER_PROXY, description={"suggested_value": o.get(OPT_PROVIDER_PROXY, "")}):
+                TextSelector(),
         })
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

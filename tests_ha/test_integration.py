@@ -201,6 +201,41 @@ async def test_diagnostics_contain_no_secrets(hass: HomeAssistant, aioclient_moc
         assert secret not in text
 
 
+async def test_empty_channel_list_keeps_playlist(hass: HomeAssistant, aioclient_mock) -> None:
+    """Der Anbieter antwortet bei Stoerungen mit [] - das darf die gespeicherten Sender nicht loeschen."""
+    from custom_components.xtream_epg.xtream import XtreamError
+
+    entry = await _setup(hass, aioclient_mock)
+    coord = _coord(hass, entry)
+    assert len(coord.channels) == 1 and len(coord.categories) == 1
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(API, json=[])
+    with pytest.raises(XtreamError):
+        await coord._fetch_channels(progress=False)
+    assert len(coord.channels) == 1 and len(coord.categories) == 1
+
+
+@pytest.mark.parametrize("source", ["options", "reconfigure"])
+async def test_provider_proxy_can_be_removed(hass: HomeAssistant, aioclient_mock, source) -> None:
+    """HA schickt geleerte Textfelder gar nicht mit - ein Vorgabewert im Formular setzte den alten Proxy wieder ein."""
+    proxy = "http://192.168.1.10:8888"
+    entry = await _setup(hass, aioclient_mock)
+    with patch("custom_components.xtream_epg.coordinator.XtreamEpgCoordinator.async_start"):
+        hass.config_entries.async_update_entry(entry, options={**OPTIONS, "provider_proxy": proxy})
+        await hass.async_block_till_done(wait_background_tasks=True)
+        if source == "options":
+            flow = await hass.config_entries.options.async_init(entry.entry_id)
+            res = await hass.config_entries.options.async_configure(flow["flow_id"], {})
+            assert res["type"] is FlowResultType.CREATE_ENTRY
+        else:
+            flow = await entry.start_reconfigure_flow(hass)
+            res = await hass.config_entries.flow.async_configure(
+                flow["flow_id"], {"server": SERVER, "username": "user"})
+            assert res["type"] is FlowResultType.ABORT and res["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert not entry.options["provider_proxy"]
+
+
 # ---------- Bildqualitaet ----------
 async def test_quality_check_via_websocket(hass: HomeAssistant, aioclient_mock, hass_ws_client) -> None:
     entry = await _setup(hass, aioclient_mock)
@@ -233,6 +268,39 @@ async def test_quality_check_does_not_steal_connection(hass: HomeAssistant, aioc
         quality.start(["1"])
         await hass.async_block_till_done(wait_background_tasks=True)
     assert not measure.called and "belegt" in quality.state["error"] and not quality.state["running"]
+
+
+async def test_quality_check_yields_to_playback(hass: HomeAssistant, aioclient_mock) -> None:
+    """Startet waehrend einer Messung die Wiedergabe, bricht die Messung ab und laeuft erst danach weiter."""
+    import asyncio
+
+    entry = await _setup(hass, aioclient_mock)
+    coord = _coord(hass, entry)
+    calls, cancelled = [], []
+
+    async def slow(*_args):
+        calls.append(1)
+        try:
+            await asyncio.sleep(60 if len(calls) == 1 else 0)
+        except asyncio.CancelledError:
+            cancelled.append(1)
+            raise
+        return {"w": 1920, "h": 1080, "fps": 50.0, "codec": "h264", "q": "FHD"}
+
+    with (patch("custom_components.xtream_epg.quality_check.shutil.which", return_value="ffprobe"),
+          patch("custom_components.xtream_epg.quality_check.PLAY_POLL", 0.01),
+          patch("custom_components.xtream_epg.quality_check.measure", slow)):
+        coord.quality.start(["1"])
+        while not calls:
+            await asyncio.sleep(0.01)
+        stream = coord.lineup.streams.start("Das Erste", "TS")
+        while not cancelled:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert "Pausiert" in coord.quality.state["current"] and len(calls) == 1
+        coord.lineup.streams.finish(stream)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(calls) == 2 and coord.quality.results["1"]["q"] == "FHD"
 
 
 # ---------- Kuratierte Playlist (Xtream-Zugang ueber Home Assistant) ----------

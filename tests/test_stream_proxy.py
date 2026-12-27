@@ -5,6 +5,7 @@ import aiohttp
 from aiohttp import web
 
 from xtream_epg import stream_proxy as P
+from xtream_epg.stream_log import StreamLog
 
 KEY = P.link_key("geheim")
 
@@ -32,6 +33,132 @@ def test_rewrite_playlist():
         enc = line.split(P.HLS_PATH + "/", 1)[1].rstrip('"').split("/")
         targets.append(P.open_link([KEY], *enc, now=1000)[1])
     assert targets == ["http://cdn/live/u/p/key.bin", "http://cdn/live/u/p/seg1.ts", "http://other/seg2.ts"]
+
+
+async def _serve(app):
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    return runner, site._server.sockets[0].getsockname()[1]
+
+
+def _through_proxy(routes, check, **kw):
+    """Anbieter (routes) <- relay <- Player (check(client, base, log))."""
+    async def main():
+        log = StreamLog()
+        up = web.Application()
+        for path, handler in routes.items():
+            up.router.add_get(path, handler)
+        up_runner, up_port = await _serve(up)
+        async with aiohttp.ClientSession() as session:
+            async def proxy(request):
+                return await P.relay(request, session, f"http://127.0.0.1:{up_port}{request.path}", "http://ha", KEY,
+                                     log, "Sender", **kw)
+            px = web.Application()
+            px.router.add_get("/{tail:.*}", proxy)
+            px_runner, port = await _serve(px)
+            async with aiohttp.ClientSession() as client:
+                await check(client, f"http://127.0.0.1:{port}", log)
+            await px_runner.cleanup()
+        await up_runner.cleanup()
+    asyncio.run(asyncio.wait_for(main(), 30))
+
+
+def test_playlist_arriving_in_pieces_is_complete():
+    async def hls(request):
+        out = web.StreamResponse(headers={"Content-Type": "application/vnd.apple.mpegurl"})
+        await out.prepare(request)
+        await out.write(b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nseg5.ts\n#EXTINF:10,\nse")
+        await asyncio.sleep(0.1)
+        await out.write(b"g6.ts\n#EXTINF:10,\nseg7.ts\n")
+        return out
+
+    async def check(client, base, log):
+        async with client.get(f"{base}/1.m3u8") as r:
+            links = [x for x in (await r.text()).splitlines() if x.startswith("http")]
+        names = [P.open_link([KEY], *x.split("/")[-3:])[1].rsplit("/", 1)[1] for x in links]
+        assert names == ["seg5.ts", "seg6.ts", "seg7.ts"]
+        assert len(log.entries) == 1 and log.entries[0].kind == "HLS" and log.entries[0].target == 10
+        assert log.playing()
+    _through_proxy({"/1.m3u8": hls}, check)
+
+
+def test_hls_refreshes_do_not_push_out_older_streams():
+    """Die Liste wird alle paar Sekunden abgerufen - das darf die Messwerte frueherer Streams nicht verdraengen."""
+    async def hls(request):
+        return web.Response(text="#EXTM3U\n#EXTINF:10,\ns.ts\n", content_type="application/vnd.apple.mpegurl")
+
+    async def check(client, base, log):
+        for i in range(29):
+            log.finish(log.start(f"alt {i}", "TS"))
+        for _ in range(40):
+            async with client.get(f"{base}/1.m3u8") as r:
+                await r.read()
+        assert len(log.entries) == 30 and log.entries[0].label == "alt 0"
+        # zweites Geraet schaut parallel: ein Eintrag je Sender, nicht je Abruf
+        a, b = log.hls("A"), log.hls("B")
+        assert log.hls("A") is a and log.hls("B") is b
+    _through_proxy({"/1.m3u8": hls}, check)
+
+
+def test_segment_address_is_stable_between_playlist_refreshes():
+    a, b = (P.make_link("http://ha", KEY, "http://cdn/seg1.ts", now=t) for t in (7200, 7260))
+    assert a == b
+
+
+def test_live_reconnects_after_disconnect_and_stall(monkeypatch):
+    monkeypatch.setattr(P, "RECONNECT", (0.01, 0.01))
+    monkeypatch.setattr(P, "LIVE_STALL", 0.2)
+    calls = []
+    packet = b"\x47" + b"x" * 187
+
+    async def live(request):
+        calls.append(1)
+        out = web.StreamResponse(headers={"Content-Type": "video/mp2t"})
+        await out.prepare(request)
+        if len(calls) == 1:
+            await out.write(packet + packet[:100])  # Trennung mitten im Paket
+        elif len(calls) == 2:
+            await out.write(packet)
+            await asyncio.sleep(1)  # haengt
+        else:
+            await out.write(packet)
+        return out
+
+    async def check(client, base, log):
+        async with client.get(f"{base}/1.ts") as r:
+            body = await r.read()
+        assert len(calls) == 3  # danach gibt HA auf: nie laenger als MIN_HEALTHY gelaufen
+        assert len(body) == 4 * 188 and all(body[i * 188] == 0x47 for i in range(4))
+        assert log.entries[0].reconnects == 2 and "Abgebrochen" in log.entries[0].text()
+        assert not log.playing()
+    _through_proxy({"/1.ts": live}, check, live=True)
+
+
+def test_connection_is_freed_when_player_leaves_stalled_stream():
+    freed = asyncio.Event()
+
+    async def live(request):
+        out = web.StreamResponse(headers={"Content-Type": "video/mp2t"})
+        await out.prepare(request)
+        await out.write(b"\x47" * 188)
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if request.transport is None or request.transport.is_closing():
+                freed.set()
+                break
+        return out
+
+    async def check(client, base, log):
+        r = await client.get(f"{base}/1.ts")
+        await r.content.readany()
+        assert log.playing()
+        r.close()
+        await asyncio.wait_for(freed.wait(), 3)
+        await asyncio.sleep(0.1)
+        assert not log.playing()
+    _through_proxy({"/1.ts": live}, check, live=True)
 
 
 def test_relay_end_to_end():
