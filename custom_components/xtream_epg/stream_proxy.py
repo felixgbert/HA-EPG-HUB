@@ -16,13 +16,14 @@ import hmac
 import logging
 import re
 import time
+from collections.abc import Callable
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 from aiohttp import web
 
 from .net import ResponseTooLarge, read_limited
-from .stream_log import Entry, StreamLog
+from .stream_log import SLOW_GAP, Entry, StreamLog
 
 _LOGGER = logging.getLogger(__name__)
 # Grosser Lesepuffer: Anbieter liefern Live-TV in Schueben (ein Segment auf einmal). Mit dem aiohttp-Standard (64 KB)
@@ -38,6 +39,9 @@ LINK_STEP = 3600
 # Live-TS: kommt so lange nichts oder trennt der Anbieter, verbindet Home Assistant neu - der Player merkt hoechstens
 # einen kurzen Sprung, statt im Ladekreis zu haengen.
 LIVE_STALL = 12.0
+# Manche Sender kommen beim Anbieter in Schueben (alle ~10 s ein Segment). Dort sind 10-12 s Pause normal - eine
+# Neuverbindung waere ein unnoetiger Sprung im Bild. Hat ein Stream solche Pausen gezeigt, gilt diese Grenze.
+LIVE_STALL_BURSTY = 25.0
 RECONNECT = (0.3, 1.0, 2.0, 4.0)  # Pausen; danach aufgeben
 MIN_HEALTHY = 10.0  # lief die Verbindung so lange, beginnt die Zaehlung der Versuche von vorn
 TS_PACKET = 188
@@ -155,16 +159,16 @@ async def _next_chunk(request: web.Request, resp: aiohttp.ClientResponse, stall:
     if data := resp.content.read_nowait(-1):
         return data
     task = asyncio.ensure_future(resp.content.readany())
-    waited = 0.0
+    began = time.monotonic()
     try:
         while True:
-            done, _ = await asyncio.wait({task}, timeout=1.0 if stall is None else min(1.0, stall))
+            left = 1.0 if stall is None else max(0.0, stall - (time.monotonic() - began))
+            done, _ = await asyncio.wait({task}, timeout=min(1.0, left))
             if done:
                 return task.result()
-            waited += 1.0 if stall is None else min(1.0, stall)
             if _gone(request):
                 raise ConnectionResetError
-            if stall is not None and waited >= stall:
+            if stall is not None and time.monotonic() - began >= stall:
                 raise _Stalled
     finally:
         if not task.done():
@@ -172,35 +176,39 @@ async def _next_chunk(request: web.Request, resp: aiohttp.ClientResponse, stall:
             await asyncio.wait({task})
 
 
-async def _pump(request: web.Request, out: web.StreamResponse, resp: aiohttp.ClientResponse, stall: float | None,
-                entry: Entry | None) -> None:
+async def _pump(request: web.Request, out: web.StreamResponse, resp: aiohttp.ClientResponse,
+                stall: Callable[[], float] | None, entry: Entry | None) -> None:
     """Daten eines Abrufs weitergeben, bis der Anbieter fertig ist. Fehler des Players: ConnectionResetError."""
     while True:
         t = time.monotonic()
-        chunk = await _next_chunk(request, resp, stall)
+        try:
+            chunk = await _next_chunk(request, resp, stall() if stall else None)
+        finally:  # auch wenn Player oder Anbieter waehrend des Wartens aufgeben - sonst fehlt gerade der Haenger
+            if entry is not None and entry.first is not None:
+                entry.note_gap(time.monotonic() - t)
         t2 = time.monotonic()
         if not chunk:
             return
         if entry is not None:
             if entry.first is None:
                 entry.first = t2 - entry.t0
-            else:
-                entry.gap = max(entry.gap, t2 - t)
             entry.size += len(chunk)
         try:
             await out.write(chunk)  # alles, was da ist, sofort weiter
-        except (aiohttp.ClientError, RuntimeError):
+        except (aiohttp.ClientError, OSError, RuntimeError):
             raise ConnectionResetError from None  # Player weg - nicht mit einem Fehler des Anbieters verwechseln
-        if entry is not None:
-            entry.blocked = max(entry.blocked, time.monotonic() - t2)
+        finally:
+            if entry is not None:
+                entry.blocked = max(entry.blocked, time.monotonic() - t2)
 
 
 async def _reopen(request: web.Request, session: aiohttp.ClientSession, url: str, headers: dict[str, str],
                   origin: str) -> aiohttp.ClientResponse | None:
     """Neue Verbindung fuer einen laufenden Live-Sender; None, wenn der Anbieter gerade keinen Stream liefert."""
     try:
-        resp = await session.get(url, headers=headers, allow_redirects=True, read_bufsize=READ_BUFSIZE,
-                                 timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=LIVE_STALL + 3))
+        async with asyncio.timeout(LIVE_STALL + 3):  # nur bis zur Antwort; danach gilt die Grenze des Streams
+            resp = await session.get(url, headers=headers, allow_redirects=True, read_bufsize=READ_BUFSIZE,
+                                     timeout=TIMEOUT)
     except (aiohttp.ClientError, asyncio.TimeoutError):
         return None
     if resp.status == 200 and not _is_playlist(resp) and allowed_target(str(resp.url), origin):
@@ -220,11 +228,10 @@ async def _relay_live(request: web.Request, session: aiohttp.ClientSession, url:
             if current is not None:
                 began = time.monotonic()
                 try:
-                    await _pump(request, out, current, LIVE_STALL, sent)
+                    await _pump(request, out, current, lambda: LIVE_STALL_BURSTY if sent.gap >= SLOW_GAP
+                                else LIVE_STALL, sent)
                 except (_Stalled, aiohttp.ClientError, asyncio.TimeoutError) as err:
                     _LOGGER.debug("Live-Stream unterbrochen: %s", type(err).__name__)
-                    if isinstance(err, _Stalled):
-                        sent.gap = max(sent.gap, LIVE_STALL)
                 finally:
                     current.close()  # vor dem neuen Versuch: viele Konten erlauben nur eine Verbindung
                 current = None
@@ -328,7 +335,7 @@ async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, 
                     entry.slow_segments += bool(entry.target and took > entry.target)
                     entry.error = ""
             await out.write_eof()
-        except (ConnectionResetError, aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
+        except (OSError, aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
             pass  # Player hat abgebrochen bzw. Anbieter hat aufgehoert - beides normal beim Senderwechsel
         return out
     finally:

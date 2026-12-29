@@ -2,6 +2,16 @@
 
 Alle nennenswerten Änderungen an **Xtream IPTV Hub** (bis 2.7: Xtream EPG Hub). Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.9.4] – 2026-12-29
+
+### Behoben
+- **Unnötige Neuverbindungen bei Live-Sendern** (seit 2.9.3): Manche Sender liefert der Anbieter in Schüben, etwa alle 10 s ein Stück. Kam eines nach 12 s, verband Home Assistant neu – mit sichtbarem Sprung. Zeigt ein Stream solche Pausen, wartet Home Assistant jetzt bis zu 25 s.
+- **Debug-Report:** Hing der Player oder der Anbieter bis zum Umschalten, fehlte genau dieser Hänger in den Messwerten und der Stream stand als „ok“ da.
+- Kein Fehlereintrag „Connection lost“ mehr im HA-Protokoll, wenn der Player mitten im Senden abbricht.
+
+### Verbessert
+- Debug-Report: Anzahl und typische Länge der Lücken; regelmäßige Schübe werden von echten Aussetzern unterschieden, mit Empfehlung für den Puffer im Player.
+
 ## [2.9.3] – 2026-12-27
 
 ### Behoben

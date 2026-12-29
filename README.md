@@ -6,7 +6,7 @@
   <b>Dein IPTV-Anbieter, aufgeräumt: Playlist, Filme &amp; Serien und ein EPG, das stimmt – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.9.3-blue" alt="Version"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.9.4-blue" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
 </p>
 
@@ -185,7 +185,7 @@ Aus der kompletten Xtream-Liste (oft zehntausende Sender) entsteht eine aufgerä
 * 🔒 **Mit VPN:** In den Integrationsoptionen unter *Proxy für Verbindungen zum Anbieter* einen HTTP-Proxy eintragen, z. B. einen VPN-Container mit HTTP-Proxy (`http://<proxy-ip>:<port>`). Dann gehen Anmeldung, Listen, Anbieter-EPG und Streams über das VPN. Ist der Proxy aus, schlagen sie fehl, statt über den Heimanschluss zu laufen.
 * 🧩 **Browser-Player:** Die Schnittstelle sendet CORS-Header. Der Player bzw. sein Connector muss Home Assistant **und** den Server deines Anbieters erreichen dürfen.
 
-**Streams laden dauernd oder ruckeln?** Im Tab *Debug* steht unter „Streams über Home Assistant“ für jede der letzten 30 Wiedergaben, wie schnell der Anbieter geliefert hat, wie lang die längste Lücke war und ob es an Anbieter/VPN oder an Player/WLAN lag. Bei „Anbieter/VPN“ zuerst einen anderen VPN-Server probieren: mit eingetragenem Proxy läuft jeder Stream durch diesen einen Server.
+**Streams laden dauernd oder ruckeln?** Im Tab *Debug* steht unter „Streams über Home Assistant“ für jede der letzten 30 Wiedergaben, wie schnell der Anbieter geliefert hat, wie lang die längste Lücke war und ob es an Anbieter/VPN oder an Player/WLAN lag. Bei „Schüben“ hilft ein größerer Puffer im Player. Bei „Aussetzer bei Anbieter/VPN“ zuerst einen anderen VPN-Server probieren: mit eingetragenem Proxy läuft jeder Stream durch diesen einen Server.
 
 **Sicherheit:** Eigene, zufällige Zugangsdaten je Playlist (im Panel erneuerbar), Vergleich in konstanter Zeit, falsche Anmeldungen zählen für die IP-Sperre von Home Assistant (`ip_ban_enabled`). Ohne eingeschaltete Playlist antworten die Adressen nicht. Nur bei ausgeschalteter Durchleitung sieht der Player die Zugangsdaten deines Anbieters (sie stehen in der Stream-Adresse) – nur eigene Geräte verwenden.
 

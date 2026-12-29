@@ -136,6 +136,61 @@ def test_live_reconnects_after_disconnect_and_stall(monkeypatch):
     _through_proxy({"/1.ts": live}, check, live=True)
 
 
+def test_bursty_provider_is_not_reconnected(monkeypatch):
+    """Segment alle ~10 s (hier 0,2 s), einzelne kommen spaeter als LIVE_STALL: abwarten statt neu verbinden."""
+    from xtream_epg import stream_log
+    monkeypatch.setattr(P, "LIVE_STALL", 0.3)
+    monkeypatch.setattr(P, "LIVE_STALL_BURSTY", 1.0)
+    monkeypatch.setattr(P, "RECONNECT", (0.01,))
+    monkeypatch.setattr(P, "SLOW_GAP", 0.1)
+    monkeypatch.setattr(stream_log, "SLOW_GAP", 0.1)
+    calls = []
+
+    async def live(request):
+        calls.append(1)
+        out = web.StreamResponse(headers={"Content-Type": "video/mp2t"})
+        await out.prepare(request)
+        for pause in (0.2, 0.2, 0.45, 0.2, 0.45, 0.2, 5):
+            await out.write(b"\x47" * 188)
+            await asyncio.sleep(pause)
+        return out
+
+    async def check(client, base, log):
+        r = await client.get(f"{base}/1.ts")
+        got = 0
+        while got < 7 * 188:
+            got += len(await r.content.readany())
+        assert len(calls) == 1 and log.entries[0].reconnects == 0
+        assert "Schüben" in log.entries[0].verdict() and "typisch" in log.entries[0].text()
+        r.close()
+        await asyncio.sleep(1.2)
+    _through_proxy({"/1.ts": live}, check, live=True)
+
+
+def test_hang_until_player_leaves_is_recorded(monkeypatch):
+    """Nimmt der Player nichts mehr ab und bricht dann ab, muss der Haenger im Protokoll stehen (nicht "ok")."""
+    from xtream_epg import stream_log
+    monkeypatch.setattr(stream_log, "SLOW_GAP", 0.5)
+
+    async def live(request):
+        out = web.StreamResponse(headers={"Content-Type": "video/mp2t"})
+        await out.prepare(request)
+        try:
+            while True:
+                await out.write(b"\x47" * 65536)
+        except (OSError, aiohttp.ClientError):
+            return out
+
+    async def check(client, base, log):
+        r = await client.get(f"{base}/1.ts")
+        await asyncio.sleep(1.5)
+        r.close()
+        await asyncio.sleep(0.3)
+        e = log.entries[0]
+        assert e.end is not None and e.blocked > 0.7 and "abgenommen" in e.verdict()
+    _through_proxy({"/1.ts": live}, check, live=True)
+
+
 def test_connection_is_freed_when_player_leaves_stalled_stream():
     freed = asyncio.Event()
 

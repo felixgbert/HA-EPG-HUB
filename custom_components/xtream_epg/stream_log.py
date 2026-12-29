@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
+from statistics import median
 from dataclasses import dataclass, field
 
 HLS_IDLE = 30.0  # so lange nach dem letzten HLS-Abruf gilt der Sender noch als laufend
@@ -22,6 +23,7 @@ class Entry:
     first: float | None = None  # Sekunden bis zu den ersten Daten
     size: int = 0
     gap: float = 0.0  # laengste Pause ohne Daten vom Anbieter
+    gaps: list[float] = field(default_factory=list)  # Pausen ab SLOW_GAP (hoechstens 1000)
     blocked: float = 0.0  # laengste Zeit, die der Player keine Daten abgenommen hat
     reconnects: int = 0
     error: str = ""
@@ -29,6 +31,18 @@ class Entry:
     slow_segments: int = 0  # Laden dauerte laenger als das Segment spielt
     load: float = 0.0  # Ladezeit aller Segmente
     target: float = 0.0  # Segmentdauer laut Liste
+
+    def note_gap(self, seconds: float) -> None:
+        self.gap = max(self.gap, seconds)
+        if seconds >= SLOW_GAP and len(self.gaps) < 1000:
+            self.gaps.append(seconds)
+
+    def _seconds(self) -> float:
+        return max((self.end if self.end is not None else time.monotonic()) - self.t0, 0.001)
+
+    def bursty(self) -> bool:
+        """Regelmaessige Schuebe statt einzelner Aussetzer: die Pausen fuellen den Grossteil der Laufzeit."""
+        return len(self.gaps) >= 3 and sum(self.gaps) >= 0.5 * self._seconds()
 
     def verdict(self) -> str:
         if self.error:
@@ -39,14 +53,17 @@ class Entry:
             return "ok" if self.segments else "keine Segmente abgerufen"
         if self.first is None:
             return "keine Daten vom Anbieter"
+        if self.bursty() and not self.reconnects:
+            return (f"Anbieter sendet in Schüben (etwa alle {median(self.gaps):.0f} s) – Puffer im Player auf "
+                    f"mindestens {self.gap + 5:.0f} s stellen")
+        if self.kind == "TS" and self.blocked >= SLOW_GAP and self.blocked > self.gap:
+            return "Player hat keine Daten mehr abgenommen (Pause, hängt oder WLAN)"
         if self.gap >= SLOW_GAP or self.reconnects:
             return "Aussetzer bei Anbieter/VPN"
-        if self.kind == "TS" and self.blocked >= SLOW_GAP:
-            return "Player/WLAN nimmt Daten zu langsam ab (oder Pause)"
         return "ok"
 
     def text(self) -> str:
-        secs = max((self.end if self.end is not None else time.monotonic()) - self.t0, 0.001)
+        secs = self._seconds()
         parts = [time.strftime("%d.%m. %H:%M:%S", time.localtime(self.wall)), self.label, self.kind,
                  f"{secs:.0f} s{'' if self.end is not None else ' (läuft)'}", f"{self.size / 1e6:.1f} MB"]
         if self.first is not None:
@@ -58,6 +75,8 @@ class Entry:
         else:
             parts.append(f"{self.size * 8 / 1e6 / secs:.1f} Mbit/s")
             parts.append(f"längste Lücke {self.gap:.1f} s")
+            if self.gaps:
+                parts.append(f"Lücken ab {SLOW_GAP:.0f} s: {len(self.gaps)} (typisch {median(self.gaps):.1f} s)")
             parts.append(f"Player blockiert {self.blocked:.1f} s")
             parts.append(f"neu verbunden: {self.reconnects}")
         return " · ".join(parts) + f" → **{self.verdict()}**"
