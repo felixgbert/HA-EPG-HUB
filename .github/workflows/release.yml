@@ -1,0 +1,36 @@
+name: Release
+
+# Nach gruenen Tests auf main: gibt es zur Version in manifest.json noch kein Release, wird es mit dem Abschnitt
+# aus CHANGELOG.md angelegt. Der Marketplace (frueher HACS) zeigt dann Versionsnummer und Aenderungen.
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    # event == push: Tests aus fremden Pull Requests duerfen nie ein Release ausloesen
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version custom_components/xtream_epg/manifest.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Ungueltige Version: $version"; exit 1; }
+          if gh release view "$version" >/dev/null 2>&1; then echo "Release $version gibt es schon"; exit 0; fi
+          awk -v v="$version" 'index($0, "## [" v "]") == 1 {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "Kein Changelog-Abschnitt fuer $version"; exit 1; }
+          gh release create "$version" --target "$SHA" --title "$version" --notes-file notes.md
