@@ -100,7 +100,7 @@ class QualityChecker:
     def stop(self) -> None:
         self._stop = True
 
-    async def _free_connection(self) -> str | None:
+    async def free_connection(self) -> str | None:
         """Fehlertext, wenn alle erlaubten Verbindungen belegt sind (sonst wuerde die Pruefung jemanden stoeren)."""
         try:
             info = (await self._coord.client.authenticate())["user_info"]
@@ -142,7 +142,7 @@ class QualityChecker:
     async def _run(self, todo: list[str], names: dict[str, str], binary: str) -> None:
         coord, error, blocked = self._coord, None, 0
         try:
-            if error := await self._free_connection():
+            if error := await self.free_connection():
                 return
             for n, sid in enumerate(todo):
                 if n:

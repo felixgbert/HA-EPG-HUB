@@ -528,6 +528,7 @@ class XtreamEpgPanel extends HTMLElement {
     this._renderSources();
     if (!this._rows) this._renderList();
     this._onQuality(s.quality);
+    this._renderAudio();
     this._onLineup(s.lineup);
     if ((wasRunning && !s.progress.running) || (prevUpdate && prevUpdate !== s.stats?.last_update)) {
       this._loadReport();
@@ -1021,6 +1022,10 @@ class XtreamEpgPanel extends HTMLElement {
       const l = t.closest("[data-lang]").dataset.lang;
       const list = cfg.vod_langs || [];
       this._luCall({ type: "xtream_epg/lineup/config", vod_langs: list.includes(l) ? list.filter((x) => x !== l) : [...list, l] });
+    } else if (act === "audio-lang") {
+      const l = t.closest("[data-lang]").dataset.lang;
+      const list = cfg.audio_langs || [];
+      this._luCall({ type: "xtream_epg/lineup/config", audio_langs: list.includes(l) ? list.filter((x) => x !== l) : [...list, l] });
     } else if (act === "vod-lang-all") {
       this._luCall({ type: "xtream_epg/lineup/config", vod_langs: [...new Set([...(cfg.vod_langs || []), ...Object.keys(this._lu?.preview?.vod_langs || {})])] });
     } else if (act === "vod-lang-none") {
@@ -1075,7 +1080,7 @@ class XtreamEpgPanel extends HTMLElement {
     const act = t.dataset.lu;
     const key = t.closest("[data-key]")?.dataset.key;
     const label = t.closest("[data-group]")?.dataset.group;
-    if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247" || act === "no_replay" || act === "event_filter" || act === "hourly" || act === "proxy") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
+    if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247" || act === "no_replay" || act === "event_filter" || act === "hourly" || act === "proxy" || act === "audio_check") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
     else if (act === "top_count") this._luCall({ type: "xtream_epg/lineup/config", top_count: parseInt(t.value, 10) });
     else if (act === "logo_style") this._luCall({ type: "xtream_epg/lineup/config", logo_style: t.value });
     else if (act === "fav-add") {
@@ -1358,6 +1363,11 @@ class XtreamEpgPanel extends HTMLElement {
       <div class="hint" style="margin:0 0 8px">Unabhängig von den Live-Ländern. Zahl = Filme und Serien in dieser Sprache beim Anbieter. Kategorien ohne Sprachangabe („NETFLIX SERIES“) zählen als Englisch.</div>
       <div class="controls">${langChips || `<span class="muted small">Sprachen erscheinen, sobald Filme und Serien geladen sind.</span>`}
         <button class="flat" data-lu="vod-lang-all">Alle</button><button class="flat" data-lu="vod-lang-none">Keine</button></div>
+      <h3 class="l-h">Fremdsprachige Titel mit passendem Ton</h3>
+      <div class="hint" style="margin:0 0 8px">Anbieter sortieren nur nach Kategorie – ein koreanischer Film kann trotzdem eine deutsche Tonspur haben. Eingeschaltet liest Home Assistant im Hintergrund bei Titeln aus nicht gewählten Sprachen aus der Datei, welche Tonspuren sie hat, und nimmt passende in eine eigene Gruppe („Weitere mit deutschem Ton“) auf. Zuerst eine Stichprobe von 40 Titeln je Sprache; nur wo etwas gefunden wird, folgt der Rest. Das belegt eine Verbindung beim Anbieter und pausiert, sobald jemand über Home Assistant schaut. Im Player musst du die Tonspur eventuell umschalten.</div>
+      <div class="controls"><label class="l-check"><input type="checkbox" data-lu="audio_check" ${cfg.audio_check ? "checked" : ""}/> Nach Tonspuren suchen</label>
+        ${chosenL.map((l) => `<button class="chip ${(cfg.audio_langs || []).includes(l) ? "active" : ""}" data-lu="audio-lang" data-lang="${esc(l)}" aria-pressed="${(cfg.audio_langs || []).includes(l)}">${esc(langName(l))}</button>`).join("")}</div>
+      <div id="lu-audio"></div>
       <h3 class="l-h">Kategorien</h3>
       <div class="hint" style="margin:0">Nach Streaming-Dienst gebündelt, je Sprache. Titel sind bereinigt („The Batman (2022)“), doppelte Filme erscheinen nur einmal in der besten Qualität. Häkchen entfernen = Kategorie ausblenden.</div>
       ${list("Filme", p.vod) + list("Serien", p.series) || `<div class="empty">Noch nichts geladen – Filme und Serien kommen nach dem nächsten Lauf.</div>`}
@@ -1366,6 +1376,29 @@ class XtreamEpgPanel extends HTMLElement {
       <div class="controls">${cfg.tmdb_set
         ? `<span class="pill ok">Schlüssel gespeichert</span>${this._tmdbInfo()}<button class="flat" data-lu="tmdb-clear">Entfernen</button>`
         : `<input id="tmdb-key" type="password" autocomplete="off" placeholder="API-Key (v3) oder Lesetoken (v4)" style="min-width:280px" aria-label="TMDB-Schlüssel" /><button data-lu="tmdb-save">Speichern</button>`}</div>`;
+    this._renderAudio();
+  }
+
+  _renderAudio() {
+    const el = this.shadowRoot?.getElementById("lu-audio");
+    if (!el || this._tab !== "lineup") return;
+    const cfg = this._lu?.config || {};
+    const a = this._status?.audio || {};
+    let html = "";
+    if (cfg.audio_check && !(cfg.audio_langs || []).some((l) => (cfg.vod_langs || []).includes(l))) {
+      html = `<div class="small muted">Wähle mindestens eine Tonsprache.</div>`;
+    } else if (cfg.audio_check) {
+      const STATE = { sample: "Stichprobe", search: "wird durchsucht", none: "Stichprobe ohne Fund", done: "fertig" };
+      const now = a.running ? (a.current ? `Läuft: ${esc(a.current)}` : "Läuft …") : a.error ? `<span class="err">${esc(a.error)}</span>` : a.total ? "Fertig – neue Titel kommen beim nächsten Lauf dazu." : "Startet, sobald die Playlist neu gebaut ist.";
+      const rows = (a.langs || []).map((r) => `<tr><td>${esc(langName(r.lang))}</td><td>${r.kind === "m" ? "Filme" : "Serien"}</td>
+        <td class="num">${fmt(r.done)} / ${fmt(r.total)}</td><td class="num">${fmt(r.found)}</td><td class="num">${fmt(r.failed + r.blank)}</td><td>${STATE[r.state] || esc(r.state)}</td></tr>`).join("");
+      html = `<div class="small" style="margin:6px 0"><b>${fmt(a.found || 0)}</b> gefunden, ${fmt(a.done || 0)} von ${fmt(a.total || 0)} Titeln geprüft. ${now}</div>
+        ${rows ? `<details ${this._audioOpen ? "open" : ""}><summary class="small">Stand je Sprache</summary><div class="table-wrap"><table><thead><tr><th>Kategorie-Sprache</th><th>Art</th><th class="num">Geprüft</th><th class="num">Gefunden</th><th class="num" title="Datei nicht lesbar oder Tonspur ohne Sprachangabe">Unklar</th><th>Stand</th></tr></thead><tbody>${rows}</tbody></table></div></details>` : ""}`;
+    }
+    if (html === this._audioHtml && el.innerHTML) return;
+    this._audioHtml = html;
+    el.innerHTML = html;
+    el.querySelector("details")?.addEventListener("toggle", (ev) => { this._audioOpen = ev.target.open; });
   }
 
   // ---------- Bildqualität ----------

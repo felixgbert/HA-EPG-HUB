@@ -310,6 +310,8 @@ def ws_lineup(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
     vol.Optional("no_247"): bool,
     vol.Optional("vod"): vol.All([vol.All(str, vol.Length(min=2, max=6))], vol.Length(max=30)),
     vol.Optional("vod_langs"): vol.All([vol.All(str, vol.Length(min=2, max=8))], vol.Length(max=80)),
+    vol.Optional("audio_check"): bool,
+    vol.Optional("audio_langs"): vol.All([vol.All(str, vol.Length(min=2, max=8))], vol.Length(max=10)),
     vol.Optional("drop_genres"): vol.All([vol.All(str, vol.Length(max=40))], vol.Length(max=20)),
     vol.Optional("favorites"): vol.All([vol.All(str, vol.Length(max=60))], vol.Length(max=40)),
     vol.Optional("logo_style"): vol.In(["tile", "transparent"]),
@@ -332,7 +334,8 @@ def ws_lineup_config(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     coord.lineup.set_config({k: msg[k] for k in ("enabled", "movies", "series", "countries", "full", "quality_tag",
                                                        "no_247", "vod", "vod_langs", "drop_genres", "favorites",
                                                        "logo_style", "no_replay", "top_count", "regions",
-                                                       "event_filter", "hourly", "proxy", "sport_only", "tmdb_key")
+                                                       "event_filter", "hourly", "proxy", "sport_only", "tmdb_key",
+                                                       "audio_check", "audio_langs")
                                 if k in msg})
     connection.send_result(msg["id"], _lineup_payload(hass, coord, preview=False))
 

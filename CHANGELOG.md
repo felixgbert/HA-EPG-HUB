@@ -2,6 +2,14 @@
 
 Alle nennenswerten Änderungen an **Xtream IPTV Hub** (bis 2.7: Xtream EPG Hub). Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.11.0] – 2026-12-30
+
+### Neu
+- **Fremdsprachige Filme und Serien mit deutschem Ton finden** (Playlist → Filme & Serien → „Nach Tonspuren suchen“, zunächst ausgeschaltet). Bisher entschied nur die Kategorie des Anbieters: Ein koreanischer Film mit deutscher Tonspur fehlte, wenn Koreanisch nicht gewählt war. Home Assistant liest jetzt im Hintergrund aus dem Inhaltsverzeichnis der Dateien, welche Tonspuren es gibt, und nimmt Treffer in die Gruppe „Weitere mit deutschem Ton“ auf. Englisch, Spanisch und die übrigen gewählten Sprachen lassen sich dazuschalten.
+  - Zuerst eine Stichprobe von 40 Titeln je Sprache, danach nur der Rest der Sprachen mit Fund. Titel, die es schon auf Deutsch gibt, werden übersprungen.
+  - Bei Serien zählt die erste Folge.
+  - Läuft nach einem Neustart weiter, prüft neue Titel nach jedem Lauf und pausiert, sobald jemand über Home Assistant schaut oder alle Verbindungen belegt sind.
+
 ## [2.10.0] – 2026-12-30
 
 Schwerpunkt: Sender sicher auseinanderhalten. Grundsatz: lieber kein EPG als das eines anderen Senders. Regeln: [docs/zuordnung.md](docs/zuordnung.md).

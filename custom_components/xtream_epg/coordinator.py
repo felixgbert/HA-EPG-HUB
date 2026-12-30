@@ -469,6 +469,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "excluded_categories": sorted(self.excluded_categories),
             "quality": self.quality.state,
             "lineup": self.lineup.state,
+            "audio": self.lineup.audio.status(),
             "auto_excluded": sorted(self.lineup.auto_excluded()),
             "system": {"storage": self.storage, "account": self.account, "playlist": self.lineup.summary()},
         }

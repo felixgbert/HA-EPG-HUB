@@ -21,6 +21,7 @@ from homeassistant.util import dt as dt_util
 from yarl import URL
 
 from . import lineup_epg, logos, tmdb
+from .audio_check import AudioChecker
 from .events import idle_programmes, name_programmes
 from .const import DOMAIN, HTTP_HEADERS
 from .lineup import _vod_brand, build_live, build_vod, country_categories, merge_old_genres
@@ -64,6 +65,8 @@ DEFAULTS: dict[str, Any] = {
     "event_filter": True,  # beendete Events, leere Slots, Platzhalter und Events > 7 Tage voraus weglassen
     "proxy": True,  # Streams ueber Home Assistant durchreichen (Anbieter sieht nur HA, z. B. dessen VPN)
     "tmdb_key": "",  # eigener TMDB-Schluessel: Filme und Serien aus Sammelgruppen (4K, Bluray, allgemein) nach Dienst
+    "audio_check": False,  # Filme/Serien anderer Sprachen nach Tonspuren durchsuchen (audio_check.py)
+    "audio_langs": ["DE"],  # gesuchte Tonsprachen (nur solche aus vod_langs)
     "hourly": True,  # stuendlich die Senderliste abgleichen (neue Events, umbenannte Slots), ohne EPG-Lauf
 }
 REMEASURE_AFTER = timedelta(days=1)  # fehlgeschlagene Messungen fruehestens dann wiederholen
@@ -160,6 +163,7 @@ class Lineup:
         self.logo_index_path = os.path.join(base, "logo_index.json")
         self.logo_map_path = os.path.join(base, f"{entry_id}_logos.json")
         self.cfg: dict[str, Any] = dict(DEFAULTS)
+        self.audio = AudioChecker(self, os.path.join(base, f"{entry_id}_audio.json"), _read, _write)
         self.ids: dict[str, int] = {}
         self.cat_ids: dict[str, int] = {}
         self.username = ""
@@ -223,6 +227,7 @@ class Lineup:
             self._save()
         self.tmdb_cache = await self._hass.async_add_executor_job(_read, self.tmdb_path) or {}
         self._tmdb_snapshot()
+        await self.audio.async_load()
         if self.cfg["enabled"]:
             self.logo_map = await self._hass.async_add_executor_job(_read, self.logo_map_path) or {}
             self.epg_index = await self._hass.async_add_executor_job(
@@ -231,7 +236,8 @@ class Lineup:
             if isinstance(data, dict):
                 self._apply(data)
             await self.async_update_excluded()
-            if not isinstance(data, dict) or data.get("rules") != RULES_VERSION:
+            # laufende Tonspur-Suche nach einem Neustart fortsetzen: die Titel-Liste entsteht beim Bau
+            if not isinstance(data, dict) or data.get("rules") != RULES_VERSION or self.audio.active:
                 self._coord.config_entry.async_create_background_task(
                     self._hass, self.async_rebuild(), "xtream_epg_lineup_rules")
 
@@ -246,6 +252,7 @@ class Lineup:
 
     async def async_flush(self) -> None:
         await self._store.async_save(self._snapshot())
+        await self.audio.async_flush()
 
     def _apply(self, data: dict[str, Any]) -> None:
         self.data = data
@@ -368,6 +375,9 @@ class Lineup:
             self._push(running=False, detail="", rev=self.state["rev"] + 1, generated=data["generated"])
             self.schedule_logos()
             self._schedule_tmdb()
+            vod, series = self._vod_cache[1] if self._vod_cache else ({}, {})
+            await self.audio.async_update([*series.get("audio_rows", ()), *vod.get("audio_rows", ())],
+                                          set(series.get("audio_ids", ())) | set(vod.get("audio_ids", ())))
 
     def _sport_counts(self) -> dict[str, dict[str, int]]:
         """Wettbewerbe je EPG-Kanal - nur nach einem neuen EPG neu zaehlen (nicht bei jedem Klick im Panel)."""
@@ -438,19 +448,23 @@ class Lineup:
         cfg = self.cfg
         langs = list(cfg["vod_langs"])
         services = self._tmdb_services if cfg["tmdb_key"] else None
+        # Titel anderer Sprachen mit gewuenschter Tonspur (nur bei eingeschalteter Suche)
+        found = self.audio.found() if cfg["audio_check"] else None
+        extra = {"audio": found, "audio_langs": self.audio.want}
         key = (mtime, tuple(langs), cfg["movies"], cfg["series"], tuple(cfg["vod_hidden"]),
-               self._tmdb_rev if services is not None else -1)
+               self._tmdb_rev if services is not None else -1, tuple(self.audio.want), found)
         if self._vod_cache and self._vod_cache[0] == key:
             return self._vod_cache[1]
         raw = _read(self.vod_path) or {}
         hidden = set(cfg["vod_hidden"])
         empty = {"categories": [], "items": [], "preview": [], "ids": set(), "unresolved": []}
         vod = build_vod(raw.get("vod") or [], raw.get("vod_categories") or [], id_field="stream_id",
-                        langs=langs, hidden_groups=hidden, cat_ids=self.cat_ids, prefix="m:", services=services) \
+                        langs=langs, hidden_groups=hidden, cat_ids=self.cat_ids, prefix="m:", services=services,
+                        **extra) \
             if cfg["movies"] else empty
         series = build_vod(raw.get("series") or [], raw.get("series_categories") or [], id_field="series_id",
                            langs=langs, hidden_groups=hidden, cat_ids=self.cat_ids, prefix="s:",
-                           services=services) \
+                           services=services, **extra) \
             if cfg["series"] else empty
         # Serien zuerst (wenige, sichtbarer Effekt), dann Filme
         self._tmdb_todo = series["unresolved"] + vod["unresolved"] if services is not None else []
@@ -799,9 +813,10 @@ class Lineup:
             return (c["enabled"], list(c["countries"]), c["movies"], c["series"], list(c["full"]), c["quality_tag"],
                     list(c["vod"]), c["no_247"], list(c["vod_langs"]), list(c["drop_genres"]), list(c["favorites"]),
                     c["logo_style"], c["no_replay"], c["top_count"], list(c["regions"]), c["event_filter"],
-                    list(c["sport_only"]))
+                    list(c["sport_only"]), c["audio_check"], list(c["audio_langs"]))
         old = snap()
-        for key in ("enabled", "movies", "series", "quality_tag", "no_247", "no_replay", "event_filter", "hourly", "proxy"):
+        for key in ("enabled", "movies", "series", "quality_tag", "no_247", "no_replay", "event_filter", "hourly", "proxy",
+                    "audio_check"):
             if key in changes:
                 self.cfg[key] = bool(changes[key])
         for key in ("countries", "full", "vod", "sport_only"):
@@ -809,6 +824,12 @@ class Lineup:
                 self.cfg[key] = [str(c).lower() for c in dict.fromkeys(changes[key])][:30]
         if "vod_langs" in changes:
             self.cfg["vod_langs"] = [str(c).upper() for c in dict.fromkeys(changes["vod_langs"])][:80]
+        if "audio_langs" in changes:
+            self.cfg["audio_langs"] = [str(c).upper() for c in dict.fromkeys(changes["audio_langs"])][:10]
+        if changes.get("audio_check"):
+            self.audio.resume()
+        if not self.audio.active:
+            self.audio.stop()
         if "drop_genres" in changes:
             self.cfg["drop_genres"] = [g for g in dict.fromkeys(changes["drop_genres"]) if g in GENRES]
         if "favorites" in changes:
@@ -1002,6 +1023,7 @@ class Lineup:
             f"- Anpassungen: {len(cfg['renames'])} umbenannt, {len(cfg['moves'])} verschoben, {len(cfg['hidden'])} "
             f"Sender und {len(cfg['hidden_groups'])} Gruppen ausgeblendet, {len(cfg['logos'])} eigene Logos, "
             f"{len(cfg['vod_hidden'])} Film-/Serienkategorien aus",
+            *self.audio.debug_lines(),
             "",
             "### Inhalt",
             f"- Sender: {len(streams)} (davon Events {sum(bool(s.get('ev')) for s in streams)}) in "
