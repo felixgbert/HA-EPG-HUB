@@ -10,25 +10,31 @@ import re
 import shutil
 import tempfile
 import time
+import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import catalog
-from .consensus import Decision, decide, mark_copies, probe_sources
+from .consensus import UPCOMING, Decision, agree, decide, mark_copies, probe_sources
 from .debug import write_debug
-from .matcher import (COUNTRY_CODES, OutChannel, ProviderChannel, Suggester, classify, clean_epg_id, country_hint,
+from .matcher import (COUNTRY_CODES, OutChannel, ProviderChannel, Suggester, classify, clean_epg_id, clean_name, country_hint,
                       family, find_candidates, infer_source_countries, name_keys, plain_text, split_prefix, shared_junk_ids)
 from .events import EVENT_LENGTH, parse_event, parse_undated, programmes, undated_programmes, when_label
 from .sports import Enricher, FixtureIndex, guess_sport, league_from_text
+from .util import dump_json
 from .xmltv import build_xmltv, index_source
 
 _LOGGER = logging.getLogger(__name__)
 # (Phase, Anteil 0..1, Text[, Live-Zaehler fuers Panel])
 Progress = Callable[..., None]
 MAX_SUGGEST = 30000
+# Stand der Zuordnungsregeln: erhoehen, wenn sich Zuordnungen aendern sollen. Der naechste Start rechnet dann alles neu,
+# sichert den bisherigen Stand (…_zuordnung_vorher.json) und haelt fest, was sich geaendert hat (…_korrekturen.json).
+MATCH_RULES = 2
 # FAST-/Streaming-Dienste: dieselben Kanaele weltweit mit gleichem Programm (auslaendisches EPG bei exaktem Treffer)
 FAST_RE = re.compile(r"\b(?:prime(?: video)?|joyn|pluto(?: ?tv)?|samsung(?: tv plus)?|rakuten|roku|tubi|plex|xumo|"
                      r"freevee|lg channels|fast|wedo ?tv)\b")
@@ -170,6 +176,7 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
 
     # 4. Entscheidung je Gruppe; Gruppen mit gleicher Ziel-ID werden zusammengefuehrt
     prog("decide", 0, f"{len(groups)} EPG-Kanäle", {"step": [0, len(groups)]})
+    split_quality(groups, assign, probes)
     decisions: list[Decision] = [decide(g, probes) for g in groups]
 
     # Vorschlaege ("aehnliche Kanaele") fuer echte Kanaele ohne jeden Treffer - nur Anzeige im Panel
@@ -190,25 +197,36 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
         del sug
     lap("decide")
     out_by_id: dict[str, OutChannel] = {}
-    group_out: list[str] = []
-    for g, d in zip(groups, decisions):
+    group_out: list[str] = [""] * len(groups)
+    # Gruppen mit eigener Anbieter-ID zuerst: ihnen gehoert diese ID in der Ausgabe
+    for gi in sorted(range(len(groups)), key=lambda i: not groups[i].epg_id):
+        g, d = groups[gi], decisions[gi]
         if g.kind == "header":  # Trennzeilen kommen nicht ins EPG
-            group_out.append("")
             continue
         out_id = g.epg_id or (d.chosen[0].src_id if d.chosen else f"xtream.{g.stream_ids[0]}")
         if g.shift and d.chosen and not g.epg_id:
             out_id = f"{out_id}+{g.shift // 3600}h"  # eigene ID: das unverschobene EPG gehoert dem Hauptsender
         oc = out_by_id.get(out_id.lower())
+        chosen = {c.key for c in d.chosen}
+        if oc is not None and (not chosen or not oc.cands or d.chosen[0].key not in {c.key for c in oc.cands}
+                               or oc.shift != (g.shift if d.chosen else 0)):
+            # Gleiche Ziel-ID, aber andere Quellen: eigener Sender mit eigener ID - sonst fuellen die Quellen des
+            # einen die Luecken des anderen
+            base, n = f"{out_id}@{g.hint or g.stream_ids[0]}", 2
+            out_id = base
+            while out_id.lower() in out_by_id:
+                out_id, n = f"{base}-{n}", n + 1
+            oc = None
         if oc is None:
             oc = out_by_id[out_id.lower()] = OutChannel(id=out_id, shift=g.shift if d.chosen else 0)
         for n in g.names:
             if n not in oc.names:
                 oc.names.append(n)
-        known = {c.key for c in oc.cands}
-        oc.cands = sorted(oc.cands + [c for c in d.chosen if c.key not in known], key=lambda c: c.source_idx)
+        if not oc.cands:
+            oc.cands = sorted(d.chosen, key=lambda c: c.source_idx)
         if not oc.icon:
             oc.icon = g.icon
-        group_out.append(oc.id)
+        group_out[gi] = oc.id
     out_channels = list(out_by_id.values())
     for oc in out_channels:
         if oc.cands:
@@ -295,6 +313,7 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
                                             indexes, sources, configured_urls),
         "unmatched_sample": [u["name"] or u["id"] for u in unmatched[:40]],
         "report_file": report_path,
+        "match_rules": MATCH_RULES,
     }
 
     def cand_row(c, reason: str | None = None) -> list:
@@ -307,7 +326,7 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
         if not out_id:
             continue
         e = epg_detail.setdefault(out_id, {"m": [], "r": [], "c": d.confidence, "v": list(d.votes),
-                                           "ov": g.override or "", "p": build["per_channel"].get(out_id, {}),
+                                           "ov": g.override or "", **({"amb": 1} if g.ambiguous else {}), "p": build["per_channel"].get(out_id, {}),
                                            "q": _search_terms(g), "s": suggestions.get(gi, []),
                                            "sp": sorted(build["enriched"].get(out_id, []))[:40]})
         seen = {(r[0], r[1].lower()) for r in e["m"] + e["r"]}
@@ -321,15 +340,21 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
     detail = {
         "source_names": [s["name"] for s in sources],
         "categories": categories or [],
-        "channels": _channel_rows(channels, included, assign, kinds, group_out),
+        "channels": _channel_rows(channels, included, assign, kinds, group_out, groups),
         "epg": epg_detail,
         "format": 2,
     }
+    try:
+        corrections = record_corrections(report_path, detail)
+    except Exception:  # noqa: BLE001 - nur Dokumentation, darf den Lauf nie scheitern lassen
+        _LOGGER.exception("Korrigierte Zuordnungen nicht festgehalten")
+        corrections = {}
+    if corrections:
+        summary["corrections"] = {k: v for k, v in corrections.items() if k != "items"}
     tmp = f"{report_path}.{uuid.uuid4().hex[:8]}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({**summary, "unmatched": unmatched, "matched_without_programmes": no_prog, **detail},
-                      fh, ensure_ascii=False, separators=(",", ":"))
+            dump_json({**summary, "unmatched": unmatched, "matched_without_programmes": no_prog, **detail}, fh)
         os.replace(tmp, report_path)
     finally:
         if os.path.exists(tmp):
@@ -349,11 +374,83 @@ def _run_build(*, channels, sources, overrides, opts, out_path, gz_path, report_
                 "sports_skipped": dict(enricher.skipped) if enricher else {},
                 "sports_skip_samples": enricher.skip_samples if enricher else {},
                 "sports_leagues": {k: len(v) for k, v in (fixtures or {}).items()},
+                "corrections": corrections,
                 "enriched": build["enriched"], "now": now, "event_log": event_log,
             })
         except Exception:  # noqa: BLE001 - Debug darf den Build nie scheitern lassen
             _LOGGER.exception("Debug-Report konnte nicht geschrieben werden")
     return summary
+
+
+CORRECTIONS_SHOWN = 400
+
+
+def _aux_path(report_path: str, name: str) -> str:
+    return f"{report_path.removesuffix('.json').removesuffix('_report')}_{name}.json"
+
+
+def _load(path: str) -> dict[str, Any]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _store(path: str, data: dict[str, Any]) -> None:
+    tmp = f"{path}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            dump_json(data, fh)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _links(report: dict[str, Any]) -> dict[str, tuple[str, str, tuple[str, ...]]]:
+    """Stream-ID -> (Name, Ausgabe-ID, verwendete Quell-Kanaele)."""
+    names = report.get("source_names") or []
+    epg = report.get("epg") or {}
+    used = {out: tuple(f"{names[m[0]] if m[0] < len(names) else m[0]}: {m[1]}" for m in e.get("m") or [])
+            for out, e in epg.items()}
+    return {str(c.get("sid")): (c.get("name") or "", c.get("out") or "", used.get(c.get("out"), ()))
+            for c in report.get("channels") or [] if c.get("k") == "channel" and c.get("out")}
+
+
+def record_corrections(report_path: str, detail: dict[str, Any]) -> dict[str, Any]:
+    """Umstellung auf neue Zuordnungsregeln: bisherigen Stand sichern und vergleichen. In spaeteren Laeufen mit denselben
+    Regeln bleibt das Ergebnis der Umstellung stehen. Zuordnungen werden nie von Hand umgeschrieben - sie entstehen in
+    jedem Lauf neu; die Sicherung zeigt den alten Stand, manuelle Zuordnungen bleiben unangetastet."""
+    path = _aux_path(report_path, "korrekturen")
+    known = _load(path)
+    if known.get("rules") == MATCH_RULES:
+        return known
+    old_report = _load(report_path)
+    if not old_report.get("channels") or old_report.get("match_rules") == MATCH_RULES:
+        return {}
+    old, new = _links(old_report), _links(detail)
+    del old_report
+    _store(_aux_path(report_path, "zuordnung_vorher"), {"rules": MATCH_RULES - 1, "channels": old})
+    shared_old: dict[str, set[str]] = {}
+    for sid, (_n, out, _m) in old.items():
+        shared_old.setdefault(out, set()).add(sid)
+    now_split = {out for out, sids in shared_old.items() if len({new[s][1] for s in sids if s in new}) > 1}
+    items: dict[tuple, int] = {}
+    for sid, (name, out, used) in old.items():
+        now = new.get(sid)
+        if now is None or not used or set(u.lower() for u in used) & set(u.lower() for u in now[2]):
+            continue  # weiterhin derselbe Quell-Kanal
+        kind = ("getrennt" if out in now_split else "anderer Kanal") if now[2] else "ohne EPG"
+        key = (name, used[0], now[2][0] if now[2] else "", kind)
+        items[key] = items.get(key, 0) + 1
+    result = {"rules": MATCH_RULES, "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              "channels": sum(items.values()),
+              "kinds": dict(Counter(k[3] for k, n in items.items() for _ in range(n))),
+              "items": [list(k) for k in items]}
+    _store(path, result)
+    return result
 
 
 def _event_programmes(groups, decisions, group_out, out_by_id, opts, now, lo, hi, fixtures=None):
@@ -505,7 +602,7 @@ def _missing_sources(provider, kinds, assign, group_out, with_epg, cat_of, index
     return out[:20]
 
 
-def _channel_rows(channels, included, assign, kinds, group_out) -> list[dict[str, Any]]:
+def _channel_rows(channels, included, assign, kinds, group_out, groups=()) -> list[dict[str, Any]]:
     """Alle Provider-Kanaele fuer das Panel; k = channel | event | header | excluded."""
     pos = {ci: n for n, ci in enumerate(included)}
     rows = []
@@ -516,8 +613,63 @@ def _channel_rows(channels, included, assign, kinds, group_out) -> list[dict[str
         if n is not None:
             row["out"] = group_out[assign[n]]
             row["k"] = kinds[n]
+            if groups and groups[assign[n]].variant:
+                row["sep"] = groups[assign[n]].variant  # eigener Sender trotz gleichem Namen (HD-Fassung)
+            if groups and groups[assign[n]].hint:
+                row["cc"] = groups[assign[n]].hint
         rows.append(row)
     return rows
+
+
+_HD_NAME_RE = re.compile(r"(?<![a-z0-9])(?:hd|fhd|uhd|4k|8k|hevc|720p|1080p|2160p|3840p)(?![a-z0-9])", re.I)
+
+
+def is_hd_name(name: str) -> bool:
+    return bool(_HD_NAME_RE.search(unicodedata.normalize("NFKC", name)))
+
+
+def split_quality(groups, assign, probes) -> int:
+    """"SPORT1" und "SPORT1 HD" sind fast immer derselbe Sender in anderer Bildqualitaet. Fuehrt aber eine Quelle beide
+    als zwei Kanaele MIT VERSCHIEDENEM Programm, sind es zwei Sender: dann bekommt jeder die passende Fassung.
+    Aendert groups/assign -> Anzahl getrennter Gruppen."""
+    split = 0
+    for gi in range(len(groups)):
+        g = groups[gi]
+        if g.kind != "channel" or g.epg_id or g.override or g.shift or len(g.cands) < 2:
+            continue
+        pairs: dict[int, dict[bool, list]] = {}
+        for c in g.cands.values():
+            p = probes.get(c.key)
+            if c.method == "name" and not c.foreign and p and p.real >= 4:
+                hd = bool(re.search(r"(?:^|[ ._(-])hd(?:$|[ ._)-])", c.src_id, re.I))
+                pairs.setdefault(c.source_idx, {}).setdefault(hd, []).append(c)
+        differ = [v for v in pairs.values() if len(v) == 2
+                  and v[True][0].country == v[False][0].country
+                  and not any(agree(probes[a.key].upcoming(UPCOMING), probes[b.key].upcoming(UPCOMING))
+                              for a in v[True] for b in v[False])]
+        if not differ:
+            continue
+        drop = {hd: {c.key for v in differ for c in v[not hd]} for hd in (True, False)}
+        members = {hd: [m for m in g.members if is_hd_name(m[1]) is hd] for hd in (True, False)}
+        parts = [hd for hd in (False, True) if members[hd]]
+        for hd in parts[1:]:  # HD-Sender in eine eigene Gruppe
+            moved = set(m[0] for m in members[hd])
+            new = replace(g, members=members[hd], names=_names_of(members[hd]), variant="hd",
+                          stream_ids=[sid for sid, m in zip(g.stream_ids, g.members) if m[0] in moved],
+                          cands={k: c for k, c in g.cands.items() if k not in drop[hd]})
+            g.stream_ids = [sid for sid, m in zip(g.stream_ids, g.members) if m[0] not in moved]
+            g.members = members[False]
+            g.names = _names_of(g.members)
+            groups.append(new)
+            for ci in moved:
+                assign[ci] = len(groups) - 1
+            split += 1
+        g.cands = {k: c for k, c in g.cands.items() if k not in drop[parts[0]]}
+    return split
+
+
+def _names_of(members) -> list[str]:
+    return list(dict.fromkeys(n for _, name in members for n in (name, clean_name(name)) if n))
 
 
 def _search_terms(g) -> list[str]:

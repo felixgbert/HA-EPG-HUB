@@ -175,7 +175,7 @@ TOP: dict[str, list[tuple[str, str]]] = {  # (Muster, Name in der Playlist)
            (r"^divinity$", "Divinity"), (r"^energy$", "Energy"), (r"^mega$", "Mega"),
            (r"^atreseries$", "Atreseries"), (r"^trece$", "Trece"), (r"^dmax$", "DMAX"),
            (r"^telemadrid$", "Telemadrid"), (r"^tv ?3$", "TV3"), (r"^canal sur$", "Canal Sur")],
-    "at": [(r"^orf ?(1|eins)$", "ORF 1"), (r"^orf ?2( [a-z]+)?$", "ORF 2"), (r"^orf ?(3|iii)$", "ORF III"),
+    "at": [(r"^orf ?(1|eins)$", "ORF 1"), (r"^orf ?2( (?!plus|extra|europe|sport|news)[a-z]+)?$", "ORF 2"), (r"^orf ?(3|iii)$", "ORF III"),
            (r"^servus ?tv$", "ServusTV"), (r"^atv$", "ATV"), (r"^puls ?4$", "PULS 4")],
     "ch": [(r"^srf ?1$", "SRF 1"), (r"^srf ?(2|zwei)$", "SRF zwei"), (r"^srf info$", "SRF info"),
            (r"^3 ?plus$", "3+"), (r"^4 ?plus$", "4+"), (r"^5 ?plus$", "5+")],
@@ -369,7 +369,7 @@ QUALITY_WORDS = frozenset({
 # Anbieter-Tags: nur am Ende oder in Klammern entfernt ("Charlotte's Web" und "WWE Raw" sind Namen)
 TAIL_WORDS = QUALITY_WORDS | frozenset({
     "web", "mobile", "mobil", "vip", "raw", "lq", "mq", "hq", "backup", "orig", "multi", "multisub", "multiaudio",
-    "dolby", "atmos", "ac3", "dd", "fps", "plus",
+    "dolby", "atmos", "ac3", "dd", "fps",  # kein "plus": "SPORT 1 PLUS", "MSG PLUS" sind eigene Sender
     # Empfangsweg-Varianten desselben Senders: "Sky Cinema (Sat)", "DAZN 1 (Kabel)", "Das Erste (Low Bit)"
     "sat", "satellite", "kabel", "cable", "low", "bit", "lowbit", "live-event",
 })

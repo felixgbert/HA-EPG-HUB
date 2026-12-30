@@ -138,6 +138,7 @@ def ws_sources_save(hass: HomeAssistant, connection: websocket_api.ActiveConnect
 @websocket_api.websocket_command({
     vol.Required("type"): "xtream_epg/override",
     vol.Required("entry_id"): str,
+    vol.Optional("country", default=""): vol.All(str, vol.Match(r"^[a-z]{0,6}$")),
     vol.Required("provider_key"): _SHORT,
     vol.Optional("source_channel_id"): vol.Any(None, _SHORT),
 })
@@ -150,9 +151,9 @@ def ws_override(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
         connection.send_error(msg["id"], "not_found", "Unbekannter Eintrag")
         return
     if msg.get("source_channel_id"):
-        coord.set_override(msg["provider_key"], msg["source_channel_id"])
+        coord.set_override(msg["provider_key"], msg["source_channel_id"], msg["country"])
     else:
-        coord.clear_override(msg["provider_key"])
+        coord.clear_override(msg["provider_key"], msg["country"])
     connection.send_result(msg["id"])
 
 

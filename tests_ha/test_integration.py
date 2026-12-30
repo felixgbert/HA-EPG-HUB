@@ -532,3 +532,83 @@ async def test_m3u_rejects_line_injection(hass: HomeAssistant, aioclient_mock, h
     assert sum(line.startswith("#EXTINF") for line in lines) == 2  # 1 Sender + 1 Film, nichts eingeschleust
     assert all(line.startswith(("#EXT", "http://127.0.0.1", "http://localhost")) or line.startswith("http") for line in lines)
     assert "/movie/" in body and body.count(".mp4") == 1
+
+
+# ---------- 2.10: Umstellung, Downloads, gepackte Listen, Zuordnung je Land ----------
+async def test_new_match_rules_rebuild_after_update(hass: HomeAssistant, aioclient_mock) -> None:
+    """Nach einem Update mit neuen Zuordnungsregeln startet sofort ein Lauf - auch wenn das EPG noch frisch ist."""
+    entry = await _setup(hass, aioclient_mock)
+    calls = aioclient_mock.call_count
+    with patch("custom_components.xtream_epg.coordinator.MATCH_RULES", 99), \
+            patch("custom_components.xtream_epg.engine.MATCH_RULES", 99):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert aioclient_mock.call_count > calls
+        assert _coord(hass, entry).data["match_rules"] == 99
+        calls = aioclient_mock.call_count  # danach gilt wieder das normale Intervall
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert aioclient_mock.call_count == calls
+
+
+async def test_truncated_download_is_retried_once(hass: HomeAssistant, aioclient_mock) -> None:
+    entry = await _setup(hass, aioclient_mock)
+    coord = _coord(hass, entry)
+    aioclient_mock.clear_requests()
+    _mock_provider(aioclient_mock)
+    from custom_components.xtream_epg.net import InvalidDownload
+    real, seen = coord._download, []
+
+    async def flaky(*args):
+        seen.append(1)
+        if len(seen) == 1:
+            raise InvalidDownload("Datei abgeschnitten")
+        return await real(*args)
+
+    with patch.object(coord, "_download", flaky), patch("custom_components.xtream_epg.coordinator.RETRY_DELAYS", (0, 0)):
+        await coord.async_refresh()
+    assert len(seen) == 2 and coord.data["sources"][0]["status"] == "ok"
+
+
+async def test_one_bad_source_does_not_disturb_parallel_downloads(hass: HomeAssistant, aioclient_mock) -> None:
+    urls = [f"http://quelle{i}.example/epg.xml" for i in range(6)]
+    for i, url in enumerate(urls):
+        aioclient_mock.get(url, **({"status": 404} if i == 2 else {"text": _xmltv()}))
+    _mock_provider(aioclient_mock)
+    entry = MockConfigEntry(domain=DOMAIN, data=DATA, options={**OPTIONS, OPT_SOURCES: "\n".join(urls)},
+                            unique_id=f"{SERVER}|user", title="t")
+    entry.add_to_hass(hass)
+    with patch("custom_components.xtream_epg.coordinator.RETRY_DELAYS", (0, 0)):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    data = _coord(hass, entry).data
+    assert [s["status"] for s in data["sources"]].count("failed") == 1 and data["with_epg"] == 1
+    shown = [s["name"] for s in data["sources"]]  # Reihenfolge = Prioritaet, nicht Reihenfolge des Eintreffens
+    assert [n for n in shown if "quelle" in n] == sorted(n for n in shown if "quelle" in n)
+
+
+async def test_override_service_per_country(hass: HomeAssistant, aioclient_mock) -> None:
+    entry = await _setup(hass, aioclient_mock)
+    coord = _coord(hass, entry)
+    base = {"entry_id": entry.entry_id, "provider_key": "SPORT1 HD"}
+    await hass.services.async_call(DOMAIN, "set_override", {**base, "source_channel_id": "Sport1.at", "country": "AT"},
+                                   blocking=True)
+    assert coord.overrides == {"sport1@at": "Sport1.at"}
+    await hass.services.async_call(DOMAIN, "clear_override", {**base, "country": "at"}, blocking=True)
+    assert coord.overrides == {}
+    await hass.services.async_call(DOMAIN, "set_override", {**base, "source_channel_id": "Sport1.de"}, blocking=True)
+    assert coord.overrides["sport1"] == "Sport1.de"  # ohne Land wie bisher
+
+
+async def test_large_lists_are_gzipped_only_when_accepted(hass: HomeAssistant, aioclient_mock, hass_ws_client,
+                                                          hass_client_no_auth) -> None:
+    _entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    client = await hass_client_no_auth()
+    params = {"username": info["username"], "password": info["password"], "action": "get_live_streams"}
+    with patch("custom_components.xtream_epg.xtream_server.GZIP_MIN", 1):
+        plain = await client.get("/player_api.php", params=params, headers={"Accept-Encoding": "identity"})
+        off = await client.get("/player_api.php", params=params, headers={"Accept-Encoding": "gzip;q=0"})
+        packed = await client.get("/player_api.php", params=params, headers={"Accept-Encoding": "gzip, deflate"})
+    assert "Content-Encoding" not in plain.headers and "Content-Encoding" not in off.headers
+    assert packed.headers["Content-Encoding"] == "gzip" and packed.headers["Vary"] == "Accept-Encoding"
+    assert await packed.json() == await plain.json() == await off.json()

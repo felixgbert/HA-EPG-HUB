@@ -2,6 +2,33 @@
 
 Alle nennenswerten Änderungen an **Xtream IPTV Hub** (bis 2.7: Xtream EPG Hub). Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.10.0] – 2026-12-30
+
+Schwerpunkt: Sender sicher auseinanderhalten. Grundsatz: lieber kein EPG als das eines anderen Senders. Regeln: [docs/zuordnung.md](docs/zuordnung.md).
+
+### Behoben
+- **Playlist fasste „+“-Sender mit dem Hauptsender zusammen**, wenn der Anbieter „PLUS“ ausschreibt: „SPORT 1“ und „SPORT 1 PLUS“, „MSG“ und „MSG PLUS“, „NESN“ und „NESN PLUS“ waren je ein Eintrag. Umgekehrt landete „RTL HD+“ (nur der Empfangsweg) bei „RTL+“.
+- **Gleicher Name, anderes Land:** Ohne EPG-ID galten Sender aller Länder als einer. „SE: Eurosport 1“ oder „CA: ONE“ bekamen so das deutsche Programm. „RTL Austria“ bekommt nicht mehr das EPG von RTL.de, „SPORT1“ nicht das von „Sport1 Austria“.
+- **Falsche EPG-IDs des Anbieters** werden erkannt: Nummer („Bundesliga 3“ mit der ID von „Bundesliga 2“), Zusatz („AMC Plus“ mit „AMC.us“) oder Land („Sky Sport News“ in Deutschland mit „SkySportsNews.uk“) widersprechen dem Namen.
+- **Unbekanntes Land:** Kennen die Quellen den Namen aus mehreren Ländern, wird nicht mehr geraten. Das Panel erklärt es am Sender.
+- **Ähnliche Namen** sind strenger: „Crime + Investigation Play“ ist nicht „Crime + Investigation“, „CNBC International“ nicht „CNN International“.
+- Platzhalter-ID „TS“ im Anbieter-EPG verband völlig verschiedene Sender zu einem Kanal.
+- Zwei Sender mit gleicher Ziel-ID füllten sich gegenseitig die EPG-Lücken.
+- „SPORT-1“ wurde zu „1“, hochgestelltes „⁺“ fiel weg.
+- Lücken mitten im Programm der ersten Quelle blieben leer, obwohl eine andere Quelle sie füllen konnte.
+- Wurde die Playlist während des Bauens ausgeschaltet, stellte Home Assistant sie danach trotzdem noch bereit.
+- Abgeschnittene Downloads werden einmal wiederholt.
+
+### Verbessert
+- **Zuordnung deutlich schneller**, Quellen laden zu viert gleichzeitig, Berichte und Listen werden schneller geschrieben, Kontodaten nur noch einmal je Lauf abgefragt.
+- **Große Listen gepackt** (gzip), wenn der Player es unterstützt – vor allem Filme und Serien laden unterwegs schneller.
+- „Crime + Investigation“ = „Crime & Investigation“, „Sky Sport News“ = „Sky Sports News“.
+- Manuelle Zuordnungen über den Namen gelten für das Land des Senders. Bestehende bleiben gültig.
+- Liefert eine Quelle „Sport1“ und „Sport1 HD“ mit verschiedenem Programm, sind es zwei Sender.
+
+### Umstellung
+- Nach dem Update startet ein Lauf, der alle Zuordnungen neu berechnet. Der bisherige Stand liegt vorher in `/config/xtream_epg/…_zuordnung_vorher.json`, die Änderungen in `…_korrekturen.json` und im Debug-Report. Manuelle Zuordnungen, Umbenennungen, Verschiebungen und Sender-IDs der Playlist bleiben erhalten.
+
 ## [2.9.4] – 2026-12-29
 
 ### Behoben

@@ -2,11 +2,43 @@
 from __future__ import annotations
 
 import hmac
+import json
 import re
+from itertools import islice
+from typing import Any, TextIO
 from urllib.parse import urlparse
 
 _SECRET_QS = re.compile(r"(?i)\b(username|user|password|pass|pwd|token|key|api_key|apikey|secret)=[^&\s'\"<>]+")
 _USERINFO = re.compile(r"(?i)(https?://)[^/\s@]+@")
+
+
+_JSON_CHUNK = 2000
+
+
+def dump_json(data: Any, fh: TextIO) -> None:
+    """Grosse Listen und Woerterbuecher in Stuecken schreiben. json.dump() laeuft komplett in Python (rund viermal
+    langsamer), json.dumps() auf einmal braeuchte den ganzen Text im Speicher."""
+    if isinstance(data, dict) and len(data) <= 64:
+        fh.write("{")
+        for n, (key, value) in enumerate(data.items()):
+            fh.write(("," if n else "") + _dumps({key: 0})[1:-2])
+            dump_json(value, fh)
+        fh.write("}")
+    elif isinstance(data, (dict, list)) and len(data) > _JSON_CHUNK:
+        is_dict = isinstance(data, dict)
+        items = iter(data.items() if is_dict else data)
+        fh.write("{" if is_dict else "[")
+        first = True
+        while part := list(islice(items, _JSON_CHUNK)):
+            fh.write(("" if first else ",") + _dumps(dict(part) if is_dict else part)[1:-1])
+            first = False
+        fh.write("}" if is_dict else "]")
+    else:
+        fh.write(_dumps(data))
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def redact_text(text: str) -> str:

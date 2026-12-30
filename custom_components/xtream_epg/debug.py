@@ -124,6 +124,14 @@ def render_debug(ctx: dict[str, Any]) -> str:  # noqa: C901 - bewusst linear, ei
             w(f"   - {reason}: {n} – {ex}")
     w("")
 
+    fixed = ctx.get("corrections") or {}
+    if fixed:
+        w(f"## Korrigierte Zuordnungen (Umstellung am {str(fixed.get('time'))[:16]}): {fixed.get('channels', 0)} Kanaele "
+          + ", ".join(f"{k} {n}" for k, n in (fixed.get("kinds") or {}).items()))
+        for name, before, after, kind in (fixed.get("items") or [])[:120]:
+            w(f"   {_clip(name, 50)}: {_clip(before, 50)} -> {_clip(after, 50) or '-'} ({kind})")
+        w("")
+
     # ---------- Events/PPV: EPG aus dem Kanalnamen ----------
     elog = ctx.get("event_log") or []
     if elog:

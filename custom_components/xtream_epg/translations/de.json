@@ -161,6 +161,10 @@
         "source_channel_id": {
           "name": "Quell-Kanal-ID",
           "description": "Kanal-ID in einer deiner XMLTV-Quellen (siehe Panel → Kanäle → Details)."
+        },
+        "country": {
+          "name": "Land",
+          "description": "Optional: zweistelliger Ländercode (z. B. at), damit die Zuordnung nur für den Sender dieses Landes gilt."
         }
       }
     },
@@ -175,6 +179,10 @@
         "provider_key": {
           "name": "Provider-Kanal",
           "description": "EPG-ID oder Kanalname aus der Playlist deines Anbieters."
+        },
+        "country": {
+          "name": "Land",
+          "description": "Optional: zweistelliger Ländercode (z. B. at), damit die Zuordnung nur für den Sender dieses Landes gilt."
         }
       }
     },

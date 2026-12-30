@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import logging
 import os
@@ -30,12 +31,12 @@ from .quality_check import PAUSE
 from .stream_log import StreamLog
 from .sports import guess_sport, league_from_text
 from .rights import COMPETITIONS, MAX_FAVORITES, NAMES, family, scan_epg
-from .util import describe_error
+from .util import describe_error, dump_json
 from .xtream import XtreamError
 
 # Hochzaehlen, wenn sich die Regeln fuer Namen/Gruppen aendern: nach einem Update baut HA die Playlist
 # dann beim Start aus den gespeicherten Listen neu, statt bis zum naechsten EPG-Lauf den alten Stand zu zeigen.
-RULES_VERSION = 15
+RULES_VERSION = 16
 
 if TYPE_CHECKING:
     from .coordinator import XtreamEpgCoordinator
@@ -89,7 +90,7 @@ def _write(path: str, data: Any) -> None:
     tmp = f"{path}.{secrets.token_hex(4)}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, separators=(",", ":"))
+            dump_json(data, fh)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -107,9 +108,10 @@ def _write_bytes(path: str, data: bytes) -> None:
             os.remove(tmp)
 
 
-def _report_links(path: str) -> tuple[dict[str, str], set[str], dict[str, str], set[str]]:
+def _report_links(path: str) -> tuple[dict[str, str], set[str], dict[str, str], set[str], dict[str, str]]:
     """Stream-ID -> EPG-Kanal-ID, die EPG-Kanaele mit Sendungen, Stream-ID -> Name und die EPG-Kanaele mit Sendungen
-    aus einer Quelle (nicht nur aus dem Event-Namen erzeugt), alles vom letzten Lauf."""
+    aus einer Quelle (nicht nur aus dem Event-Namen erzeugt), dazu Stream-ID -> "hd" fuer HD-Sender mit eigenem
+    Programm - alles vom letzten Lauf."""
     report = _read(path) or {}
     items = [r for r in report.get("channels") or [] if isinstance(r, dict)]
     rows = {str(r.get("sid")): r.get("out") or "" for r in items}
@@ -118,7 +120,7 @@ def _report_links(path: str) -> tuple[dict[str, str], set[str], dict[str, str], 
            if isinstance(e, dict) and (sum((e.get("p") or {}).values()) > 0 or e.get("g"))}
     real = {out for out, e in (report.get("epg") or {}).items()
             if isinstance(e, dict) and sum((e.get("p") or {}).values()) > 0}
-    return rows, has, names, real
+    return rows, has, names, real, {str(r.get("sid")): r["sep"] for r in items if r.get("sep")}
 
 
 def _event_items(name: str, now: Any, tz: str) -> list[tuple]:
@@ -174,6 +176,8 @@ class Lineup:
         self.vod_ids: set[str] = set()
         self.series_ids: set[str] = set()
         self.json_cache: dict[str, bytes] = {}
+        self.gzip_cache: dict[str, tuple[bytes, bytes]] = {}  # Schluessel -> (Liste, gepackt)
+        self._gzip_lock = asyncio.Lock()
         self._lock = asyncio.Lock()
         self._pending: asyncio.Task | None = None
         self.state: dict[str, Any] = {"rev": 0, "running": False, "error": None}
@@ -184,8 +188,8 @@ class Lineup:
         self._epg_sig: tuple | None = None
         self._counts: tuple[float | None, dict[str, dict[str, int]]] = (None, {})
         # Zuordnung aus dem letzten Lauf (Bericht ~10 MB): nur neu lesen, wenn es einen neuen Lauf gab
-        self._links: tuple[float | None, tuple[dict[str, str], set[str], dict[str, str], set[str]]] = \
-            (None, ({}, set(), {}, set()))
+        self._links: tuple[float | None, tuple[dict[str, str], set[str], dict[str, str], set[str], dict[str, str]]] = \
+            (None, ({}, set(), {}, set(), {}))
         # Sender-Schluessel -> {"c": Kandidaten-Adressen, "f": Datei, "t": letzter Versuch}
         self.logo_map: dict[str, dict[str, Any]] = {}
         self._logo_index: dict[str, Any] | None = None
@@ -249,6 +253,7 @@ class Lineup:
         self.vod_ids = {str(i.get("stream_id")) for i in (data.get("vod") or {}).get("items", [])}
         self.series_ids = {str(i.get("series_id")) for i in (data.get("series") or {}).get("items", [])}
         self.json_cache = {}
+        self.gzip_cache = {}
 
     @callback
     def _push(self, **changes: Any) -> None:
@@ -268,16 +273,17 @@ class Lineup:
         ein paar Sekunden - daher nicht im Event-Loop)."""
         coord = self._coord
         cfg = self.cfg
-        key = (id(coord.channels), len(coord.channels), id(coord.categories), tuple(cfg["countries"]),
-               tuple(cfg["full"]), cfg["no_247"], cfg["no_replay"])
-        if not cfg["enabled"] or self._excluded_key == key:
+        key = (tuple(cfg["countries"]), tuple(cfg["full"]), cfg["no_247"], cfg["no_replay"])
+        old = self._excluded_key
+        # Listen selbst merken und mit "is" vergleichen: eine id() kann nach dem Freigeben neu vergeben werden
+        if not cfg["enabled"] or old and old[0] is coord.channels and old[1] is coord.categories and old[2] == key:
             return
         channels, categories, countries = coord.channels, coord.categories, set(cfg["countries"])
         keep = await self._hass.async_add_executor_job(
             partial(country_categories, channels, categories, countries, full=set(cfg["full"]),
                     no_loop=cfg["no_247"], no_replay=cfg["no_replay"]))
         self._excluded = {str(cid) for cid, _ in categories} - keep
-        self._excluded_key = key
+        self._excluded_key = (channels, categories, key)
 
     # ---------- Bauen ----------
     async def async_after_build(self, progress: Any = None) -> None:
@@ -298,7 +304,7 @@ class Lineup:
 
     async def _fetch_provider(self) -> None:
         client = self._coord.client
-        await self._coord.fetch_account()  # fuer user_info im Player und die Uebersicht
+        await self._coord.fetch_account(max_age=1800)  # fuer user_info im Player; im Lauf gerade erst abgefragt
         if self._coord.account.get("exp_date") is not None or self._coord.account.get("max_connections") is not None:
             self.provider = {k: self._coord.account.get(k)
                              for k in ("exp_date", "max_connections", "created_at", "is_trial")}
@@ -349,6 +355,9 @@ class Lineup:
                 self.build_error = f"{type(err).__name__}: {describe_error(err)}"
                 self._push(running=False, detail="", error=f"Playlist nicht gebaut: {type(err).__name__}")
                 return
+            if not self.cfg["enabled"]:  # waehrend des Bauens ausgeschaltet: nichts mehr bereitstellen
+                self._push(running=False, detail="")
+                return
             self._apply(data)
             self.build_error = None
             self._save()
@@ -383,12 +392,12 @@ class Lineup:
             r_mtime = None
         if r_mtime is None or self._links[0] != r_mtime:
             self._links = (r_mtime, _report_links(coord.report_path))
-        rows, has, run_names, real = self._links[1]
+        rows, has, run_names, real, separate = self._links[1]
         cfg = self.cfg  # "nicht ins EPG" im Tab Kanaele blendet keine Sender aus der Playlist aus
         live = build_live(coord.channels, coord.categories, rows=rows, epg_has=has, quality=coord.quality.results,
                           cfg=cfg, ids=self.ids, cat_ids=self.cat_ids, counts=self._sport_counts(),
                           now=dt_util.utcnow(), tz=self._hass.config.time_zone or "Europe/Berlin",
-                          run_names=run_names, epg_real=real)
+                          run_names=run_names, epg_real=real, separate=separate)
         self.event_drops = live["event_drops"]
         self._attach_logos(live)
         vod, series = self._build_vod()
@@ -1071,3 +1080,16 @@ class Lineup:
             cache[key] = await self._hass.async_add_executor_job(
                 partial(lambda b: json.dumps(b(), ensure_ascii=False, separators=(",", ":")).encode(), build))
         return cache[key]
+
+    async def json_gzip(self, key: str, body: bytes) -> bytes:
+        """Dieselbe Liste gepackt (einmal je Stand, im Executor): 37 MB Filme und Serien werden etwa 5 MB - unterwegs
+        ueber VPN oder Mobilfunk laedt der Player sie damit deutlich schneller."""
+        cache = self.gzip_cache
+        async with self._gzip_lock:  # zwei Anfragen zugleich packen nicht zweimal
+            hit = cache.get(key)
+            if hit is None or hit[0] is not body:
+                packed = await self._hass.async_add_executor_job(partial(gzip.compress, body, compresslevel=4))
+                while len(cache) >= 16:
+                    cache.pop(next(iter(cache)))
+                hit = cache[key] = (body, packed)
+        return hit[1]

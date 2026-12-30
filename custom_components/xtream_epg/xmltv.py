@@ -111,8 +111,12 @@ def _read_channels(path: str, index: SourceIndex, stop_at_programme: bool) -> No
                 cs = callsign_keys(cid) + [k for n in names for k in callsign_keys(n)]  # US-Rufzeichen
                 strong: set[str] = set(cs)
                 weak: set[str] = set()
+                need: dict[str, str] = {}
+                free: set[str] = set(cs)  # Schluessel, die ohne Abschneiden eines Laenderworts entstehen
                 for n in names + extra:
-                    keys, _req, wk = name_keys_full(n)
+                    keys, req, wk = name_keys_full(n)
+                    need.update({k: cc for k, cc in req.items() if k not in need})
+                    free.update(k for k in keys if k not in req)
                     weak |= wk
                     strong.update(k for k in keys if k not in wk)
                 for k in strong | weak:
@@ -121,6 +125,9 @@ def _read_channels(path: str, index: SourceIndex, stop_at_programme: bool) -> No
                         lst.append(cid)
                 for k in weak - strong:  # "SPORT1+" unter "sport1" nur als Variante
                     index.weak.setdefault(k, set()).add(cid)
+                for k, land in need.items():
+                    if k not in free:  # "Sport1 Austria" unter "sport1" nur fuer Sender aus AT
+                        index.need.setdefault(k, {})[cid] = land
                 icon = elem.find("icon")
                 if icon is not None and icon.get("src"):
                     index.icons[cid] = icon.get("src")
@@ -284,6 +291,7 @@ def _is_duplicate(seen: dict[int, str], minute: int, title_key: str) -> bool:
     return any(seen.get(minute + d) == title_key for d in range(-DUP_MINUTES, DUP_MINUTES + 1) if d)
 
 
+MIN_GAP = 1800  # Sekunden: kleinere Luecken einer Quelle bleiben (Sendepause, gerundete Zeiten)
 OVERLAP_TOLERANCE = 300  # Sekunden: kleine Ueberschneidungen (gerundete Zeiten) sind normal
 
 
@@ -293,6 +301,29 @@ def _overlaps(taken: list[tuple[float, float]], start: float, stop: float) -> bo
     if i and taken[i - 1][1] > start + OVERLAP_TOLERANCE:
         return True
     return i < len(taken) and taken[i][0] < stop - OVERLAP_TOLERANCE
+
+
+def _gaps_after(old: list[tuple[float, float]] | None, spans: list[tuple[float, float]], begin: float,
+                end: float) -> list[tuple[float, float]]:
+    """Luecken nach einer Quelle. old: bisherige Luecken (None = erste Quelle, alles offen); spans: sortiert, was sie
+    geschrieben hat; begin/end: davor bzw. danach ist ohnehin offen (davor nur bei der ersten Quelle)."""
+    todo = [(begin, end)] if old is None else [*old, (begin, end)]
+    out: list[tuple[float, float]] = []
+    for lo_, hi_ in todo:
+        at = lo_
+        for a, b in spans[max(0, bisect_left(spans, (lo_, lo_)) - 1):]:
+            if a >= hi_:
+                break
+            if a - at >= MIN_GAP:
+                out.append((at, a))
+            at = max(at, b)
+        if hi_ - at >= MIN_GAP:
+            out.append((at, hi_))
+    return out
+
+
+def _in_gap(gaps: list[tuple[float, float]] | None, start: float, stop: float) -> bool:
+    return any(a - OVERLAP_TOLERANCE <= start and stop <= b + OVERLAP_TOLERANCE for a, b in gaps or ())
 
 
 def _attr(value: str) -> bytes:
@@ -328,6 +359,7 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
     for oc in out_channels:
         out.write(_channel_xml(oc).encode("utf-8"))
     checker = BlockChecker()
+    gaps: dict[str, list[tuple[float, float]]] = {}  # Kanal -> Luecken mitten im Programm der bisherigen Quellen
     for step, si in enumerate(todo):
         wmap = wanted[si]
         snapshot = dict(covered)  # Abdeckung durch hoeher priorisierte Quellen
@@ -370,7 +402,8 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
                         if (o_stop or o_start) <= lo or o_start >= hi:
                             continue
                         prev = snapshot.get(oid)
-                        if prev is not None and o_start < prev:
+                        if prev is not None and o_start < prev and not (o_stop and _in_gap(
+                                gaps.get(oid), o_start.timestamp(), o_stop.timestamp())):
                             continue
                         seen_starts = starts.setdefault(oid, {})
                         if _is_duplicate(seen_starts, minute, title_key):
@@ -437,6 +470,12 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
                             covered[oid] = end
         except READ_ERRORS as err:
             _LOGGER.warning("Quelle #%s abgebrochen (%s) - bisherige Programme bleiben erhalten", si, err)
+        if step + 1 < len(todo):
+            for oid, spans in taken.items():
+                prev = snapshot.get(oid)
+                begin = prev.timestamp() if prev is not None else lo.timestamp()
+                gaps[oid] = _gaps_after(gaps.get(oid) if prev is not None else None, spans, begin,
+                                        covered[oid].timestamp())
         per_source[si] = written
         total += written
         scanned += seen[0]

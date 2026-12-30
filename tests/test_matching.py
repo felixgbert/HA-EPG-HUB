@@ -108,9 +108,15 @@ def test_empty_source_is_skipped(tmp_path):
 
 
 def test_same_source_alternatives_resolved_by_other_source(tmp_path):
-    """Name passt in Quelle 0 auf zwei IDs (Land-Hinweis zeigt auf .de); Quelle 1 bestaetigt die .at-Variante."""
+    """Name passt in Quelle 0 auf zwei IDs. Das Land des Senders entscheidet, auch wenn eine Quelle ohne Landesangabe die
+    .at-Variante bestaetigt (bis 2.9 gewann die Mehrheit und der deutsche Sender bekam das oesterreichische Programm).
+    Ohne eigenes Land in den Quellen entscheidet weiter die Mehrheit."""
     s0 = xmltv({"sky1.de": "Sky Sport 1", "sky1.at": "Sky Sport 1"}, {"sky1.de": COOKING, "sky1.at": SPORT})
     s1 = xmltv({"skysport1.x": "Sky Sport 1"}, {"skysport1.x": SPORT})
+    _, rep = build(tmp_path, [s0, s1], [chan(1, "DE: Sky Sport 1")])
+    e = rep["epg"][rep["channels"][0]["out"]]
+    assert [m[1] for m in e["m"]] == ["sky1.de"] and e["c"] == "conflict"  # im Panel sichtbar
+    s0 = xmltv({"sky1.ch": "Sky Sport 1", "sky1.at": "Sky Sport 1"}, {"sky1.ch": COOKING, "sky1.at": SPORT})
     _, rep = build(tmp_path, [s0, s1], [chan(1, "DE: Sky Sport 1")])
     e = rep["epg"][rep["channels"][0]["out"]]
     assert [m[1] for m in e["m"]] == ["sky1.at", "skysport1.x"]
@@ -1091,20 +1097,21 @@ def test_event_titles_show_sport_and_league():
     assert titles(Event(NOW, "Basketball: A - B", "", "", "", "UTC"), "Basketball", "")[0] == "Basketball: A - B"
 
 
-def test_same_name_in_several_country_categories_uses_one_country():
-    """'PRIME: OUTTV' steht in DE|, UK| und US| PRIME. Die Gruppe sucht mit EINEM Land - bevorzugt dem der
-    Installation - statt die Laenderpruefung von der Reihenfolge abhaengen zu lassen."""
+def test_same_name_in_several_country_categories_is_searched_per_country():
+    """'PRIME: OUTTV' steht in DE|, UK| und US| PRIME: je Land eine eigene Gruppe, unabhaengig von der Reihenfolge.
+    Teilen sich die Kanaele eine EPG-ID, bleibt es eine Gruppe - gesucht wird mit dem Land der Installation."""
     from xtream_epg.matcher import ProviderChannel, SourceIndex, find_candidates
     src = SourceIndex(0, "s", ids={"outtv.nl": "outtv.nl", "outtv.de": "OUTtv.de"},
                       names={"outtv": ["outtv.nl", "OUTtv.de"]})
-    chans = [ProviderChannel(1, "PRIME: OUTTV", hint="us"), ProviderChannel(2, "PRIME: OUTTV", hint="de"),
-             ProviderChannel(3, "PRIME: OUTTV", hint="uk")]
-    groups, assign = find_candidates(chans, [src], prefer="de")
-    assert len(groups) == 1 and groups[0].hint == "de"
-    flags = {c.src_id: c.foreign for c in groups[0].cands.values()}
-    assert flags == {"outtv.nl": True, "OUTtv.de": False}
-    groups, _ = find_candidates(chans[:1] + chans[2:] + chans[2:], [src], prefer="de")
-    assert groups[0].hint == "uk"  # ohne deutsches Mitglied: haeufigstes Land
+    chans = [ProviderChannel(i, "PRIME: OUTTV", hint=cc) for i, cc in enumerate(("us", "de", "uk"))]
+    for order in (chans, chans[::-1]):
+        groups, _ = find_candidates(order, [src], prefer="de")
+        flags = {g.hint: {c.src_id: c.foreign for c in g.cands.values()} for g in groups}
+        assert flags == {"de": {"outtv.nl": True, "OUTtv.de": False}, "us": {"outtv.nl": True, "OUTtv.de": True},
+                         "uk": {"outtv.nl": True, "OUTtv.de": True}}
+    same = [ProviderChannel(i, "PRIME: OUTTV", epg_id="outtv.x", hint=cc) for i, cc in enumerate(("us", "de", "uk", "uk"))]
+    assert [g.hint for g in find_candidates(same, [src], prefer="de")[0]] == ["de"]
+    assert [g.hint for g in find_candidates(same[2:] + same[:1], [src], prefer="de")[0]] == ["uk"]
 
 
 def test_country_rules_for_feeds_states_and_language_variants():

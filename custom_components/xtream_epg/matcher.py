@@ -14,6 +14,9 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
 
+from .identity import (MIN_FUZZY, conflicting_id, country_fits, drop_hd_plus, name_country, plus_tags, safe_fuzzy,
+                       same_sports, skeleton)
+
 _CC = {
     # Kuerzel -> Laender-Hinweis (fuer die Wahl zwischen ".de"/".at"-IDs); unbekannte Hinweise sind harmlos
     "de": "de", "ger": "de", "deu": "de", "at": "at", "aut": "at", "ch": "ch", "che": "ch", "swi": "ch",
@@ -66,17 +69,19 @@ _COLON_TAG_RE = re.compile(r"^\s*(?P<tag>[^\s:][^:]{0,9}?)\s*:\s+(?=\S)")
 # Quellen-Schreibweise "PLUTO - 48 Hours", "AHL - Team" -> zusaetzlicher Schluessel ohne Kuerzel
 _DASH_TAG_RE = re.compile(r"^\s*[A-Z][A-Z0-9]{1,5}\s+[-–]\s+(?=\S)")
 _BRACKETS_RE = re.compile(r"\([^)]*\)|\[[^\]]*\]")
-_HD_PLUS_RE = re.compile(r"(?:u|f)?hd\s*(?:\+|plus\b)", re.I)  # "RTL HD+", "SAT.1 HD Plus"
 # Regionalfenster: "SWR Baden-Wuerttemberg" heisst in Quellen oft "SWR BW" (Schluessel nach Umlaut-Ersetzung)
 _REGION_ABBR = {
     "badenwuerttemberg": "bw", "rheinlandpfalz": "rp", "nordrheinwestfalen": "nrw", "niedersachsen": "nds",
     "schleswigholstein": "sh", "mecklenburgvorpommern": "mv", "sachsenanhalt": "sa", "thueringen": "th",
 }
+# Dienste, die Anbieter als Kuerzel vor den Sender schreiben ("SKYGO: SPORT 1 PLUS")
+_PLATFORM_TAGS = frozenset({"skygo", "wow", "joyn", "prime", "cabel", "cable", "play", "play+", "zattoo", "magenta"})
 _EVENT_WORDS = frozenset({"ppv", "payperview", "event", "events"})
 # Bekannte Umbenennungen: Schluessel -> zusaetzlicher Schluessel (wie er in Quellen heisst)
 _ALIASES = [
     (re.compile(r"^magentasport(\d+)$"), r"sport\1myteamtv"),  # Magenta Sport N = "Sport N - myTeamTV"
     (re.compile(r"^telekomsport(\d+)$"), r"sport\1myteamtv"),
+    (re.compile(r"^wettercomm$"), "wettercomtv"),  # Tippfehler des Anbieters
     (re.compile(r"^daznbar(\d+)$"), r"dazn\1"),  # DAZN Bar N (Gastronomie) zeigt das Programm von DAZN N
 ]
 
@@ -96,8 +101,8 @@ def _same_channel_spelling(key: str, lk: str) -> bool:
     """Name und ID meinen sicher denselben Sender: der Name ist die ID ohne Fuellwort ("paramount" =
     "paramountnetwork") oder unterscheidet sich nur in einem doppelten Buchstaben ("atresseries" = "atreseries") oder Umlaut.
     Bewusst eng: "syfywest"/"syfy", "itv2plus1"/"itv2", "bbconesouthwest"/"...east" bleiben verschiedene Sender."""
-    if lk.startswith(key) and lk[len(key):] in _ID_FILLER:
-        return True
+    if same_sports(key, lk) or lk.startswith(key) and lk[len(key):] in _ID_FILLER:
+        return True  # "skysportnews" = "skysportsnews"
     long, short = (key, lk) if len(key) > len(lk) else (lk, key)
     if len(long) != len(short) + 1 or len(short) < 6:
         return False
@@ -157,7 +162,7 @@ _SUP_RE = re.compile("[" + "".join(f"\\u{a:04x}-\\u{b:04x}" for a, b in _SUP_RAN
 
 
 def _strip_tags(s: str) -> str:
-    return _SUP_RE.sub(" ", s).translate(_SMALL_CAPS)
+    return _SUP_RE.sub(" ", plus_tags(s)).translate(_SMALL_CAPS)
 
 
 def _colon_tag(s: str) -> re.Match | None:
@@ -171,11 +176,17 @@ def _colon_tag(s: str) -> re.Match | None:
     rest = s[m.end():]
     if len(re.findall(r"[^\W_]", rest)) < 2:
         return None
+    if tag.lower() in _PLATFORM_TAGS and any(t not in QUALITY for t in re.findall(r"[^\W_]+", rest.lower())):
+        return m  # "SKYGO: SPORT 1" - bekannter Dienst, auch wenn nur "Sport 1" uebrig bleibt
     # Bliebe nur ein Allerweltswort uebrig ("RTL: Live", "ZDF: HD"), gehoert das Kuerzel zum Namen
     words = [t for t in re.findall(r"[^\W_]+", rest.lower()) if not t.isdigit()]
     if not any(t not in _PREFIX_MARKERS and t not in QUALITY for t in words):
         return None
     return m
+
+
+def _has_word(rest: str) -> bool:
+    return any(t not in QUALITY and not _QUALITY_RE.match(t) for t in re.findall(r"[^\W\d_][^\W_]*", rest.lower()))
 
 
 @lru_cache(maxsize=1 << 17)  # derselbe Name wird von Einordnung, Schluesseln, Land usw. mehrfach zerlegt
@@ -191,8 +202,8 @@ def split_prefix(name: str) -> tuple[str | None, str]:
         tok = m.group("tok").lower() if m else ""
         if m and tok in _CC:
             code = code or _CC[tok]  # "EX-YU:" -> beide Kuerzel entfernen, erstes zaehlt
-        elif m and tok in _PREFIX_MARKERS:
-            pass
+        elif m and tok in _PREFIX_MARKERS and _has_word(s[m.end():]):
+            pass  # "SPORT-1 HD" bleibt ganz: nach dem Kuerzel stuende nur noch eine Nummer
         else:
             m2 = _LEAD_SPACE_RE.match(s)  # "VIP DE: RTL" - nur eindeutige Marker ohne Trennzeichen
             if m2 and m2.group("tok").lower() == "vip":
@@ -236,7 +247,7 @@ def _rest_tokens(rest: str) -> list[str]:
 
 @lru_cache(maxsize=1 << 17)  # Namen werden fuer Schluessel, Land, Timeshift usw. mehrfach zerlegt
 def _rest_tokens_cached(rest: str) -> tuple[str, ...]:
-    rest = rest.translate(_UMLAUT)
+    rest = drop_hd_plus(rest).translate(_UMLAUT)
     if not rest.isascii():  # Akzente entfernen ("Français" -> "francais"); reine ASCII-Namen brauchen das nicht
         rest = unicodedata.normalize("NFKD", rest)
         rest = "".join(c for c in rest if not unicodedata.combining(c))
@@ -273,7 +284,7 @@ def key_countries(name: str) -> dict[str, str]:
 
 def name_keys_full(name: str) -> tuple[list[str], dict[str, str], set[str]]:
     """-> (Schluessel, {Schluessel ohne Laenderkuerzel: Land}, schwache Schluessel). Schwach = nur durch Abschneiden
-    eines '+' entstanden: "SPORT1+" -> "sport1" darf "SPORT1" nur finden, wenn es SPORT1 selbst nicht gibt."""
+    eines Fuellworts entstanden ("AXS TV" -> "axs"): zaehlt nur, wenn es keinen genauen Treffer gibt."""
     keys, req, weak = _name_keys_cached(name or "")
     return list(keys), dict(req), set(weak)  # Kopien: Aufrufer duerfen veraendern
 
@@ -326,15 +337,17 @@ def _name_keys_cached(name: str) -> tuple[tuple[str, ...], tuple[tuple[str, str]
             keys.append(k)
             if cc and k not in plain:
                 req.setdefault(k, cc)
-        # Nur "HD+" (Plattform) ist dieselbe Sendung: "RTL HD+" -> RTL. "SPORT1+", "DAZN FAST+", "Bally Sports South
-        # Plus" sind eigene Sender - lieber kein Programm als das des Hauptsenders.
-        if (len(toks) > 1 and toks[-1] == "plus" and len("".join(toks[:-1])) >= 3
-                and _HD_PLUS_RE.search(r)):
-            keys.append("".join(toks[:-1])[:150])
-            weak.add(keys[-1])
+        # "RTL HD+" ist RTL (drop_hd_plus). "SPORT1+", "DAZN FAST+", "Bally Sports South Plus" sind eigene Sender -
+        # lieber kein Programm als das des Hauptsenders.
         for variant in _filler_variants(toks):
             keys.append(variant[:150])
             weak.add(keys[-1])
+    # "Crime + Investigation" = "Crime & Investigation" - nur zwischen zwei Woertern, ein "+" am Ende bleibt immer
+    for r in rests:
+        toks = _rest_tokens(r)
+        for i in range(1, len(toks) - 1):
+            if toks[i] in ("plus", "and") and toks[i - 1].isalpha() and toks[i + 1].isalpha():
+                keys.append("".join([*toks[:i], "and" if toks[i] == "plus" else "plus", *toks[i + 1:]])[:150])
     for k in list(keys):
         for long_, short in _REGION_ABBR.items():
             if long_ in k:
@@ -585,6 +598,8 @@ class SourceIndex:
     countries: dict[str, str] = field(default_factory=dict)    # id -> Land aus dem Anzeigenamen ("[CZ]")
     default_country: str = ""  # Land der Quelle, wenn IDs/Namen keins nennen (infer_source_countries)
     weak: dict[str, set[str]] = field(default_factory=dict)  # Schluessel -> IDs, die ihn nur als Variante tragen
+    # Schluessel -> {ID: Land}: nur durch Abschneiden eines Laenderworts entstanden ("Sport1 Austria" -> sport1: at)
+    need: dict[str, dict[str, str]] = field(default_factory=dict)
     provider: bool = False  # Anbieter-EPG: Anzeigenamen sind Sendernamen des Anbieters, keine unabhaengige Angabe
 
 
@@ -618,6 +633,9 @@ class Group:
     override: str | None = None  # gesetzte manuelle Zuordnung (auch wenn in keiner Quelle gefunden)
     shift: int = 0  # Sekunden: zeitversetzter Sender ("ATV +6H") nutzt das EPG des Hauptsenders, verschoben
     hint: str = ""  # Land, mit dem gesucht wurde (Laenderpruefung der Kandidaten)
+    ambiguous: bool = False  # Land des Senders unbekannt, der Name gehoert aber zu Sendern mehrerer Laender
+    members: list[tuple[int, str]] = field(default_factory=list)  # (Position in der Kanalliste, Name)
+    variant: str = ""  # "hd": eigener HD-Sender (siehe engine.split_quality)
     fast: bool = False  # FAST-/Streaming-Sender (Prime, Joyn, Pluto ...): auslaendisches EPG bei exaktem Treffer ok
 
     def add(self, c: Cand) -> None:
@@ -639,17 +657,17 @@ class OutChannel:
 
 
 class _Fuzzy:
-    """Unscharfe Namenssuche pro Quelle (Buckets nach den ersten 2 Zeichen, gleiche Ziffern Pflicht)."""
+    """Unscharfe Namenssuche pro Quelle. Nur Namen mit demselben Geruest (Konsonanten und Ziffern, siehe
+    identity.skeleton) kommen in Frage - alles andere lehnt safe_fuzzy ohnehin ab. So wird fast nichts verglichen."""
 
     def __init__(self, sources: list[SourceIndex], threshold: float) -> None:
         self.threshold = threshold
-        # Bucket = (erste 2 Zeichen, Ziffern): gleiche Ziffern sind ohnehin Pflicht - so wird nur noch verglichen,
-        # was ueberhaupt in Frage kommt
-        self.buckets: dict[int, dict[tuple[str, tuple[str, ...]], list[str]]] = {}
+        self.buckets: dict[int, dict[str, list[str]]] = {}
         for s in sources:
-            b: dict[tuple[str, tuple[str, ...]], list[str]] = defaultdict(list)
+            b: dict[str, list[str]] = defaultdict(list)
             for key in s.names:
-                b[(key[:2], _digits(key))].append(key)
+                if len(key) >= MIN_FUZZY and not key.startswith(CALLSIGN_PREFIX):
+                    b[skeleton(key)].append(key)
             self.buckets[s.idx] = b
         self.cache: dict[tuple[int, str], tuple[str, float] | None] = {}
 
@@ -657,19 +675,11 @@ class _Fuzzy:
         ck = (si, key)
         if ck in self.cache:
             return self.cache[ck]
-        bucket = [c for c in self.buckets.get(si, {}).get((key[:2], _digits(key)), ())
-                  if c != key and abs(len(c) - len(key)) <= 4]
-        if not bucket:
-            self.cache[ck] = None
-            return None
-        sm = SequenceMatcher(None, autojunk=False)
-        sm.set_seq2(key)
         best, best_r = None, 0.0
-        for cand in bucket:
-            sm.set_seq1(cand)
-            if sm.real_quick_ratio() < self.threshold or sm.quick_ratio() < self.threshold:
+        for cand in self.buckets.get(si, {}).get(skeleton(key), ()) if len(key) >= MIN_FUZZY else ():
+            if cand == key or not safe_fuzzy(key, cand):
                 continue
-            r = sm.ratio()
+            r = SequenceMatcher(None, cand, key, autojunk=False).ratio()
             if r >= self.threshold and r > best_r:
                 best, best_r = cand, r
         res = (best, round(best_r, 3)) if best else None
@@ -727,15 +737,16 @@ def find_candidates(
     """-> (Gruppen, Gruppenindex je Provider-Kanal in Eingabereihenfolge).
 
     Zwei Phasen: erst Kanaele zu Gruppen (= EPG-Kanal) zusammenfassen, dann je Gruppe EINMAL in allen Quellen suchen -
-    mit EINEM Land fuer die ganze Gruppe. "PRIME: OUTTV" steht oft in "DE| PRIME", "UK| PRIME" und "US| PRIME"; ohne
-    festes Land haengt die Laenderpruefung sonst von der Reihenfolge ab. `prefer`: Land der Installation ("de") -
-    gewinnt, wenn ein Mitglied der Gruppe aus diesem Land kommt, sonst das haeufigste Land.
+    mit EINEM Land fuer die ganze Gruppe. Ohne EPG-ID gehoeren nur Kanaele mit gleichem Namen UND gleichem Land
+    zusammen: "SPORT1" in DE und AT sind zwei Sender (docs/zuordnung.md). Teilen sich Kanaele mehrerer Laender eine
+    EPG-ID, zaehlt `prefer` (Land der Installation), sonst das haeufigste Land.
     `kinds` (je Kanal, aus `classify`): Trennzeilen ('header') werden nicht gesucht und nie zusammengefasst.
     """
     overrides = {k.lower(): v for k, v in (overrides or {}).items()}
     fz = _Fuzzy(sources, threshold) if fuzzy else None
     if junk is None:
         junk = shared_junk_ids(channels, kinds)
+    overridden = _override_index(channels, overrides, kinds)
     groups: dict[str, int] = {}
     order: list[Group] = []
     assign: list[int] = []
@@ -755,6 +766,10 @@ def find_candidates(
             epg_raw = epg_l = ""  # "DAZN BAR 1" mit ID "DAZN.de": der Name ("DAZN1.de") ist genauer
         elif epg_l and kind == "channel" and id_names_other_channel(key, epg_l, sources):
             epg_raw = epg_l = ""  # "SKY SPORT AUSTRIA 1" mit ID "SkySport1.de": die ID gehoert einem anderen Sender
+        hint = name_country(ch.name) or country_hint(ch.name, epg_l, ch.hint)
+        if epg_l and kind == "channel" and epg_l not in overrides and (
+                _id_conflict(key, epg_l, hint) or _id_of_other_country(keys, epg_l, hint, sources)):
+            epg_raw = epg_l = ""  # "SPORT1+" mit ID "Sport1.de", "BUNDESLIGA 3" mit "Bundesliga2.de"
         if "." in epg_l:
             keys += [k for k in name_keys(epg_l.rsplit(".", 1)[0]) if k not in keys]
         keys += [k for k in callsign_keys(ch.name) if k not in keys]  # US-Lokalsender
@@ -762,7 +777,7 @@ def find_candidates(
         if kind == "header":
             gkey = f"h:{ci}"
         else:
-            gkey = epg_l or (f"n:{key}" if key else f"s:{ch.stream_id}")
+            gkey = epg_l or (f"n:{key}@{hint or ''}" if key else f"s:{ch.stream_id}")
         gi = groups.get(gkey)
         if gi is None:
             gi = groups[gkey] = len(order)
@@ -770,6 +785,7 @@ def find_candidates(
         grp = order[gi]
         assign.append(gi)
         grp.stream_ids.append(ch.stream_id)
+        grp.members.append((ci, ch.name))
         for n in (ch.name, clean_name(ch.name)):
             if n and n not in grp.names:
                 grp.names.append(n)
@@ -782,11 +798,11 @@ def find_candidates(
 
         ov = overrides.get(epg_l) if epg_l else None
         if ov is None and key:
-            ov = overrides.get(key)
+            ov = overridden(ch.name, key, hint)
         if ov:
             grp.override = ov
         _keys, req, weak = name_keys_full(ch.name)
-        members[gi].append((keys, key, epg_l, ov, country_hint(ch.name, epg_l, ch.hint), ch.name, weak))
+        members[gi].append((keys, key, epg_l, ov, hint, ch.name, weak))
         req_of[gi].update(req)
 
     # Phase 2: Suche je Gruppe
@@ -804,10 +820,17 @@ def find_candidates(
             for s in sources:
                 found: list[Cand] = []
 
-                def add(cid: str, method: str, score: float = 1.0, need: str = "") -> None:
+                def add(cid: str, method: str, score: float = 1.0, need: str = "", src_need: str = "") -> None:
                     cc = s.countries.get(cid, "") or s.default_country
                     country = cand_country(cid, cc)
                     if method in ("name", "variant", "fuzzy"):
+                        if s.provider and (cid.lower() in junk or cid.lower() in JUNK_EPG_IDS
+                                           or id_names_other_channel(key, cid.lower(), sources)):
+                            return  # Anbieter-EPG: Sendername unter fremder oder leerer ID ("TS", "SkySport1.de")
+                        if src_need:  # "Sport1 Austria" passt zu "Sport1" nur, wenn der Sender aus AT kommt
+                            if not country_fits(hint or "", src_need):
+                                return
+                            country = src_need
                         # "STARZ EAST" ist nicht "Starz (Pacific)" (3 h spaeter); "FRANCE 24 AR" nicht France 24 FR
                         if set(_FEED_RE.findall(f"{cid} {s.display.get(cid, '')}".lower())) - feeds:
                             return
@@ -818,8 +841,8 @@ def find_candidates(
                             return  # "MY SPORTS 1 (FR)" ist nicht "MySports1.ch" (deutsch)
                         if not uhd and _UHD_RE.search(cid):
                             return
-                        if need and not (country and same_region(need, country)):
-                            return
+                        if need and not country_fits(need, country):
+                            return  # "RTL AUSTRIA" ist nicht "RTL.de"
                     found.append(Cand(s.idx, cid, method, score, bool(hint) and country == hint,
                                       method not in ("override", "id") and is_foreign(hint, cid, cc), country))
 
@@ -829,17 +852,19 @@ def find_candidates(
                     add(s.ids[epg_l], "id")
                 for k in keys:
                     weak_src = s.weak.get(k, ())
+                    src_need = s.need.get(k, {})
                     for cid in s.names.get(k, ()):
-                        if s.provider and (cid.lower() in junk or id_names_other_channel(k, cid.lower(), sources)):
-                            continue  # Anbieter-EPG: Sendername unter fremder ID ("SKY SPORT BUNDESLIGA 1" -> SkySport1.de)
-                        add(cid, "variant" if k in weak or cid in weak_src else "name", need=req.get(k, ""))
+                        if s.provider and k != key and id_names_other_channel(k, cid.lower(), sources):
+                            continue
+                        add(cid, "variant" if k in weak or cid in weak_src else "name", need=req.get(k, ""),
+                            src_need=src_need.get(cid, ""))
                 if any(c.method in ("override", "id", "name") for c in found):
                     found = [c for c in found if c.method != "variant"]  # "SPORT1" gefunden -> nicht "SPORT1+"
                 if fz and key and not any(c.method in ("id", "name", "variant") for c in found):
                     hit = fz.lookup(s.idx, key)
                     if hit:
                         for cid in s.names.get(hit[0], ()):
-                            add(cid, "fuzzy", hit[1])
+                            add(cid, "fuzzy", hit[1], src_need=s.need.get(hit[0], {}).get(cid, ""))
                 seen: set[str] = set()
                 for c in sorted(found, key=Cand.sort_key):
                     if c.src_id.lower() in seen:
@@ -864,7 +889,73 @@ def find_candidates(
                 search(base_keys, base_keys[0], "", None)
                 if grp.cands:
                     grp.shift = shift
+        if not hint and not grp.fast:
+            _mark_ambiguous(grp)
     return order, assign
+
+
+def _id_conflict(key: str, epg_l: str, hint: str | None) -> bool:
+    """Widerspricht die Anbieter-ID dem Namen in einem Zusatz, der einen eigenen Sender ausmacht?"""
+    if _CALLSIGN_ID_RE.match(epg_l):  # "WNBC-DT2.us_locals1": Unterkanal, keine Sendernummer
+        return False
+    keys = name_keys(epg_l.rsplit(".", 1)[0] if "." in epg_l else epg_l)
+    return bool(keys) and conflicting_id(key, keys[0], suffix_country(epg_l), hint or "")
+
+
+def _id_of_other_country(keys: list[str], epg_l: str, hint: str | None, sources: list[SourceIndex]) -> bool:
+    """Deutscher Sender mit britischer ID ("SKYGO: SKY SPORT NEWS" in DE, ID "SkySportsNews.uk"): kennt eine Quelle den
+    Namen im eigenen Land, gilt der Name. Sonst bleibt die ID (internationale Sender)."""
+    if not hint or not is_foreign(hint, epg_l):
+        return False
+    return any(cand_country(cid, s.countries.get(cid, "") or s.default_country) == hint
+               for s in sources for k in keys[:1] for cid in s.names.get(k, ()))
+
+
+def _mark_ambiguous(grp: Group) -> None:
+    """Ohne Land im Namen, in der Kategorie oder der ID darf keine Quelle geraten werden: Kennen die Quellen den
+    Namen aus mehreren Laendern, gelten alle als fremd - verwendet wird nur, was dort dasselbe Programm hat."""
+    named = [c for c in grp.cands.values() if c.method in ("name", "variant", "fuzzy")]
+    if len({c.country for c in named if c.country}) < 2:
+        return
+    grp.ambiguous = True
+    for c in named:
+        c.foreign = bool(c.country)
+
+
+def override_key(name: str, hint: str | None) -> str:
+    """Schluessel einer manuellen Zuordnung: Name mit Land ("sport1@at"), damit sie nicht fuer den gleichnamigen
+    Sender eines anderen Landes gilt."""
+    return f"{normalize(name)}@{hint}" if hint else normalize(name)
+
+
+def channel_hint(name: str, epg_id: str, category_hint: str) -> str:
+    """Land eines Anbieter-Kanals, wie die Suche es verwendet."""
+    return name_country(name) or country_hint(name, clean_epg_id(epg_id).lower(), category_hint) or ""
+
+
+def _override_index(channels: list[ProviderChannel], overrides: dict[str, str], kinds: list[str] | None):
+    """-> Funktion (Name, Schluessel, Land) -> manuelle Zuordnung oder None. Zuordnungen aus Versionen vor 2.10
+    kennen kein Land: Gibt es den Namen in mehreren Laendern, gelten sie nur, wo die Ziel-ID nicht widerspricht."""
+    if not overrides:
+        return lambda name, key, hint: None
+    lands: dict[str, set[str]] = defaultdict(set)
+    for ci, ch in enumerate(channels):
+        if not kinds or kinds[ci] != "header":
+            k = normalize(ch.name)
+            if k in overrides:
+                lands[k].add(channel_hint(ch.name, ch.epg_id, ch.hint))
+
+    def find(name: str, key: str, hint: str | None) -> str | None:
+        own = overrides.get(f"{key}@{hint}") if hint else None
+        if own:
+            return own
+        old = overrides.get(key)
+        if old and hint and len(lands.get(key, ())) > 1:
+            target = suffix_country(old)
+            if target and target != hint and (target in lands[key] or not same_region(hint, target)):
+                return None
+        return old
+    return find
 
 
 class Suggester:

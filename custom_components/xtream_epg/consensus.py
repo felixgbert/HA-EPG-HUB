@@ -16,7 +16,7 @@ import logging
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -383,6 +383,13 @@ def decide(group: Group, probes: dict[tuple[int, str], Probe]) -> Decision:
         for c in [c for c in live if c.method == "fuzzy"]:
             live.remove(c)
             rejected.append((c, "fuzzy"))
+    # Kennt eine Quelle den Sender im eigenen Land ("SPORT1.at" fuer SPORT1 in AT), bestaetigen Quellen aus
+    # Nachbarlaendern ("SPORT1.de") nur noch - sonst ueberstimmen fuenf deutsche Quellen die eine oesterreichische.
+    if group.hint and any(c.hint and c.method in ("id", "name") for c in live):
+        near = {c.key for c in live if c.country and not c.hint and not c.foreign and c.method not in ("override", "id")}
+        if near:
+            cands = [replace(c, foreign=True) if c.key in near else c for c in cands]
+            live = [replace(c, foreign=True) if c.key in near else c for c in live]
     # Ebenso Namensvarianten ("Comedy" aus "OSN Comedy" fuer "Comedy TV"): zuerst ohne sie entscheiden, wenn ein
     # genauer Treffer Programm hat. Faellt der danach weg (nur aus fremdem Land), zaehlen die Varianten doch -
     # sonst bekaeme der Sender gar kein EPG, obwohl eine passende Variante da ist.

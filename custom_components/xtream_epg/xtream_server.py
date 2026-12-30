@@ -59,6 +59,22 @@ def _json(body: bytes | Any, status: int = 200) -> web.Response:
     return web.Response(body=body, status=status, content_type="application/json", headers=_HEADERS)
 
 
+GZIP_MIN = 64 * 1024  # kleinere Antworten lohnen sich nicht
+
+
+async def _packed(request: web.Request, lu: Any, key: str, build: Any) -> web.Response:
+    """Liste ausliefern - gepackt, wenn der Player gzip versteht."""
+    body = await lu.json_bytes(key, build)
+    accept = [p.strip().replace(" ", "") for p in request.headers.get("Accept-Encoding", "").lower().split(",")]
+    if len(body) < GZIP_MIN or not any(p.split(";")[0] == "gzip" and not re.search(r";q=0(?:\.0*)?$", p) for p in accept):
+        resp = _json(body)
+    else:
+        resp = _json(await lu.json_gzip(key, body))
+        resp.headers["Content-Encoding"] = "gzip"
+    resp.headers["Vary"] = "Accept-Encoding"
+    return resp
+
+
 def _redirect(url: str) -> web.Response:
     return web.Response(status=302, headers={**_HEADERS, "Location": url})
 
@@ -127,21 +143,21 @@ class PlayerApiView(_Base):
         if not action:
             return _json(self._info(request, lu, q.get("username", "")))
         if action == "get_live_categories":
-            return _json(await lu.json_bytes(action, lambda: (data.get("live") or {}).get("categories", [])))
+            return await _packed(request, lu, action, lambda: (data.get("live") or {}).get("categories", []))
         if action in ("get_vod_categories", "get_series_categories"):
             part = "vod" if action == "get_vod_categories" else "series"
-            return _json(await lu.json_bytes(action, lambda: (data.get(part) or {}).get("categories", [])))
+            return await _packed(request, lu, action, lambda: (data.get(part) or {}).get("categories", []))
         if action == "get_live_streams":
             cat = q.get("category_id")
             base = _base_url(request)  # Logos liegen bei Home Assistant: Adresse, ueber die der Player kommt
-            return _json(await lu.json_bytes(f"{action}:{cat or ''}:{base}", lambda: [
+            return await _packed(request, lu, f"{action}:{cat or ''}:{base}", lambda: [
                 self._live(s, base) for s in (data.get("live") or {}).get("streams", [])
-                if not cat or str(s["cat"]) == cat]))
+                if not cat or str(s["cat"]) == cat])
         if action in ("get_vod_streams", "get_series"):
             part = "vod" if action == "get_vod_streams" else "series"
             cat = q.get("category_id")
-            return _json(await lu.json_bytes(f"{action}:{cat or ''}", lambda: [
-                i for i in (data.get(part) or {}).get("items", []) if not cat or str(i.get("category_id")) == cat]))
+            return await _packed(request, lu, f"{action}:{cat or ''}", lambda: [
+                i for i in (data.get(part) or {}).get("items", []) if not cat or str(i.get("category_id")) == cat])
         if action in ("get_vod_info", "get_series_info"):
             field, allowed = ("vod_id", lu.vod_ids) if action == "get_vod_info" else ("series_id", lu.series_ids)
             item = q.get(field, "")

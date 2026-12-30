@@ -70,10 +70,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         _get(hass, call.data["entry_id"]).trigger_refresh()
 
     async def set_override(call: ServiceCall) -> None:
-        _get(hass, call.data["entry_id"]).set_override(call.data["provider_key"], call.data["source_channel_id"])
+        _get(hass, call.data["entry_id"]).set_override(
+            call.data["provider_key"], call.data["source_channel_id"], call.data.get("country", ""))
 
     async def clear_override(call: ServiceCall) -> None:
-        _get(hass, call.data["entry_id"]).clear_override(call.data["provider_key"])
+        _get(hass, call.data["entry_id"]).clear_override(call.data["provider_key"], call.data.get("country", ""))
 
     async def rotate_token(call: ServiceCall) -> None:
         """Neuen geheimen URL-Token erzeugen; die alte EPG-URL wird sofort ungueltig."""
@@ -83,13 +84,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     short = vol.All(cv.string, vol.Length(min=1, max=200))
     base = {vol.Required("entry_id"): cv.string}
+    country = {vol.Optional("country", default=""): vol.All(cv.string, vol.Strip, vol.Lower, vol.Match(r"^([a-z]{2})?$"))}
     # Nur Administratoren: sonst koennte jeder HA-Benutzer die EPG-URL ungueltig machen oder Zuordnungen aendern
     async_register_admin_service(hass, DOMAIN, "rotate_token", rotate_token, vol.Schema(base))
     async_register_admin_service(hass, DOMAIN, "refresh", refresh, vol.Schema(base))
     async_register_admin_service(hass, DOMAIN, "set_override", set_override, vol.Schema(
-        {**base, vol.Required("provider_key"): short, vol.Required("source_channel_id"): short}))
+        {**base, **country, vol.Required("provider_key"): short, vol.Required("source_channel_id"): short}))
     async_register_admin_service(hass, DOMAIN, "clear_override", clear_override, vol.Schema(
-        {**base, vol.Required("provider_key"): short}))
+        {**base, **country, vol.Required("provider_key"): short}))
     return True
 
 

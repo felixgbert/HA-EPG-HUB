@@ -36,8 +36,8 @@ from .const import (
     OPT_FUZZY_THRESHOLD, OPT_INTERVAL_HOURS, OPT_EVENT_EPG, OPT_PROVIDER_PROXY, OPT_SOURCES, OPT_SPORTS, OPT_USE_PROVIDER_EPG, SIGNAL_STATUS,
 )
 from . import autosources
-from .engine import run_build
-from .matcher import normalize
+from .engine import MATCH_RULES, run_build
+from .matcher import normalize, override_key
 from .net import InvalidDownload, ResponseTooLarge, check_xmltv, get_safe, is_transient
 from .lineup_manager import Lineup
 from .quality_check import QualityChecker
@@ -59,6 +59,7 @@ PROVIDER_ID = "provider"
 RETRY_DELAYS = (5, 30)  # Sekunden vor dem 2. und 3. Download-Versuch (nur bei voruebergehenden Fehlern)
 FAILURES_FOR_ISSUE = 3  # so viele fehlgeschlagene Laeufe in Folge -> Hinweis unter Einstellungen -> Reparaturen
 STALE_TEMP_SECONDS = 3600  # verwaiste Temp-Dateien (Absturz waehrend eines Laufs) nach 1 h loeschen
+PARALLEL_DOWNLOADS = 4  # Quellen gleichzeitig laden
 LIGHT_INTERVAL = timedelta(hours=1)  # stuendlicher Abgleich der Senderliste (nur Playlist, kein EPG-Lauf)
 
 
@@ -137,6 +138,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._t_run = 0.0
         self._t_stage = 0.0
         self._stage_times: dict[str, float] = {}
+        self._dl: dict[int, float] = {}  # laufende Downloads: Quelle -> Anteil
         self._unsub_hourly: CALLBACK_TYPE | None = None
         self.auto: dict[str, Any] = autosources.empty_state()  # automatische EPG-Quellen (Tests, Sperren, Log)
         self.light: dict[str, Any] = {}  # letzter stuendlicher Abgleich der Senderliste (Debug-Report)
@@ -276,14 +278,18 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._save()
         async_dispatcher_send(self.hass, self.signal)
 
-    def set_override(self, provider_key: str, source_channel_id: str) -> None:
-        for k in {provider_key.strip().lower(), normalize(provider_key)}:
+    def set_override(self, provider_key: str, source_channel_id: str, country: str = "") -> None:
+        """country: Land des Senders bei Zuordnung ueber den Namen - sie gilt dann nur dort ("sport1@at"). Ohne Land
+        (EPG-ID als Schluessel, aeltere Aufrufer) wie bisher."""
+        keys = {override_key(provider_key, country)} if country and normalize(provider_key) else \
+            {provider_key.strip().lower(), normalize(provider_key)}
+        for k in keys:
             if k:
                 self.overrides[k] = source_channel_id.strip()
         self._save()
 
-    def clear_override(self, provider_key: str) -> None:
-        for k in {provider_key.strip().lower(), normalize(provider_key)}:
+    def clear_override(self, provider_key: str, country: str = "") -> None:
+        for k in {provider_key.strip().lower(), normalize(provider_key), override_key(provider_key, country)}:
             self.overrides.pop(k, None)
         self._save()
 
@@ -326,6 +332,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         fresh = (
             last is not None
             and (self.data or {}).get("config_sig") == self.config_signature()
+            # neue Zuordnungsregeln: gespeicherte Zuordnungen gleich neu berechnen, nicht erst nach Stunden
+            and (self.data or {}).get("match_rules") == MATCH_RULES
             and self._have_output
         )
         due = 0.0
@@ -514,7 +522,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Last-Modified -> unveraenderte Dateien werden nicht erneut geladen), Pruefung auf echtes XMLTV,
         bevor die zwischengespeicherte Version ersetzt wird."""
         label = redact_url(url)
-        self._set_progress("download", pos / count, name, {"step": [pos + 1, count], "file": name})
+        self._dl_step(pos, 0.0, count, name, {"file": name})
         if url.startswith("/"):
             local = await self.hass.async_add_executor_job(self._local_path, url)
             if local is None:
@@ -535,10 +543,11 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if meta.get("last_modified"):
                 cond["If-Modified-Since"] = str(meta["last_modified"])
         last_err: BaseException | None = None
+        broken = 0
         attempts = len(RETRY_DELAYS) + 1
         for attempt in range(attempts):
             if attempt:
-                self._set_progress("download", pos / count, f"{name} – neuer Versuch {attempt + 1}/{attempts}")
+                self._dl_step(pos, 0.0, count, f"{name} – neuer Versuch {attempt + 1}/{attempts}")
                 try:
                     await self._sleep(RETRY_DELAYS[attempt - 1])
                 except BuildCancelled:
@@ -553,7 +562,9 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError, InvalidDownload) as err:
                 await self.hass.async_add_executor_job(_silent_remove, tmp)
                 last_err = err
-                if not is_transient(err) or attempt == attempts - 1:
+                broken += isinstance(err, InvalidDownload)
+                # abgeschnittene Datei: ein zweiter Versuch hilft oft; bleibt sie kaputt, liegt es an der Quelle
+                if not (is_transient(err) or broken == 1 and isinstance(err, InvalidDownload)) or attempt == attempts - 1:
                     break
                 _LOGGER.info("Download von %s fehlgeschlagen (%s) - neuer Versuch", label, describe_error(err))
         error = describe_error(last_err) if last_err else "Unbekannter Fehler"
@@ -562,6 +573,14 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.info("Nutze zwischengespeicherte Version von %s", label)
             return dest, "cached", error
         return None, "failed", error
+
+    @callback
+    def _dl_step(self, pos: int, frac: float, count: int, detail: str, info: dict[str, Any] | None = None) -> None:
+        """Fortschritt gleichzeitiger Downloads: Summe der Anteile, geht nie zurueck."""
+        self._dl[pos] = max(frac, self._dl.get(pos, 0.0))
+        done = sum(1 for f in self._dl.values() if f >= 1.0)
+        self._set_progress("download", sum(self._dl.values()) / count, detail,
+                           {**(info or {}), "step": [min(done + 1, count), count]})
 
     async def _sleep(self, seconds: float) -> None:
         """Warten, aber sofort abbrechen, wenn die Integration entladen wird."""
@@ -591,7 +610,6 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             fh = await self.hass.async_add_executor_job(open, tmp, "wb")
             size = 0
             t_file = time.monotonic()
-            base = int(self._run.get("downloaded", 0))
             try:
                 async for chunk in resp.content.iter_chunked(512 * 1024):
                     if self._cancel.is_set():
@@ -603,13 +621,13 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     mb = size / 1048576
                     secs = time.monotonic() - t_file
                     info = {"file": name, "file_bytes": size, "file_total": length,
-                            "speed": round(size / secs) if secs >= 0.5 else None, "step": [pos + 1, count],
-                            "run": {"downloaded": base + size}}
+                            "speed": round(size / secs) if secs >= 0.5 else None,
+                            "run": {"downloaded": int(self._run.get("downloaded", 0)) + len(chunk)}}
                     if length:
-                        self._set_progress("download", (pos + min(size / length, 1.0)) / count,
-                                           f"{name} – {mb:.1f} / {length / 1048576:.1f} MB", info)
+                        self._dl_step(pos, min(size / length, 1.0), count,
+                                      f"{name} – {mb:.1f} / {length / 1048576:.1f} MB", info)
                     else:
-                        self._set_progress("download", pos / count, f"{name} – {mb:.1f} MB", info)
+                        self._dl_step(pos, 0.0, count, f"{name} – {mb:.1f} MB", info)
             finally:
                 await self.hass.async_add_executor_job(fh.close)
         await self.hass.async_add_executor_job(check_xmltv, tmp)
@@ -735,8 +753,12 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.storage = await self.hass.async_add_executor_job(
             _storage, files, {"cache": self.cache_dir, "logos": lu.logo_dir})
 
-    async def fetch_account(self) -> None:
-        """Ablaufdatum und Verbindungen - nur fuer die Anzeige, ein Fehler stoert den Lauf nicht."""
+    async def fetch_account(self, max_age: float = 0) -> None:
+        """Ablaufdatum und Verbindungen - nur fuer die Anzeige, ein Fehler stoert den Lauf nicht.
+        max_age: nicht erneut fragen, wenn der Stand juenger ist (Sekunden)."""
+        checked = dt_util.parse_datetime(str(self.account.get("checked") or "")) if max_age else None
+        if checked and dt_util.utcnow() - checked < timedelta(seconds=max_age):
+            return
         try:
             info = (await self.client.authenticate()).get("user_info") or {}
         except asyncio.CancelledError:
@@ -860,11 +882,15 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._set_progress("download", 0, "", {"run": {
             "channels": len(self.channels), "categories": len(self.categories), "sources_total": len(urls),
             "sources_done": 0, "sources": []}})
-        for i, (sid, url) in enumerate(urls):
+        self._dl = {}
+        slots = asyncio.Semaphore(PARALLEL_DOWNLOADS)
+
+        async def load(i: int, sid: str, url: str) -> tuple[dict[str, Any], str | None]:
             provider = sid == PROVIDER_ID
             name = names.get(sid) or _source_name(url, provider)
-            t_dl = time.monotonic()
-            path, state, error = await self._fetch_source(url, provider, keep, name, i, len(urls))
+            async with slots:
+                t_dl = time.monotonic()
+                path, state, error = await self._fetch_source(url, provider, keep, name, i, len(urls))
             error = self._scrub(error)
             info = {
                 "order": i, "id": sid, "name": name, "status": state, "error": error,
@@ -875,12 +901,23 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
             if state == "cached" and path:
                 info["cache_age_h"] = await self.hass.async_add_executor_job(_age_hours, path)
-            statuses.append(info)
-            self._statuses = statuses
+            self._statuses = sorted([*self._statuses, info], key=lambda st: st["order"])
             size = await self.hass.async_add_executor_job(_file_size, path) if path else 0
             done = [*self._run.get("sources", []),
                     {"name": name, "status": state, "mb": round(size / 1048576, 1), "s": info["seconds"]}]
-            self._set_progress("download", (i + 1) / len(urls), name, {"run": {"sources_done": i + 1, "sources": done}})
+            self._dl_step(i, 1.0, len(urls), name, {"run": {"sources_done": len(done), "sources": done}})
+            return info, path
+
+        # mehrere Quellen zugleich - die meiste Zeit wartet jede nur auf ihren Server
+        tasks = [asyncio.ensure_future(load(i, sid, url)) for i, (sid, url) in enumerate(urls)]
+        try:
+            results = await asyncio.gather(*tasks)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for info, path in results:
+            statuses.append(info)
             if path:
                 sources.append({**info, "path": path})
         await self.hass.async_add_executor_job(_cleanup_cache, self.cache_dir, self.config_entry.entry_id, keep)

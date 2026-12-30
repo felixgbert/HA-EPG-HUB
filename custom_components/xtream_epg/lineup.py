@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 
 from .events import drop_reason
+from .identity import drop_hd_plus, name_country
 from .lineup_rules import (
     EVENT_NAME_ALIASES, MIN_VOD_GROUP, VOD_GENRES, BRACKET_WORDS, BRANDS, CANON, COUNTRY_WORDS, EVENTS_GROUP, FALLBACK_GROUP, QUALITY_WORDS, TAIL_WORDS, VOD_BRANDS, VOD_LANG,
     VOD_LANG_WORDS, ADULT_RE, TOP, SPORT_RE, SPORT_GROUPS, TOP_GROUP, SPORT_GROUP, LOOP_RE, ALIASES, CAT_GENRE_WORDS,
@@ -36,6 +37,7 @@ _YEAR_RE = re.compile(r"\s*(?:[-–|]\s*)?[(\[]?\b((?:19|20)\d\d)\b[)\]]?\s*$")
 _EDGE = " -–—|:•·_,.*#=~/&"
 _VOWELS = set("aeiouäöüy")
 NO_ORDER = 10_000
+_COUNTRY_IN_TEXT = r"\b(?:austria|oesterreich|schweiz|switzerland|deutschland|germany|polska|nederland|espana)$"
 _ADULT_RE = re.compile(ADULT_RE, re.I)
 _SPORT_RE = re.compile(SPORT_RE)
 _PPV_CAT_RE = re.compile(r"\b(ppv|pay ?per ?view|events?|live)\b")
@@ -90,7 +92,8 @@ def tidy(name: str, title: bool = False) -> str:
     """Kanal- oder Titelname ohne Laender-Praefix, Qualitaets- und Anbieter-Tags, sauber geschrieben.
     title=True (Filme/Serien): Qualitaetsangaben nur am Ende oder in Klammern entfernen."""
     _, rest = split_prefix(name or "")
-    rest = unicodedata.normalize("NFKC", rest)
+    rest = drop_hd_plus(unicodedata.normalize("NFKC", rest))
+    rest = re.sub(r"(?<=\w)\s+\+(?=\s|$)", "+", rest)  # "SPORT1 + HD" -> "SPORT1+": das Plus gehoert zum Namen
 
     def bracket(m: re.Match) -> str:
         words = [_word(t) for t in m.group(1).split()]
@@ -261,7 +264,7 @@ def source_order(sources: list[dict[str, Any]], quality: dict[str, dict[str, Any
 
 def channel_country(ch: dict[str, Any], cat_names: dict[str, str]) -> str | None:
     hint = split_prefix(cat_names.get(str(ch.get("cat") or ""), ""))[0] or ""
-    return country_hint(ch.get("name") or "", ch.get("epg") or "", hint)
+    return country_hint(ch.get("name") or "", ch.get("epg") or "", hint) or name_country(ch.get("name") or "") or None
 
 
 def country_categories(channels: list[dict[str, Any]], categories: list[list[str]], countries: set[str],
@@ -365,11 +368,13 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
                epg_has: set[str], quality: dict[str, dict[str, Any]], cfg: dict[str, Any], ids: dict[str, int],
                cat_ids: dict[str, int], counts: dict[str, dict[str, int]] | None = None,
                now: datetime | None = None, tz: str = "Europe/Berlin",
-               run_names: dict[str, str] | None = None, epg_real: set[str] | None = None) -> dict[str, Any]:
+               run_names: dict[str, str] | None = None, epg_real: set[str] | None = None,
+               separate: dict[str, str] | None = None) -> dict[str, Any]:
     """rows: Stream-ID -> EPG-Kanal-ID aus dem letzten Lauf; epg_has: EPG-Kanal-IDs mit Sendungen;
     epg_real: davon die mit Sendungen aus einer Quelle (nicht nur aus dem Event-Namen erzeugt).
     now/tz: Event-Filter (beendet, leere Slots, Platzhalter, > 7 Tage voraus) und EPG aus dem Event-Namen;
     run_names: Stream-ID -> Name beim letzten Lauf (Event umbenannt -> dessen EPG ist veraltet).
+    separate: Stream-ID -> "hd": eigener Sender trotz gleichem Namen (engine.split_quality);
     counts: EPG-Kanal-ID -> {Wettbewerb: Uebertragungen} (rights.scan_epg) fuer die Sortierung nach Favoriten."""
     countries = [str(c) for c in cfg.get("countries") or []]
     wanted = set(countries)
@@ -457,6 +462,14 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
             if why:
                 event_drops[why] = event_drops.get(why, 0) + 1
                 continue
+        # Der Name nennt selbst ein anderes Land als die Kategorie ("SPORT1 (AT)" in "DE| SPORT"): eigener Sender,
+        # das Land bleibt sichtbar ("RTL AUSTRIA" traegt es ohnehin im Namen)
+        land = name_country(name) if kind != "event" else ""
+        if land and land != cc and not re.search(_COUNTRY_IN_TEXT, text):
+            clean = f"{clean} ({land.upper()})"
+            text = match_text(clean)
+        else:
+            land = ""
         # Events/PPV wechseln taeglich den Namen - nicht zusammenfassen
         top = None if kind == "event" else top_index(cc, text)
         alias = None if kind == "event" or top is not None else alias_name(cc, text)
@@ -469,8 +482,12 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
             key = f"{cc}|{dedupe_key(match_text(TOP_ALL[cc][top][1]))}"
         else:
             key = f"{cc}|{dedupe_key(text)}"
+        sep = separate.get(str(ch.get("id"))) if separate and kind != "event" else None
+        if sep:  # HD-Fassung mit eigenem Programm (engine.split_quality): eigener Eintrag
+            key = f"{key}|{sep}"
         entry = merged.setdefault(key, {"key": key, "cc": cc, "kind": kind, "text": text, "top": top,
-                                        "alias": alias, "sources": [], "fixed": fixed, "idle": idle})
+                                        "alias": alias, "suffix": sep.upper() if sep else "",
+                                        "clean": clean if land else "", "sources": [], "fixed": fixed, "idle": idle})
         if entry["top"] is None and top is not None:  # "LA1" kam zuerst, "La 1" ist der Top-Sender
             entry["top"], entry["text"] = top, text
         entry["sources"].append(ch)
@@ -482,7 +499,9 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         best = srcs[0]
         raw_name = best.get("name") or ""
         auto_name = TOP_ALL[cc][entry["top"]][1] if entry["top"] is not None else entry["alias"] or \
-            (event_name(raw_name) if entry["kind"] == "event" else tidy(raw_name)) or raw_name
+            (event_name(raw_name) if entry["kind"] == "event" else entry["clean"] or tidy(raw_name)) or raw_name
+        if entry["suffix"]:
+            auto_name = f"{auto_name} {entry['suffix']}"
         name = renames.get(key) or auto_name
         hit = None if entry["kind"] == "event" else \
             brand(cc, match_text(auto_name) if entry["top"] is not None else entry["text"])

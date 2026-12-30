@@ -75,16 +75,18 @@ Nur für Administratoren sichtbar. Ein Tool für beides: Die **Playlist** steht 
 
 * ✋ **Manuell** (Panel oder Dienst `xtream_epg.set_override`) – hat immer Vorrang.
 * 🆔 **EPG-ID**: `epg_channel_id` des Providers == Kanal-ID in der Quelle.
-* 🔤 **Name**: normalisiert – Qualitäts-Angaben (`LQ`, `ᵁᴴᴰ 3840P`, `60fps`) werden ignoriert, Länder-Präfixe in allen gängigen Schreibweisen (`DE:`, `|DE|`, `[DE]`, `DE ▎`, `┃DE┃`, `4K | DE |`, `VIP DE:` …) **und beliebige Anbieter-Kürzel** (`XY:`, `XYZ+:`, `A&B:`, `PL VIP:` …), hochgestellte Tags (`ᴿᴬᵂ ⁶⁰ᶠᵖˢ ⱽᴵᴾ`), HD/FHD/4K/1080p, Umlaute, Sonderzeichen; „Sender Germany“ = „Sender (DE)“ = „Sender“. Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
-* 🚫 Platzhalter-EPG-IDs des Anbieters (`null`, `none`, `0`, `TS` …) werden ignoriert – ebenso IDs, die der Anbieter für viele völlig verschiedene Sender vergibt.
-* 🌍 Steht kein Land im Namen, liefert die Kategorie den Hinweis (`DE| FILME` → `.de` bevorzugt). US-Lokalsender erkennt IPTV Hub auch an Bundesstaat, Network und Rufzeichen (`AZ: <Network> 10`, `<Rufzeichen> <Network> 3`). Steht derselbe Sender in mehreren Länder-Kategorien, gilt für alle Kopien **ein** Land: das Land deiner Home-Assistant-Installation, sonst das häufigste.
+* 🔤 **Name**: normalisiert – Qualitäts-Angaben (`LQ`, `ᵁᴴᴰ 3840P`, `60fps`) werden ignoriert, Länder-Präfixe in allen gängigen Schreibweisen (`DE:`, `|DE|`, `[DE]`, `DE ▎`, `┃DE┃`, `4K | DE |`, `VIP DE:` …) **und beliebige Anbieter-Kürzel** (`XY:`, `XYZ+:`, `A&B:`, `PL VIP:` …), hochgestellte Tags (`ᴿᴬᵂ ⁶⁰ᶠᵖˢ ⱽᴵᴾ`), HD/FHD/4K/1080p, Umlaute, Sonderzeichen; „Sender Germany“ = „Sender (DE)“ = „Sender“ (aber „Sender Austria“ passt nur zu einem österreichischen Kanal). Bis zu 4 passende IDs pro Quelle werden berücksichtigt.
+* 🚫 Platzhalter-EPG-IDs des Anbieters (`null`, `none`, `0`, `TS` …) werden ignoriert – ebenso IDs, die der Anbieter für viele völlig verschiedene Sender vergibt, und IDs, die dem Namen widersprechen („Sport1+“ mit der ID von „Sport1“, „Bundesliga 3“ mit der von „Bundesliga 2“).
+* 🌍 Steht kein Land im Namen, liefert die Kategorie den Hinweis (`DE| FILME` → `.de` bevorzugt). US-Lokalsender erkennt IPTV Hub auch an Bundesstaat, Network und Rufzeichen (`AZ: <Network> 10`, `<Rufzeichen> <Network> 3`). **Gleicher Name in zwei Ländern = zwei Sender**, jeder mit dem EPG seines Landes. Ist kein Land bekannt und kennen die Quellen den Namen aus mehreren Ländern, wird nicht geraten.
 * 🗺️ **Quellen ohne Länderkennung** (z. B. reine Namen als IDs) bekommen ihr Land automatisch aus den Sendern, die sie mit anderen Quellen gemeinsam haben.
-* 🔤 **Namensvarianten** (`HD+` → `HD`, `Sender AR` → `Sender`) gelten nur als Notlösung: „Sender 1“ landet nie bei „Sender 1+“, solange es Sender 1 selbst gibt. Eine Variante mit Länderkürzel muss aus dieser Region stammen („Nachrichten 24 AR“ ≠ die französische Fassung desselben Senders). Füllwörter am Ende („TV“, „Network“, „Channel“, „Fernsehen“), ein führendes „The“, ein angeklebtes „HD“ und die Plattform-Klammer einer Quelle („Sender (Plattform US)“) gelten ebenfalls nur als Variante: Sie zählen nur, wenn kein genauer Name Programm hat.
+* 🔤 **Namensvarianten** (`Sender AR` → `Sender`) gelten nur als Notlösung. **„Sender 1“ und „Sender 1+“ teilen sich nie ein EPG** (`HD+` ist nur der Empfangsweg und zählt wie `HD`). Eine Variante mit Länderkürzel muss aus dieser Region stammen („Nachrichten 24 AR“ ≠ die französische Fassung desselben Senders). Füllwörter am Ende („TV“, „Network“, „Channel“, „Fernsehen“), ein führendes „The“, ein angeklebtes „HD“ und die Plattform-Klammer einer Quelle („Sender (Plattform US)“) gelten ebenfalls nur als Variante: Sie zählen nur, wenn kein genauer Name Programm hat.
 * 📡 Feed-Kennungen werden beachtet: `EAST`/`EU` wird ignoriert, `PACIFIC`/`WEST` darf nur den Pacific-/West-Feed treffen.
 * ⏱️ **Timeshift-Kanäle** (`+1`, `+6H`, `+24`) ohne eigenes EPG bekommen das EPG des Hauptsenders, um die Stunden verschoben (Kanal-ID `…+6h`).
 * 🔁 Bekannte Umbenennungen von Sendern werden berücksichtigt (alter und neuer Name gelten als gleich).
 * 🧾 **Trennzeilen** (`##### SPORT #####`) werden ausgeblendet; **Events/PPV/24-7/Radio** zählen nicht zur Abdeckung, da sie meist kein EPG haben.
-* 〰️ **Ähnlicher Name** (pro Quelle, wenn dort nichts Exaktes gefunden wurde): Ähnlichkeit ≥ Schwellwert (Standard 0.90) **und** gleiche Ziffern – „Sport 1“ wird nie zu „Sport 2“.
+* 〰️ **Ähnlicher Name** (pro Quelle, wenn dort nichts Exaktes gefunden wurde): Ähnlichkeit ≥ Schwellwert (Standard 0.90) **und** nur reine Schreibweise – fehlende oder doppelte Buchstaben, ein Füllwort. Andere Ziffern, Zusätze (+, Extra, News …) oder ausgetauschte Wörter gelten als anderer Sender und erscheinen höchstens als Vorschlag.
+
+📖 Alle Regeln mit Beispielen: [docs/zuordnung.md](docs/zuordnung.md)
 
 ### 2️⃣ Programme vergleichen
 
@@ -104,7 +106,7 @@ Bei Gleichstand (z. B. 2:2:1 bei drei verschiedenen Programmen) gewinnt zuerst d
 
 ### 4️⃣ EPG bauen 🧩
 
-Die gewinnenden Quellen werden **zusammengeführt**: Die Quelle mit höchster Priorität liefert zuerst, die anderen füllen nur **Lücken**.
+Die gewinnenden Quellen werden **zusammengeführt**: Die Quelle mit höchster Priorität liefert zuerst, die anderen füllen nur **Lücken** – am Ende, am Anfang und mittendrin (ab 30 Minuten).
 Alle Namensvarianten landen als `<display-name>` im EPG (für Player, die per Name zuordnen).
 
 ### 5️⃣ Sport-Paarungen ⚽🏒🎯
@@ -205,7 +207,7 @@ Aus der kompletten Xtream-Liste (oft zehntausende Sender) entsteht eine aufgerä
 | Dienst | Zweck |
 | --- | --- |
 | `xtream_epg.refresh` | EPG sofort neu bauen |
-| `xtream_epg.set_override` / `clear_override` | Manuelle Zuordnung setzen / löschen (`provider_key` = EPG-ID oder Name, `source_channel_id` = ID aus einer Quelle) |
+| `xtream_epg.set_override` / `clear_override` | Manuelle Zuordnung setzen / löschen (`provider_key` = EPG-ID oder Name, `source_channel_id` = ID aus einer Quelle, `country` = optional nur für dieses Land, z. B. `at`) |
 | `xtream_epg.rotate_token` | Neue geheime EPG-URL erzeugen (alte wird ungültig) |
 
 ### Entitäten
@@ -239,7 +241,8 @@ Schlagen drei Läufe in Folge fehl, erscheint zusätzlich ein Hinweis unter **Ei
 * ♻️ **Kein Komplett-Download bei jedem Neustart** – ist das EPG noch frisch und mit denselben Einstellungen gebaut, wartet der nächste Lauf auf das Intervall. Sonst startet er erst, wenn Home Assistant vollständig hochgefahren ist.
 * 📦 **Unveränderte Quellen werden nicht neu geladen** (ETag/Last-Modified).
 * ⚡ **Quellen nur einmal komplett lesen:** Beim Vergleichen der Programme landen nur die Sendungen der Kanäle, die zu deiner Playlist passen, in einer kleinen Arbeitsdatei je Quelle; der EPG-Bau liest dann nur noch diese (ca. 30 % schneller, Ergebnis Byte für Byte identisch). Ist eine Arbeitsdatei unvollständig (Lese-/Schreibfehler, Platte voll), wird für diese Quelle automatisch die Originaldatei genommen. Die Originaldateien bleiben im Cache – nur so funktionieren ETag-Abfragen und neue Kanäle in der Playlist ohne erneuten Download.
-* 🔁 **Bis zu 3 Versuche** bei Zeitüberschreitung, Verbindungsabbruch oder HTTP 5xx/429.
+* 🚀 **Bis zu 4 Quellen gleichzeitig laden**; große Listen gehen gepackt an den Player, wenn er das unterstützt.
+* 🔁 **Bis zu 3 Versuche** bei Zeitüberschreitung, Verbindungsabbruch oder HTTP 5xx/429, ein zweiter bei abgeschnittenen Dateien.
 * 🧪 **Jede Datei wird geprüft**, bevor sie den Cache ersetzt: Fehlerseiten (HTML, Schutz-/Wartungsseiten), leere Antworten und abgebrochene Downloads werden abgelehnt – die letzte gute Version bleibt.
 * 🧷 **Letztes gutes EPG bleibt erhalten**, wenn alle Quellen ausfallen oder ein Lauf keine einzige Sendung ergibt; Sensoren bleiben verfügbar.
 * 🧹 Temp-Dateien eines abgebrochenen Laufs (Absturz, Stromausfall) werden beim Start aufgeräumt.

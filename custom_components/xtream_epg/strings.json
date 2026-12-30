@@ -161,6 +161,10 @@
         "source_channel_id": {
           "name": "Source channel id",
           "description": "Channel id in one of your XMLTV sources (see the panel → Channels → details)."
+        },
+        "country": {
+          "name": "Country",
+          "description": "Optional: two-letter country code (e.g. at) so the mapping only applies to that country's channel."
         }
       }
     },
@@ -175,6 +179,10 @@
         "provider_key": {
           "name": "Provider channel",
           "description": "EPG id or channel name from your provider's playlist."
+        },
+        "country": {
+          "name": "Country",
+          "description": "Optional: two-letter country code (e.g. at) so the mapping only applies to that country's channel."
         }
       }
     },

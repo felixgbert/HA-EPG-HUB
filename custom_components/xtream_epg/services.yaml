@@ -22,6 +22,11 @@ set_override:
       example: "DasErste.de"
       selector:
         text:
+    country:
+      required: false
+      example: "at"
+      selector:
+        text:
 clear_override:
   fields:
     entry_id:
@@ -31,6 +36,11 @@ clear_override:
           integration: xtream_epg
     provider_key:
       required: true
+      selector:
+        text:
+    country:
+      required: false
+      example: "at"
       selector:
         text:
 rotate_token:

@@ -841,11 +841,12 @@ class XtreamEpgPanel extends HTMLElement {
       if (act) {
         const row = this._rows[Number(act.closest(".row").dataset.i)];
         const key = overrideKey(row);
-        if (act.dataset.act === "use") this._override(key, act.dataset.id);
+        const cc = key === row.name ? row.cc : ""; // ueber den Namen: gilt nur fuer das Land dieses Senders
+        if (act.dataset.act === "use") this._override(key, act.dataset.id, cc);
         else if (act.dataset.act === "set") {
           const v = act.parentElement.querySelector("[data-role=ovid]").value.trim();
-          if (v) this._override(key, v);
-        } else if (act.dataset.act === "clear") this._override(key, null);
+          if (v) this._override(key, v, cc);
+        } else if (act.dataset.act === "clear") this._override(key, null, cc);
         return;
       }
       if (ev.target.closest(".detail")) return;
@@ -1697,6 +1698,12 @@ class XtreamEpgPanel extends HTMLElement {
     const have = new Set((s.source_config || []).map((x) => String(x.display || "").toLowerCase().replace(/\.gz$/, "")));
     const gap = (st.missing_sources || []).find((g) => (g.urls || []).some((u) => !u.configured && !have.has(String(u.url).toLowerCase().replace(/\.gz$/, ""))));
     if (gap) items.push(["warn", "🧭", `Für <b>${esc(gap.label)}</b> fehlt bei ${fmt(gap.missing)} Kanälen das EPG – es gibt eine passende freie Quelle.`, go("sources", "Vorschlag ansehen")]);
+    if (st.corrections?.channels && Date.now() - Date.parse(st.corrections.time) < 14 * 864e5) {
+      const k = st.corrections.kinds || {};
+      const part = [["getrennt", "getrennt"], ["anderer Kanal", "neu zugeordnet"], ["ohne EPG", "ohne sicheren Treffer"]]
+        .filter(([x]) => k[x]).map(([x, l]) => `${fmt(k[x])} ${l}`).join(", ");
+      items.push(["", "🧬", `Genauere Zuordnung (${esc(rel(st.corrections.time))}): ${fmt(st.corrections.channels)} Kanäle korrigiert (${part}). Die Liste steht im Debug-Report.`, go("debug", "Debug ansehen")]);
+    }
     if (c && c.conflict) items.push(["warn", "⚖️", `${c.conflict === 1 ? "1 Kanal" : `${fmt(c.conflict)} Kanäle`} mit Gleichstand zwischen Quellen – automatisch entschieden, kurz prüfen lohnt sich.`, go("channels", "Konflikte anzeigen", "conflict")]);
     if (c && c.noprog) items.push(["warn", "🕳️", `${c.noprog === 1 ? "1 Kanal" : `${fmt(c.noprog)} Kanäle`} gefunden, aber ohne Sendungen im Zeitfenster.`, go("channels", "Anzeigen", "noprog")]);
     if (!items.length && st.last_update) items.push(["ok", "✅", "Alles in Ordnung – keine offenen Hinweise.", ""]);
@@ -2073,7 +2080,9 @@ class XtreamEpgPanel extends HTMLElement {
         ? `<div class="small muted" style="margin-top:6px">Events/PPV haben oft kein eigenes EPG. Kennst du die passende Kanal-ID aus einer deiner Quellen (z. B. aus deiner IPTV-App), trag sie unten bei „Manuell zuordnen“ ein.</div>`
       : !rows && r.state !== "excluded"
         ? `<div class="small muted" style="margin-top:6px">Auch nichts Ähnliches gefunden – vermutlich führt keine deiner Quellen diesen Sender. Eine Quelle für dieses Land hinzufügen oder die Kategorie ausschließen.</div>` : "";
-    return `${info}${terms}${table}${sport}${genHtml}${sugg}
+    const amb = r.e.amb && !r.e.m.length
+      ? `<div class="small" style="margin-top:6px"><b>Land unbekannt:</b> Weder Name noch Kategorie nennen ein Land, und deine Quellen kennen diesen Namen aus mehreren Ländern. Deshalb wird nicht geraten – wähle unten den passenden Kanal.</div>` : "";
+    return `${info}${amb}${terms}${table}${sport}${genHtml}${sugg}
       <div class="override-row" data-key="${esc(key)}">
         <span class="small muted">Manuell zuordnen:</span>
         <input data-role="ovid" placeholder="Kanal-ID aus einer Quelle" aria-label="Kanal-ID für manuelle Zuordnung" />
@@ -2082,9 +2091,9 @@ class XtreamEpgPanel extends HTMLElement {
       </div>`;
   }
 
-  async _override(key, id) {
+  async _override(key, id, cc) {
     try {
-      await this._hass.callWS({ type: "xtream_epg/override", entry_id: this._entryId, provider_key: key, source_channel_id: id || null });
+      await this._hass.callWS({ type: "xtream_epg/override", entry_id: this._entryId, provider_key: key, source_channel_id: id || null, country: cc || "" });
       this._listNotice(id ? `„${key}“ → ${id} gespeichert. Wirksam nach dem nächsten Lauf.` : `Manuelle Zuordnung für „${key}“ entfernt.`);
     } catch (e) {
       this._toast(`Speichern fehlgeschlagen: ${e.message || e}`);
