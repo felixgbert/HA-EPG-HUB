@@ -26,6 +26,7 @@ class Entry:
     gaps: list[float] = field(default_factory=list)  # Pausen ab SLOW_GAP (hoechstens 1000)
     blocked: float = 0.0  # laengste Zeit, die der Player keine Daten abgenommen hat
     reconnects: int = 0
+    skipped: int = 0  # Quellen, die nicht liefen oder nur ein Standbild zeigten
     error: str = ""
     segments: int = 0
     slow_segments: int = 0  # Laden dauerte laenger als das Segment spielt
@@ -79,6 +80,8 @@ class Entry:
                 parts.append(f"Lücken ab {SLOW_GAP:.0f} s: {len(self.gaps)} (typisch {median(self.gaps):.1f} s)")
             parts.append(f"Player blockiert {self.blocked:.1f} s")
             parts.append(f"neu verbunden: {self.reconnects}")
+            if self.skipped:
+                parts.append(f"Ersatzquelle {self.skipped} (vorher Standbild oder Fehler)")
         return " · ".join(parts) + f" → **{self.verdict()}**"
 
 

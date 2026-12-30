@@ -59,6 +59,7 @@ def _json(body: bytes | Any, status: int = 200) -> web.Response:
     return web.Response(body=body, status=status, content_type="application/json", headers=_HEADERS)
 
 
+MAX_ALTERNATIVES = 4  # so viele Ersatzquellen beim Start eines Senders hoechstens versuchen
 GZIP_MIN = 64 * 1024  # kleinere Antworten lohnen sich nicht
 
 
@@ -102,7 +103,8 @@ def _provider_path(lu: Any, kind: str, *parts: str) -> str:
     return f"{c.server}/{kind}/{creds}/" + "/".join(parts)
 
 
-async def _play(request: web.Request, lu: Any, url: str, label: str = "", live: bool = False) -> web.StreamResponse:
+async def _play(request: web.Request, lu: Any, url: str, label: str = "", live: bool = False,
+                **kw: Any) -> web.StreamResponse:
     """Weiterleitung zum Anbieter oder (Standard) ueber Home Assistant durchreichen."""
     if not lu.cfg.get("proxy", True):
         return _redirect(url)
@@ -111,7 +113,7 @@ async def _play(request: web.Request, lu: Any, url: str, label: str = "", live: 
             return web.Response(status=200, headers=_HEADERS)
         return await stream_proxy.head(lu._coord.provider_session, request, url)  # noqa: SLF001
     return await stream_proxy.relay(request, lu._coord.provider_session, url, _base_url(request),  # noqa: SLF001
-                                    stream_proxy.link_key(lu.password), lu.streams, label, live)
+                                    stream_proxy.link_key(lu.password), lu.streams, label, live, **kw)
 
 
 class _Base(HomeAssistantView):
@@ -291,8 +293,10 @@ class StreamView(_Base):
             stream = lu.live_by_id.get(int(sid))
             if stream is None:
                 return web.Response(status=404, headers=_HEADERS)
-            return await _play(request, lu, _provider_path(lu, "live", f"{stream['src'][0]}.{ext or 'ts'}"),
-                               str(stream.get("name") or sid), live=ext in ("", "ts"))
+            ids = {_provider_path(lu, "live", f"{s}.{ext or 'ts'}"): str(s) for s in lu.sources(stream)}
+            first, *more = ids
+            return await _play(request, lu, first, str(stream.get("name") or sid), live=ext in ("", "ts"),
+                               alternatives=more[:MAX_ALTERNATIVES], on_placeholder=lambda u: lu.note_placeholder(ids[u]))
         if kind == "movie" and sid not in lu.vod_ids:
             return web.Response(status=404, headers=_HEADERS)
         # Folgen-IDs stehen nur in den Serien-Infos des Anbieters - angemeldete Player duerfen jede Folge abrufen

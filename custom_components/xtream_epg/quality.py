@@ -17,11 +17,13 @@ import aiohttp
 
 from .const import HTTP_HEADERS
 from .net import get_safe
+from .ts_check import is_placeholder
 from .util import describe_error
 
 RANK = {"SD": 0, "HD": 1, "FHD": 2, "4K": 3, "8K": 4}
 # Datenmengen, nach denen ffprobe es versucht: meist reicht die erste, 4K mit seltenen Keyframes braucht mehr
 PROBE_STEPS = (1_000_000, 3_000_000, 8_000_000, 16_000_000)
+STILL = "Nur Standbild vom Anbieter"  # ts_check.py; solche Quellen kommen ans Ende
 PROBE_TIMEOUT = 20  # Sekunden je Sender (Verbinden + Lesen + Auswerten)
 BLOCKED_STATUS = frozenset({401, 403, 429, 456, 458})  # Anbieter lehnt ab (Verbindungslimit, Sperre)
 
@@ -167,6 +169,8 @@ async def measure(session: aiohttp.ClientSession, url: str, binary: str) -> dict
                 async for chunk in resp.content.iter_chunked(65536):
                     buf += chunk
                     if len(buf) >= steps[0]:
+                        if len(steps) == len(PROBE_STEPS) and is_placeholder(bytes(buf)):
+                            raise QualityError(STILL)
                         steps.pop(0)
                         if result := await run_ffprobe(binary, bytes(buf)):
                             return result

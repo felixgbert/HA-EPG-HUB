@@ -141,6 +141,7 @@ def test_bursty_provider_is_not_reconnected(monkeypatch):
     from xtream_epg import stream_log
     monkeypatch.setattr(P, "LIVE_STALL", 0.3)
     monkeypatch.setattr(P, "LIVE_STALL_BURSTY", 1.0)
+    monkeypatch.setattr(P, "SNIFF_PAUSE", 0.05)
     monkeypatch.setattr(P, "RECONNECT", (0.01,))
     monkeypatch.setattr(P, "SLOW_GAP", 0.1)
     monkeypatch.setattr(stream_log, "SLOW_GAP", 0.1)

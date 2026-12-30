@@ -13,7 +13,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .quality import QualityError, compare, measure, stream_url
+from .quality import STILL, QualityError, compare, measure, stream_url
 from .util import describe_error
 from .xtream import XtreamAuthError, XtreamError
 
@@ -97,10 +97,17 @@ class QualityChecker:
             self._hass, self._run(todo, names, binary), "xtream_epg_quality")
 
     @callback
+    def mark_still(self, sid: str) -> None:
+        """Beim Abspielen bemerkt: diese Quelle zeigt nur ein Standbild. Beim naechsten Bau rutscht sie ans Ende."""
+        self.results[sid] = {"err": STILL, "ts": dt_util.utcnow().isoformat(timespec="seconds")}
+        self._store.async_delay_save(self._snapshot, 10)
+        self._push(rev=self.state["rev"] + 1, last=[sid, self.results[sid]])
+
+    @callback
     def stop(self) -> None:
         self._stop = True
 
-    async def free_connection(self) -> str | None:
+    async def _free_connection(self) -> str | None:
         """Fehlertext, wenn alle erlaubten Verbindungen belegt sind (sonst wuerde die Pruefung jemanden stoeren)."""
         try:
             info = (await self._coord.client.authenticate())["user_info"]
@@ -142,7 +149,7 @@ class QualityChecker:
     async def _run(self, todo: list[str], names: dict[str, str], binary: str) -> None:
         coord, error, blocked = self._coord, None, 0
         try:
-            if error := await self.free_connection():
+            if error := await self._free_connection():
                 return
             for n, sid in enumerate(todo):
                 if n:

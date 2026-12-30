@@ -614,79 +614,14 @@ async def test_large_lists_are_gzipped_only_when_accepted(hass: HomeAssistant, a
     assert await packed.json() == await plain.json() == await off.json()
 
 
-# ---------- 2.11: Tonspuren fremdsprachiger Titel ----------
-async def _audio_on(hass, aioclient_mock, hass_ws_client, languages):
+# ---------- 2.11.1: Standbild des Anbieters ----------
+async def test_still_picture_source_moves_to_the_end(hass: HomeAssistant, aioclient_mock, hass_ws_client) -> None:
     entry, _ = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
-    ws = await hass_ws_client(hass)
-    asked = []
-
-    async def read(_session, url):
-        asked.append(url)
-        return await languages(url) if callable(languages) else languages
-    return entry, _coord(hass, entry).lineup, ws, asked, read
-
-
-async def test_audio_check_adds_found_titles(hass: HomeAssistant, aioclient_mock, hass_ws_client) -> None:
-    entry, lu, ws, asked, read = await _audio_on(hass, aioclient_mock, hass_ws_client, ["FR", "DE"])
-    assert "901" not in lu.vod_ids and not lu.audio.rows  # aus: es wird nichts gesucht
-    with patch("custom_components.xtream_epg.audio.read_languages", read), \
-            patch("custom_components.xtream_epg.audio_check.PAUSE", 0):
-        await ws.send_json_auto_id({"type": "xtream_epg/lineup/config", "entry_id": entry.entry_id, "audio_check": True})
-        assert (await ws.receive_json())["success"]
-        await hass.async_block_till_done(wait_background_tasks=True)
-    assert asked == [f"{SERVER}/movie/user/secret/901.mp4"]  # der deutsche Film wird nicht geprueft
-    assert "901" in lu.vod_ids
-    cats = [c["category_name"] for c in lu.data["vod"]["categories"]]
-    assert "DE | Weitere mit deutschem Ton" in cats
-    st = _coord(hass, entry).status()["audio"]
-    assert st["found"] == 1 and not st["running"] and st["error"] is None and "secret" not in str(st)
-    assert "1 gefunden" in lu.debug_text()
-
-    with patch("custom_components.xtream_epg.audio.read_languages", read):
-        assert await hass.config_entries.async_reload(entry.entry_id)  # Ergebnisse ueberleben den Neustart
-        await hass.async_block_till_done(wait_background_tasks=True)
-    lu = _coord(hass, entry).lineup
-    assert len(asked) == 1 and "901" in lu.vod_ids
-
-    lu.set_config({"audio_check": False})  # ausgeschaltet: wieder nur die gewaehlten Sprachen
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert "901" not in lu.vod_ids and "900" in lu.vod_ids
-
-
-async def test_audio_check_yields_to_playback(hass: HomeAssistant, aioclient_mock, hass_ws_client) -> None:
-    import asyncio
-    calls = []
-
-    async def slow(_url):
-        calls.append(1)
-        await asyncio.sleep(60 if len(calls) == 1 else 0)
-        return ["DE"]
-    _entry, lu, _ws, _asked, read = await _audio_on(hass, aioclient_mock, hass_ws_client, slow)
-    with patch("custom_components.xtream_epg.audio.read_languages", read), \
-            patch("custom_components.xtream_epg.audio_check.PLAY_POLL", 0.01), \
-            patch("custom_components.xtream_epg.audio_check.IDLE_POLL", 0.01), \
-            patch("custom_components.xtream_epg.audio_check.PAUSE", 0):
-        lu.set_config({"audio_check": True})
-        while not calls:
-            await asyncio.sleep(0.01)
-        stream = lu.streams.start("Das Erste", "TS")
-        for _ in range(50):
-            await asyncio.sleep(0.01)
-        assert len(calls) == 1 and lu.audio.results == {}
-        lu.streams.finish(stream)
-        await hass.async_block_till_done(wait_background_tasks=True)
-    assert len(calls) == 2 and "901" in lu.vod_ids
-
-
-async def test_audio_check_stops_when_provider_refuses(hass: HomeAssistant, aioclient_mock, hass_ws_client) -> None:
-    from custom_components.xtream_epg.quality import QualityError
-
-    async def refuse(_url):
-        raise QualityError("HTTP 403", True)
-    _entry, lu, _ws, asked, read = await _audio_on(hass, aioclient_mock, hass_ws_client, refuse)
-    with patch("custom_components.xtream_epg.audio.read_languages", read), \
-            patch("custom_components.xtream_epg.audio_check.PAUSE", 0):
-        lu.set_config({"audio_check": True})
-        await hass.async_block_till_done(wait_background_tasks=True)
-    assert len(asked) == 5 and "lehnt" in lu.audio.state["error"]
-    assert lu.audio.results == {}  # Ablehnung liegt am Zugang: der Titel gilt nicht als geprueft
+    coord = _coord(hass, entry)
+    stream = {"src": [1, 2, 3]}
+    assert coord.lineup.sources(stream) == [1, 2, 3]
+    coord.lineup.note_placeholder("1")
+    assert coord.lineup.sources(stream) == [2, 3, 1]
+    assert "Standbild" in coord.quality.all_results()["1"]["err"]
+    await coord.lineup.async_rebuild()
+    assert coord.lineup.live_by_id  # bleibt in der Playlist, auch wenn es die einzige Quelle ist

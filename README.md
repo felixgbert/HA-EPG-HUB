@@ -202,15 +202,6 @@ Aus der kompletten Xtream-Liste (oft zehntausende Sender) entsteht eine aufgerä
 * Vorschläge sind nur Vorschläge: Den Namen im Player bestimmt die Playlist des Anbieters. **Liste kopieren** liefert alle Ergebnisse als Tabelle.
 * Gemessen wird die Auflösung des Streams. Hochskaliertes Bild (z. B. HD-Material in einem 4K-Stream) lässt sich so nicht erkennen.
 
-## 🎧 Fremdsprachige Titel mit deutschem Ton
-
-Anbieter sortieren Filme und Serien nur nach Kategorie. Mit **Playlist → Filme & Serien → „Nach Tonspuren suchen“** liest Home Assistant bei Titeln aus nicht gewählten Sprachen die Tonspuren aus der Datei und nimmt passende in die Gruppe „Weitere mit deutschem Ton“ auf.
-
-* Gelesen wird nur das Inhaltsverzeichnis der Datei (MP4 und MKV), nicht der Film. Das belegt trotzdem kurz eine Verbindung beim Anbieter; bei laufender Wiedergabe pausiert die Suche.
-* Je Sprache zuerst 40 Titel als Stichprobe; ohne Fund wird der Rest dieser Sprache nicht geprüft. Sehr seltene Treffer können so fehlen.
-* Tonspuren ohne Sprachangabe lassen sich nicht zuordnen und zählen im Panel als „Unklar“. AVI und TS nennen keine Sprachen.
-* Der Player startet oft mit der Originalsprache – die Tonspur dort umschalten.
-
 ## 🛠️ Dienste
 
 | Dienst | Zweck |

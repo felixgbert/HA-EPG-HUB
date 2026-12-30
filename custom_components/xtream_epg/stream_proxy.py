@@ -16,7 +16,7 @@ import hmac
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
@@ -24,6 +24,7 @@ from aiohttp import web
 
 from .net import ResponseTooLarge, read_limited
 from .stream_log import SLOW_GAP, Entry, StreamLog
+from .ts_check import is_placeholder
 
 _LOGGER = logging.getLogger(__name__)
 # Grosser Lesepuffer: Anbieter liefern Live-TV in Schueben (ein Segment auf einmal). Mit dem aiohttp-Standard (64 KB)
@@ -43,6 +44,9 @@ LIVE_STALL = 12.0
 # Neuverbindung waere ein unnoetiger Sprung im Bild. Hat ein Stream solche Pausen gezeigt, gilt diese Grenze.
 LIVE_STALL_BURSTY = 25.0
 RECONNECT = (0.3, 1.0, 2.0, 4.0)  # Pausen; danach aufgeben
+SNIFF_PAUSE = 0.7  # Pause im Datenstrom: kein Platzhalter (der kommt am Stueck), sofort weitergeben
+SNIFF = 3.0  # so lange hoechstens pruefen, ob der Anbieter nur ein Platzhalterbild sendet (kommt immer als Schub)
+PLACEHOLDER = "Anbieter sendet nur ein Standbild (Sender dort gerade nicht verfügbar)"
 MIN_HEALTHY = 10.0  # lief die Verbindung so lange, beginnt die Zaehlung der Versuche von vorn
 TS_PACKET = 188
 # kein Gesamt-Timeout: ein Live-Stream laeuft stundenlang; nur Verbindungsaufbau und Stillstand begrenzen
@@ -202,6 +206,24 @@ async def _pump(request: web.Request, out: web.StreamResponse, resp: aiohttp.Cli
                 entry.blocked = max(entry.blocked, time.monotonic() - t2)
 
 
+async def _sniff(request: web.Request, resp: aiohttp.ClientResponse) -> tuple[bytes, bool]:
+    """Anfang eines Live-Senders lesen -> (Daten, nur Platzhalterbild?). Echte Sender verzoegert das kaum: sobald
+    300 KB da sind, steht das Urteil fest."""
+    buf = bytearray()
+    began = time.monotonic()
+    while (left := SNIFF - (time.monotonic() - began)) > 0:
+        try:
+            chunk = await _next_chunk(request, resp, min(left, SNIFF_PAUSE) if buf else left)
+        except (_Stalled, aiohttp.ClientError, asyncio.TimeoutError):
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if (verdict := is_placeholder(bytes(buf))) is not None:
+            return bytes(buf), verdict
+    return bytes(buf), False
+
+
 async def _reopen(request: web.Request, session: aiohttp.ClientSession, url: str, headers: dict[str, str],
                   origin: str) -> aiohttp.ClientResponse | None:
     """Neue Verbindung fuer einen laufenden Live-Sender; None, wenn der Anbieter gerade keinen Stream liefert."""
@@ -218,12 +240,17 @@ async def _reopen(request: web.Request, session: aiohttp.ClientSession, url: str
 
 
 async def _relay_live(request: web.Request, session: aiohttp.ClientSession, url: str, headers: dict[str, str],
-                      out: web.StreamResponse, resp: aiohttp.ClientResponse, entry: Entry | None) -> None:
+                      out: web.StreamResponse, resp: aiohttp.ClientResponse, entry: Entry | None,
+                      head: bytes = b"") -> None:
     """Endloser TS-Strom: bei Trennung oder Stillstand neu verbinden, solange der Player zuschaut."""
     attempt = 0
     sent = entry if entry is not None else Entry("", "TS")  # zaehlt die Bytes auch ohne Protokoll
     current: aiohttp.ClientResponse | None = resp
     try:
+        if head:  # beim Pruefen auf ein Platzhalterbild schon gelesen
+            sent.first = time.monotonic() - sent.t0
+            sent.size += len(head)
+            await out.write(head)
         while True:
             if current is not None:
                 began = time.monotonic()
@@ -258,10 +285,13 @@ async def _relay_live(request: web.Request, session: aiohttp.ClientSession, url:
 
 async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, base: str, key: bytes,
                 log: StreamLog | None = None, label: str = "", live: bool = False,
-                segment: bool = False) -> web.StreamResponse:
+                segment: bool = False, alternatives: Sequence[str] = (),
+                on_placeholder: Callable[[str], None] | None = None) -> web.StreamResponse:
     """Abruf beim Anbieter und Weitergabe an den Player. Bricht der Player ab, wird die Verbindung zum Anbieter
     sofort geschlossen (viele Konten erlauben nur eine Verbindung - der naechste Sender soll gleich starten).
-    live: endloser Sender (bei Aussetzern neu verbinden). segment: Teil einer HLS-Wiedergabe."""
+    live: endloser Sender (bei Aussetzern neu verbinden). segment: Teil einer HLS-Wiedergabe.
+    alternatives: weitere Quellen desselben Senders - sie springen ein, wenn eine nicht laeuft oder der Anbieter dort nur
+    ein Platzhalterbild sendet (dann auch on_placeholder(Adresse))."""
     headers = {h: request.headers[h] for h in _REQ_HEADERS if h in request.headers}
     if live:
         headers.pop("Range", None)  # ein Live-Strom hat keinen Anfang, ab dem man spulen koennte
@@ -279,11 +309,32 @@ async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, 
 
     resp: aiohttp.ClientResponse | None = None
     try:
-        try:
-            resp = await _open(request, session, url, headers)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            _LOGGER.debug("Stream nicht erreichbar: %s", type(err).__name__)
-            return fail(502, "Anbieter nicht erreichbar")
+        begin = b""
+        rest = list(alternatives) if live else []
+        while True:
+            try:
+                resp = await _open(request, session, url, headers)
+            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+                _LOGGER.debug("Stream nicht erreichbar: %s", type(err).__name__)
+                if not rest or _gone(request):
+                    return fail(502, "Anbieter nicht erreichbar")
+            else:
+                if resp.status in (404, 410) or resp.status >= 500 and resp.status not in BUSY_STATUS:
+                    skip = True  # diese Quelle gibt es nicht (mehr); 401/403/belegt betreffen das ganze Konto
+                elif live and resp.status == 200 and not _is_playlist(resp) and allowed_target(str(resp.url), url):
+                    begin, skip = await _sniff(request, resp)
+                    if skip and on_placeholder is not None:
+                        on_placeholder(url)
+                    if skip and not rest and entry is not None:
+                        entry.error = PLACEHOLDER
+                else:
+                    skip = False
+                if not skip or not rest or _gone(request):
+                    break
+                resp.close()  # vor dem naechsten Versuch: viele Konten erlauben nur eine Verbindung
+            url, begin = rest.pop(0), b""
+            if entry is not None:
+                entry.skipped += 1
         if not allowed_target(str(resp.url), url):  # Weiterleitung des Anbieters ins Heimnetz
             _LOGGER.debug("Weiterleitung ins lokale Netz blockiert")
             return fail(502, "Weiterleitung blockiert")
@@ -323,7 +374,7 @@ async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, 
         await out.prepare(request)
         try:
             if live:
-                await _relay_live(request, session, url, headers, out, resp, entry)
+                await _relay_live(request, session, url, headers, out, resp, entry, begin)
             else:
                 part = Entry("", "HLS") if segment else entry
                 await _pump(request, out, resp, None, part)

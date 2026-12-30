@@ -653,15 +653,6 @@ _GENERIC_WORDS = {"serie", "serien", "series", "filme", "film", "movies", "movie
 _CAT_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 
 
-_AUDIO_WORDS = {"DE": "deutschem", "EN": "englischem", "ES": "spanischem", "FR": "französischem", "IT": "italienischem",
-                "TR": "türkischem", "PT": "portugiesischem", "NL": "niederländischem", "PL": "polnischem"}
-
-
-def audio_group(lang: str) -> str:
-    """Gruppe fuer Titel aus Kategorien anderer Sprachen, deren Datei eine Tonspur dieser Sprache hat."""
-    return f"Weitere mit {_AUDIO_WORDS[lang]} Ton" if lang in _AUDIO_WORDS else f"Weitere mit Tonspur {lang}"
-
-
 def generic_group(label: str, year: int | None = None) -> bool:
     """Allgemeine Film-/Serienkategorie ohne Dienst/Genre: "Serie", "Series", "Filme 1940/2024", "2020 & Old",
     "Filme 2025/2026", "New Release", "Italian Sub Eng". Jahrgaenge sind keine Gruppe - die Titel kommen zum Dienst."""
@@ -674,8 +665,7 @@ def generic_group(label: str, year: int | None = None) -> bool:
 def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, id_field: str,
               langs: list[str], hidden_groups: set[str], cat_ids: dict[str, int], prefix: str,
               services: dict[str, str] | None = None, year: int | None = None,
-              min_group: int = MIN_VOD_GROUP, audio: dict[str, list[str]] | None = None,
-              audio_langs: list[str] | None = None) -> dict[str, Any]:
+              min_group: int = MIN_VOD_GROUP) -> dict[str, Any]:
     """Filme (id_field="stream_id") oder Serien ("series_id"): nur Kategorien der gewaehlten Sprachen (eigene Auswahl,
     unabhaengig von den Live-Laendern), nach Dienst gebuendelt, Titel bereinigt, Doppelte (gleicher Titel und Jahr)
     nur einmal - in bester Qualitaet. "available": Titel je Sprache beim Anbieter (fuer die Auswahl im Panel).
@@ -683,9 +673,7 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
     "unresolved": solche Titel ohne Eintrag [(Schluessel, Titel ohne Jahr, Jahr, Sprache, Art)] fuer die naechste
     Abfrage. Sammelgruppen (4K, Bluray ...) verschwinden: Dienst laut TMDB, sonst "Filme"/"Serien".
     Gruppen je Sprache: Dienste, dann einheitliche Genres (VOD_GENRES), dann uebrige Anbieter-Kategorien, zuletzt
-    "Filme"/"Serien"; Gruppen unter `min_group` Titeln gehen in "Filme"/"Serien" auf.
-    audio: Titel anderer Sprachen mit gewuenschter Tonspur ("m:<ID>" -> Sprachen, siehe audio_check) kommen in eine eigene
-    Gruppe; None = Suche aus. "audio_rows": Titel, bei denen sich die Suche nach `audio_langs` lohnt."""
+    "Filme"/"Serien"; Gruppen unter `min_group` Titeln gehen in "Filme"/"Serien" auf."""
     langs = [str(x).upper() for x in dict.fromkeys(langs)]
     is_series = id_field == "series_id"
     generic, kind, svc_prefix = ("Serien", "tv", "") if is_series else ("Filme", "movie", "m|")
@@ -749,36 +737,13 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
                 label, r = f"{lang} | {group}", rank
             best[key] = (s, it, label, r)
 
-    # Titel anderer Sprachen: nur, was es in der gesuchten Sprache nicht ohnehin schon gibt
-    audio_rows: list[tuple[str, str, str, str]] = []
-    want = [x for x in audio_langs or [] if x in langs]
-    if audio is not None and want:
-        mark = "s:" if is_series else "m:"
-        have = set(best)
-        for pos, item in enumerate(items):
-            lang = cat_lang.get(str(item.get("category_id"))) if isinstance(item, dict) else None
-            if lang is None or lang in langs or not item.get(id_field):
-                continue
-            raw = str(item.get("name") or item.get("title") or "")
-            title = tidy_title(raw, item.get("year") or item.get("releaseDate") or item.get("releasedate"))
-            text = match_text(title) if title else ""
-            missing = [x for x in want if f"{x}|{text}" not in have] if text else []
-            if not missing:
-                continue
-            ident = f"{mark}{item[id_field]}"
-            audio_rows.append((ident, str(item.get("container_extension") or ""), lang, title))
-            for x in audio.get(ident, ()):
-                score = (-_tier(raw), pos)
-                if x in missing and ((old := best.get(f"{x}|{text}")) is None or score < old[0]):
-                    best[f"{x}|{text}"] = (score, {**item, "name": title}, f"{x} | {audio_group(x)}", NO_ORDER)
-
     def merge_small() -> None:
         sizes: dict[str, int] = {}
         for _, _, label, _ in best.values():
             sizes[label] = sizes.get(label, 0) + 1
         for key, (s, item, label, rank) in list(best.items()):
             lang, group = label.split(" | ", 1)
-            if group not in (generic, COLLECTION, audio_group(lang)) and sizes[label] < min_group:
+            if group not in (generic, COLLECTION) and sizes[label] < min_group:
                 best[key] = (s, item, f"{lang} | {generic}", GENERIC_RANK)
 
     merge_small()  # vor TMDB: deren Titel bekommen so auch einen Dienst
@@ -817,6 +782,4 @@ def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, 
             item = {k: v for k, v in item.items() if k not in ("num", "category_ids")}
             out.append({**item, "num": n, "category_id": str(cid), "category_ids": [cid]})
     return {"categories": cats, "items": out, "preview": preview, "ids": {str(i.get(id_field)) for i in out},
-            "available": available, "samples": samples, "unresolved": unresolved, "audio_rows": audio_rows,
-            "audio_ids": {f"{'s:' if is_series else 'm:'}{i[id_field]}" for i in items
-                          if isinstance(i, dict) and i.get(id_field)} if audio is not None else set()}
+            "available": available, "samples": samples, "unresolved": unresolved}
