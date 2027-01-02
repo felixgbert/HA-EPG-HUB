@@ -34,7 +34,7 @@ Progress = Callable[..., None]
 MAX_SUGGEST = 30000
 # Stand der Zuordnungsregeln: erhoehen, wenn sich Zuordnungen aendern sollen. Der naechste Start rechnet dann alles neu,
 # sichert den bisherigen Stand (…_zuordnung_vorher.json) und haelt fest, was sich geaendert hat (…_korrekturen.json).
-MATCH_RULES = 2
+MATCH_RULES = 3
 # FAST-/Streaming-Dienste: dieselben Kanaele weltweit mit gleichem Programm (auslaendisches EPG bei exaktem Treffer)
 FAST_RE = re.compile(r"\b(?:prime(?: video)?|joyn|pluto(?: ?tv)?|samsung(?: tv plus)?|rakuten|roku|tubi|plex|xumo|"
                      r"freevee|lg channels|fast|wedo ?tv)\b")
@@ -426,9 +426,11 @@ def record_corrections(report_path: str, detail: dict[str, Any]) -> dict[str, An
     path = _aux_path(report_path, "korrekturen")
     known = _load(path)
     if known.get("rules") == MATCH_RULES:
-        return known
+        return known if "items" in known else {}
     old_report = _load(report_path)
     if not old_report.get("channels") or old_report.get("match_rules") == MATCH_RULES:
+        # nichts zu vergleichen (Neuinstallation): merken, sonst laedt jeder Lauf den grossen alten Report ganz ein
+        _store(path, {"rules": MATCH_RULES})
         return {}
     old, new = _links(old_report), _links(detail)
     del old_report

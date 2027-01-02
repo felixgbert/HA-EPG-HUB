@@ -30,6 +30,10 @@ Unter den verbliebenen Kandidaten entscheidet die Mehrheit anhand der Sendungen.
 
 **Streaming-Kanäle** (Prime, Joyn, Pluto …) dürfen bei genau gleichem Namen das EPG eines anderen Landes nutzen, weil dort meist dasselbe läuft.
 
+**Zeitversetzte Sender** („E4 +1“, „ATV +6H“): Zuerst zählt ein eigenes EPG unter genau diesem Namen. Gibt es keins, gilt das des Hauptsenders, um den Versatz später. Trägt der Sender die EPG-ID des Hauptsenders, wird sie nicht als seine eigene gewertet; eine ID, die den Versatz selbst nennt (`E4plus1.uk`), schon. Ohne Leerzeichen („E4+1“) gilt das nur für britische und irische Sender, weil „1+1“ anderswo ein Name ist. Russische Fassungen („+2“, „+7“) werden nicht verschoben.
+
+**Falsche Zeitzone:** Zeigt eine Quelle dasselbe Programm um ein oder zwei Stunden verschoben, bestätigt sie den Sender, liefert aber kein EPG. Welche Zeit stimmt, sagt die Mehrheit der Quellen, bei Gleichstand die mit der höheren Priorität.
+
 ## Umstellung auf neue Regeln
 
 Zuordnungen werden bei jedem Lauf neu berechnet, nie von Hand umgeschrieben. Ändern sich die Regeln (`MATCH_RULES` in `engine.py`), passiert beim nächsten Start:

@@ -46,6 +46,7 @@ const REASON = {
   placeholder: "Nur Platzhalter", copy: "Kopiertes Programm", foreign: "Gleiches Programm, anderes Land",
   foreign_only: "Nur in anderem Land – vermutlich anderes Programm",
   detail: "Gleiches Programm, andere Quelle ausführlicher",
+  zone: "Gleiches Programm, aber um Stunden verschoben (falsche Zeitzone)",
   fuzzy: "Nur ähnlicher Name – genauer Treffer vorhanden",
   variant: "Nur Namensvariante – genauer Treffer vorhanden",
 };

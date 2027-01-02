@@ -90,7 +90,7 @@ def _base(request: web.Request) -> tuple[str, str, int]:
 
 def _base_url(request: web.Request) -> str:
     scheme, host, port = _base(request)
-    return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}"  # IPv6 nur in Klammern gueltig
 
 
 def logo_url(base: str, s: dict[str, Any]) -> str:
@@ -171,7 +171,7 @@ class PlayerApiView(_Base):
             stream = lu.live_by_id.get(int(q["stream_id"])) if _NUM_RE.match(q.get("stream_id", "")) else None
             if stream is None:
                 return _json({"epg_listings": []})
-            extra = {"limit": q["limit"]} if _NUM_RE.match(q.get("limit", "")) else {}
+            extra = {"limit": q["limit"]} if _NUM_RE.match(q.get("limit", "")) and int(q["limit"]) else {}
             # das zugeordnete EPG kennt nur Home Assistant - der Anbieter liefert hoechstens sein eigenes
             local = await lu.short_epg(stream, None if action == "get_simple_data_table"
                                        else min(int(extra.get("limit") or 4), 100))
@@ -243,8 +243,7 @@ class M3uView(_Base):
         if lu is None:
             return web.Response(status=401, headers=_HEADERS)
         ext = "m3u8" if q.get("output") in ("m3u8", "hls") else "ts"
-        scheme, host, port = _base(request)
-        base = f"{scheme}://{host}:{port}"
+        base = _base_url(request)
         creds = f"{quote(lu.username, safe='')}/{quote(lu.password, safe='')}"
 
         def build() -> str:

@@ -22,7 +22,7 @@ from .lineup_rules import (
     EVENT_CAT_DROP, EVENTS_PREFIX, GENRE_FALLBACK, GENRE_SHARED, GENRE_WORDS, GENRES, OLD_GENRES, REGIONS, REPLAY_RE,
     TOP_COUNT, TOP_MORE,
 )
-from .matcher import _rest_tokens, classify, country_hint, split_prefix
+from .matcher import _rest_tokens, classify, country_hint, normalize, split_prefix
 from .quality import RANK, claimed
 from .rights import family, rank as rights_rank
 
@@ -364,6 +364,31 @@ def merge_old_genres(cfg: dict[str, Any]) -> None:
     cfg["hidden_groups"] = [x for x in cfg.get("hidden_groups") or [] if fix(x) == x]
     cfg["drop_genres"] = [g for g in cfg.get("drop_genres") or [] if g not in OLD_GENRES]
 
+def _out_finder(rows: dict[str, str], run_names: dict[str, str] | None):
+    """-> Funktion Kanal -> EPG-Kanal-ID aus dem letzten Lauf. Die Senderliste kommt stuendlich, das EPG nur alle paar
+    Stunden: Hat der Anbieter eine Stream-ID inzwischen an einen anderen Sender vergeben, gehoert deren EPG nicht mehr
+    dazu (lieber keins als das falsche). Nennt der Name sein Land selbst und kannte der letzte Lauf genau diesen Namen
+    unter einer anderen Stream-ID, gilt dessen EPG - so verliert ein umgezogener Sender es nicht bis zum naechsten Lauf."""
+    if not run_names:
+        return lambda ch: rows.get(str(ch.get("id")), "")
+    by_name: dict[str, set[str]] = {}
+
+    def find(ch: dict[str, Any]) -> str:
+        sid, name = str(ch.get("id")), ch.get("name") or ""
+        was = run_names.get(sid)
+        if was == name or (was is None and sid in rows) or (was is not None and (normalize(was), split_prefix(was)[0]) ==
+                           (normalize(name), split_prefix(name)[0])):
+            return rows.get(sid, "")
+        if not split_prefix(name)[0]:
+            return ""
+        if not by_name:
+            for other, n in run_names.items():
+                by_name.setdefault(n, set()).add(rows.get(other, ""))
+        outs = by_name.get(name, set())
+        return next(iter(outs)) if len(outs) == 1 else ""
+    return find
+
+
 def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, rows: dict[str, str],
                epg_has: set[str], quality: dict[str, dict[str, Any]], cfg: dict[str, Any], ids: dict[str, int],
                cat_ids: dict[str, int], counts: dict[str, dict[str, int]] | None = None,
@@ -405,6 +430,8 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
     spare: dict[str, list[dict[str, Any]]] = {}
     with_event: set[str] = set()
     idle_ids: set[int] = set()
+
+    out_of = _out_finder(rows, run_names)
 
     def _all_channels():
         yield from channels
@@ -533,7 +560,8 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         auto_label = f"{cc_label(cc)} | {group}"
         label = moves.get(key) or auto_label
         label = group_names.get(label, label)
-        outs = [rows.get(str(s.get("id")), "") for s in srcs]
+        # Event-Slots behalten ihre Stream-ID und wechseln nur den Namen (wird unten geprueft)
+        outs = [rows.get(str(s.get("id")), "") if entry["kind"] == "event" else out_of(s) for s in srcs]
         epg = next((o for o in outs if o and o in epg_has), next((o for o in outs if o), ""))
         has_epg = epg in epg_has
         if entry["kind"] == "event" and now is not None and not entry["fixed"] and not (

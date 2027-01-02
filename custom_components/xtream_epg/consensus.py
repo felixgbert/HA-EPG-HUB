@@ -22,8 +22,8 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 
 from .matcher import RANK, Cand, Group
-from .scan import ChannelFilter, Utf8Reader, scan_programmes, tag_times, title_of
-from .xmltv import READ_ERRORS, open_xml, parse_time
+from .scan import ChannelFilter, Utf8Reader, scan_programmes, title_of
+from .xmltv import READ_ERRORS, open_xml, timed
 
 _LOGGER = logging.getLogger(__name__)
 MAX_VOTERS = 5  # stimmberechtigte Quellen je Kanal (ungerade: kein Gleichstand zwischen zwei Lagern)
@@ -124,12 +124,8 @@ def probe_sources(
                 def read_progress(n: int, step=step, label=label, fh=fh, size=size) -> None:
                     seen[0] = n
                     prog("probe", (step + min(fh.position() / size, 1.0)) / len(todo), label, {"scanned": scanned + n})
-                for cid, tag, block in scan_programmes(fh, ChannelFilter(ids), read_progress):
-                    start_b, stop_b = tag_times(tag)
-                    start = parse_time(start_b.decode("ascii", "replace")) if start_b else None
-                    stop = parse_time(stop_b.decode("ascii", "replace")) if stop_b else None
-                    end = stop or start
-                    if start is None or start >= hi or end <= keep_lo:
+                for cid, _tag, block, start, end in timed(scan_programmes(fh, ChannelFilter(ids), read_progress)):
+                    if start >= hi or end <= keep_lo:
                         continue  # ausserhalb des Zeitfensters: weder Probe noch Arbeitsdatei
                     if slim is not None:
                         slim.add(block)
@@ -298,12 +294,21 @@ def agreement(a: list[tuple[int, str]], b: list[tuple[int, str]], titles_only: b
     return score
 
 
+def _need(a: list, b: list) -> int:
+    return min(2, len(a), len(b))  # bei 3 Sendungen: mind. 2 Titel-Treffer (oder 1 Titel + 2 Zeiten)
+
+
+def same_times(a: list[tuple[int, str]], b: list[tuple[int, str]]) -> bool:
+    """Wie agree, aber ohne Nachsicht bei falscher Zeitzone."""
+    return bool(a and b) and any(agreement(x, y) >= _need(a, b) for x, y in ((a[:SHOWN], b), (b[:SHOWN], a)))
+
+
 def agree(a: list[tuple[int, str]], b: list[tuple[int, str]]) -> bool:
     """a/b: die naechsten Sendungen (bis UPCOMING). Verglichen werden die ersten SHOWN der einen Seite mit allen
     der anderen - so stoeren doppelte/zusaetzliche Eintraege (12:49 + 12:53 'Bob Esponja') nicht."""
     if not a or not b:
         return False
-    need = min(2, len(a), len(b))  # bei 3 Sendungen: mind. 2 Titel-Treffer (oder 1 Titel + 2 Zeiten)
+    need = _need(a, b)
     for x, y in ((a[:SHOWN], b), (b[:SHOWN], a)):
         if agreement(x, y) >= need:
             return True
@@ -347,6 +352,23 @@ def international(members: list[Cand]) -> bool:
     """Liefern mindestens zwei Laender zur selben Zeit dasselbe Programm ("CNN International" UK + US), ist es ein
     internationaler Sender - dann passt auch das EPG eines anderen Landes."""
     return len({c.country for c in members if c.country}) >= MIN_COUNTRIES
+
+
+def wrong_zone(members: list[Cand], probes: dict[tuple[int, str], Probe], votes: Callable[[list[Cand]], int]) -> list[Cand]:
+    """Kandidaten mit demselben Programm, aber um volle Stunden verschoben (Quelle mit falscher Zeitzone). Sie bestaetigen
+    den Sender, duerfen aber weder das EPG liefern noch Luecken fuellen. Welche Zeit stimmt, sagt die Mehrheit der
+    unabhaengigen Quellen, bei Gleichstand die Quelle mit der hoechsten Prioritaet."""
+    camps: list[list[Cand]] = []
+    ups = {c.key: probes[c.key].upcoming(UPCOMING) for c in members}
+    for c in members:
+        hits = [camp for camp in camps if any(same_times(ups[c.key], ups[o.key]) for o in camp)]
+        camps = [camp for camp in camps if camp not in hits] + [[c, *(o for camp in hits for o in camp)]]
+    if len(camps) < 2:
+        return []
+    main = max(camps, key=lambda camp: (any(c.method == "override" for c in camp), votes(camp),
+                                        -min(c.source_idx for c in camp)))
+    return [c for camp in camps if camp is not main and any(agree(ups[a.key], ups[b.key]) for a in camp for b in main)
+            for c in camp]
 
 
 @dataclass
@@ -500,6 +522,10 @@ def _finish(group: Group, cands: list[Cand], probes: dict[tuple[int, str], Probe
         return Decision([], rejected, "foreign", (0, 0))
     usable = domestic or (winner if international(winner) else exact)
     rejected += [(c, "foreign") for c in winner if c not in usable]
+    late = wrong_zone(usable, probes, votes) if len(usable) > 1 else []
+    if late:
+        rejected += [(c, "zone") for c in late]
+        usable = [c for c in usable if c not in late]
     chosen: list[Cand] = []
     for si in sorted({c.source_idx for c in usable}):
         pick = best_of([c for c in usable if c.source_idx == si])

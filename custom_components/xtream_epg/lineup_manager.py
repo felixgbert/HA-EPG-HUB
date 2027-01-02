@@ -594,8 +594,8 @@ class Lineup:
         now = dt_util.utcnow()
         todo = []
         for key, entry in list(self.logo_map.items()):
-            if entry.get("f"):
-                continue
+            if entry.get("f") and not (entry.get("m") and entry.get("c")):
+                continue  # fertig; ein Kuerzel nur, solange es gar keine Logo-Adresse gibt
             tried = dt_util.parse_datetime(str(entry.get("t") or ""))
             if tried is None or now - tried >= LOGO_RETRY:
                 todo.append((key, entry))
@@ -626,9 +626,10 @@ class Lineup:
             async def one(entry: dict[str, Any]) -> None:
                 nonlocal done
                 async with sem:
+                    before = entry.get("f")
                     entry["f"] = await self._fetch_logo(entry)
                     entry["t"] = dt_util.utcnow().isoformat(timespec="seconds")
-                    done += bool(entry["f"])
+                    done += bool(entry["f"]) and entry["f"] != before  # Kuerzel unveraendert: kein neuer Bau
 
             await asyncio.gather(*(one(e) for _, e in todo))
             await self._hass.async_add_executor_job(_write, self.logo_map_path, dict(self.logo_map))
@@ -697,6 +698,7 @@ class Lineup:
     async def _fetch_logo(self, entry: dict[str, Any]) -> str | None:
         """Erste ladbare Kandidaten-Adresse rendern; ohne jeden Treffer ein Kuerzel-Logo."""
         style = entry.get("s") or "tile"
+        entry.pop("m", None)
         for url in entry.get("c") or []:
             name = logos.file_name(url, style)
             path = os.path.join(self.logo_dir, name)

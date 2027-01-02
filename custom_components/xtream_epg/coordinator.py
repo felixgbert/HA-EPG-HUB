@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import issue_registry as ir
@@ -59,6 +59,8 @@ PROVIDER_ID = "provider"
 RETRY_DELAYS = (5, 30)  # Sekunden vor dem 2. und 3. Download-Versuch (nur bei voruebergehenden Fehlern)
 FAILURES_FOR_ISSUE = 3  # so viele fehlgeschlagene Laeufe in Folge -> Hinweis unter Einstellungen -> Reparaturen
 STALE_TEMP_SECONDS = 3600  # verwaiste Temp-Dateien (Absturz waehrend eines Laufs) nach 1 h loeschen
+# nach einem gescheiterten Lauf frueher erneut versuchen als erst nach dem ganzen Intervall (12 h); danach wieder normal
+RETRY_RUNS = (timedelta(minutes=15), timedelta(hours=1), timedelta(hours=3))
 PARALLEL_DOWNLOADS = 4  # Quellen gleichzeitig laden
 LIGHT_INTERVAL = timedelta(hours=1)  # stuendlicher Abgleich der Senderliste (nur Playlist, kein EPG-Lauf)
 
@@ -140,6 +142,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._stage_times: dict[str, float] = {}
         self._dl: dict[int, float] = {}  # laufende Downloads: Quelle -> Anteil
         self._unsub_hourly: CALLBACK_TYPE | None = None
+        self._unsub_retry: CALLBACK_TYPE | None = None  # vorgezogener neuer Versuch nach einem Fehlschlag
         self.auto: dict[str, Any] = autosources.empty_state()  # automatische EPG-Quellen (Tests, Sperren, Log)
         self.shrink: dict[str, Any] = {}  # Schutz vor Teil-Listen (shrink_guard)
         self.light: dict[str, Any] = {}  # letzter stuendlicher Abgleich der Senderliste (Debug-Report)
@@ -312,6 +315,33 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._unsub_hourly:
             self._unsub_hourly()
             self._unsub_hourly = None
+        self._cancel_retry()
+
+    @callback
+    def _cancel_retry(self) -> None:
+        if self._unsub_retry:
+            self._unsub_retry()
+            self._unsub_retry = None
+
+    @callback
+    def _schedule_retry(self, rejected: bool) -> None:
+        """Neuer Versuch nach einem Fehlschlag. Abgelehnte Anmeldung: Home Assistant plant danach selbst keinen Lauf
+        mehr - ohne diesen Versuch bliebe das EPG auch nach einer Verlaengerung des Abos stehen."""
+        self._cancel_retry()
+        interval = self.update_interval or timedelta(hours=DEFAULT_INTERVAL_HOURS)
+        if rejected:
+            delay = interval
+        elif self._failures <= len(RETRY_RUNS) and RETRY_RUNS[self._failures - 1] < interval:
+            delay = RETRY_RUNS[self._failures - 1]
+        else:
+            return  # der regulaere Lauf kommt frueher
+
+        @callback
+        def _again(_now: Any) -> None:
+            self._unsub_retry = None
+            self.trigger_refresh()
+
+        self._unsub_retry = async_call_later(self.hass, delay, _again)
 
     def resume(self) -> None:
         """Entladen ist fehlgeschlagen - Coordinator bleibt aktiv."""
@@ -662,12 +692,13 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._run, self._now, self._stage_times = {}, {}, {}
             self._t_run = self._t_stage = time.monotonic()
             self._fresh_channels = False
+            self._cancel_retry()
             try:
                 result = await self._build()
             except (UpdateFailed, ConfigEntryAuthFailed) as err:
                 if not self._cancel.is_set():  # Abbruch durch Reload: letzten echten Report behalten
                     await self.hass.async_add_executor_job(self._write_failure_debug, str(err) or type(err).__name__)
-                    self._note_failure(str(err) or type(err).__name__)
+                    self._note_failure(str(err) or type(err).__name__, rejected=isinstance(err, ConfigEntryAuthFailed))
                     self._lineup_after_failure()
                 raise
             except Exception as err:  # noqa: BLE001 - unerwarteter Fehler: trotzdem Debug-Report schreiben
@@ -681,6 +712,8 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise UpdateFailed(msg) from err
             else:
                 self._failures = 0
+                for flow in list(self.config_entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})):
+                    self.hass.config_entries.flow.async_abort(flow["flow_id"])  # Zugang geht wieder: Nachfrage erledigt
                 ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
                 return result
             finally:
@@ -719,9 +752,10 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return f"build_failed_{self.config_entry.entry_id}"
 
     @callback
-    def _note_failure(self, error: str) -> None:
+    def _note_failure(self, error: str, rejected: bool = False) -> None:
         """Nach mehreren Fehlschlaegen in Folge einen Hinweis unter Einstellungen -> Reparaturen anlegen."""
         self._failures += 1
+        self._schedule_retry(rejected)
         if self._failures >= FAILURES_FOR_ISSUE:
             ir.async_create_issue(
                 self.hass, DOMAIN, self.issue_id, is_fixable=False, severity=ir.IssueSeverity.ERROR,
@@ -778,9 +812,9 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self.fetch_account()
         try:
             await self._fetch_channels()
-        except XtreamAuthError as err:
-            raise ConfigEntryAuthFailed from err
         except XtreamError as err:
+            if isinstance(err, XtreamAuthError) and await self._login_rejected(err):
+                raise ConfigEntryAuthFailed("Der Anbieter lehnt die Zugangsdaten ab") from None
             if not self.channels:
                 raise UpdateFailed(f"Playlist nicht abrufbar: {describe_error(err)}") from None
             _LOGGER.warning("Playlist nicht abrufbar (%s) - nutze gespeicherte Kanalliste", describe_error(err))
@@ -795,6 +829,17 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         finally:
             if fixtures_task is not None and not fixtures_task.done():
                 fixtures_task.cancel()
+
+    async def _login_rejected(self, err: XtreamAuthError) -> bool:
+        """Sind wirklich die Zugangsdaten abgelehnt? Ein 403 auf die Senderliste allein (VPN-Adresse gesperrt, zu viele
+        Abfragen) ist voruebergehend: dann laeuft das EPG mit der gespeicherten Senderliste weiter."""
+        try:
+            await self.client.authenticate()
+        except XtreamAuthError as login:
+            return login.definite
+        except XtreamError:
+            pass  # Anmeldung gerade nicht pruefbar: nicht als abgelehnt werten
+        return False
 
     def _auto_sources(self, stats: dict[str, Any]) -> None:
         """Nach einem erfolgreichen Lauf: Testquellen bewerten, neue fuer die groessten Luecken eintragen

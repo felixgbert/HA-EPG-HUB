@@ -9,7 +9,6 @@ statt den Anbieter zu fragen - der kennt das zugeordnete EPG nicht.
 from __future__ import annotations
 
 import base64
-import gzip
 import json
 import os
 import uuid
@@ -21,7 +20,8 @@ from xml.sax.saxutils import escape, quoteattr
 from defusedxml import ElementTree as DET
 
 from .scan import ChannelFilter, Utf8Reader, scan_programmes, tag_times
-from .xmltv import GZIP_LEVEL, _xmltv_time, open_xml, parse_time, xml_text
+from .util import dump_json
+from .xmltv import _DualWriter, _xmltv_time, open_xml, parse_time, xml_text
 
 _HEAD = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Xtream IPTV Hub (Playlist)">\n'
 DESC_MAX = 2000
@@ -55,13 +55,12 @@ def write(src: str, dst: str, channels: list[tuple[str, str, str]],
     suffix = f".{uuid.uuid4().hex[:8]}.tmp"
     tmp, gz_tmp = dst + suffix, dst + ".gz" + suffix
     try:
-        with open(tmp, "wb") as raw, gzip.open(gz_tmp, "wb", compresslevel=GZIP_LEVEL) as gz:
+        with _DualWriter(tmp, gz_tmp) as both:
             pos = 0
 
             def out(data: bytes) -> None:
                 nonlocal pos
-                raw.write(data)
-                gz.write(data)
+                both.write(data)
                 pos += len(data)
 
             out(_HEAD)
@@ -102,7 +101,7 @@ def write(src: str, dst: str, channels: list[tuple[str, str, str]],
 def write_index(path: str, index: Index) -> None:
     tmp = f"{path}.{uuid.uuid4().hex[:8]}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({k: v.tolist() for k, v in index.items()}, fh, separators=(",", ":"))
+        dump_json({k: v.tolist() for k, v in index.items()}, fh)
     os.replace(tmp, path)
 
 
@@ -140,6 +139,8 @@ def listings(path: str, flat: array, *, now: float, limit: int | None, epg_id: s
                 elem = DET.fromstring(fh.read(length))
             except Exception:  # noqa: BLE001 - Datei wurde zwischendurch neu geschrieben
                 continue
+            if (elem.get("channel") or "").strip().lower() != xml_text(epg_id).strip().lower():
+                continue  # Datei gerade ersetzt, der Index zeigt noch auf die alte: nie das Programm eines anderen
             title = (elem.findtext("title") or "").strip()
             desc = (elem.findtext("desc") or "").strip()[:DESC_MAX]
             s_local = datetime.fromtimestamp(start, tz or timezone.utc)

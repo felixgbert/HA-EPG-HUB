@@ -558,6 +558,7 @@ _HOME_LANG = {"de": "de", "at": "de", "ch": "de", "uk": "en", "us": "en", "ie": 
 # Zeitversetzte Sender: "ATV 4K +6H", "TMC +1 HEVC", "E4 (+1)". Russische "+2/+4/+7" sind Orbit-Fassungen fuer
 # oestliche Zeitzonen (also FRUEHER) - dort wird nichts verschoben.
 _SHIFT_RE = re.compile(r"(?:^|\s)\(?\+\s?(\d{1,2})\s?(?:h|hr|hrs|hours?|std)?\)?(?=\s|$)", re.I)
+_ID_SHIFT_RE = re.compile(r"(?:\+|plus)[ ._-]?\d|time ?shift|\dh(?:\.|$)", re.I)  # ID nennt die Verschiebung selbst
 _NO_SHIFT_COUNTRIES = frozenset({"ru", "ua", "by", "kz", "am", "ge", "az"})
 
 
@@ -569,9 +570,11 @@ def timeshift(name: str, hint: str | None = None) -> tuple[int, str]:
     m = None
     for m in _SHIFT_RE.finditer(rest):
         pass  # letzter Treffer: "1+1 +2" -> +2
+    if m is None and hint in ("uk", "ie"):  # dort auch ohne Leerzeichen: "E4+1", "Film4+1" (anderswo Teil des Namens: "1+1")
+        m = re.search(r"(?<=\w)\+()1(?=\s|$)", rest)
     if m is None:
         return 0, name
-    hours = int(m.group(1))
+    hours = int(m.group(1) or 1)
     base = (rest[:m.start()] + " " + rest[m.end():]).strip()
     if not (1 <= hours <= 12 or hours == 24) or not any(not t.isdigit() for t in _rest_tokens(base)):
         return 0, name
@@ -751,6 +754,8 @@ def find_candidates(
     order: list[Group] = []
     assign: list[int] = []
     members: dict[int, list[tuple]] = defaultdict(list)  # Gruppe -> [(keys, key, epg_l, override, hint, name)]
+    base_id: dict[int, str] = {}  # Gruppe -> ID des Hauptsenders, die der Anbieter dem zeitversetzten Sender gibt
+    id_keys = _names_by_id(channels, kinds)
     req_of: dict[int, dict[str, str]] = defaultdict(dict)  # Gruppe -> {Schluessel ohne Laenderkuerzel: Land}
 
     # Phase 1: Gruppen
@@ -770,6 +775,9 @@ def find_candidates(
         if epg_l and kind == "channel" and epg_l not in overrides and (
                 _id_conflict(key, epg_l, hint) or _id_of_other_country(keys, epg_l, hint, sources)):
             epg_raw = epg_l = ""  # "SPORT1+" mit ID "Sport1.de", "BUNDESLIGA 3" mit "Bundesliga2.de"
+        main_id = ""
+        if epg_l and kind == "channel" and epg_l not in overrides and _id_of_main_channel(ch.name, epg_l, hint, id_keys):
+            main_id, epg_raw, epg_l = epg_l, "", ""  # "E4 +1" mit ID "E4.uk": dessen Programm laeuft eine Stunde spaeter
         if "." in epg_l:
             keys += [k for k in name_keys(epg_l.rsplit(".", 1)[0]) if k not in keys]
         keys += [k for k in callsign_keys(ch.name) if k not in keys]  # US-Lokalsender
@@ -783,6 +791,8 @@ def find_candidates(
             gi = groups[gkey] = len(order)
             order.append(Group(epg_id=epg_raw if kind != "header" else "", kind=kind))
         grp = order[gi]
+        if main_id:
+            base_id.setdefault(gi, main_id)
         assign.append(gi)
         grp.stream_ids.append(ch.stream_id)
         grp.members.append((ci, ch.name))
@@ -815,6 +825,9 @@ def find_candidates(
         feeds = set(_FEED_RE.findall(" ".join(m[5] for m in mem).lower()))
         tags = {t.lower() for m in mem for t in _LANG_TAG_RE.findall(m[5])} - {_HOME_LANG.get(hint or "", "")}
         uhd = any(_UHD_RE.search(m[5]) for m in mem)
+        # Zeitversetzter Sender ("ATV 4K +6H") ohne eigenes EPG: EPG des Hauptsenders, spaeter verschoben (siehe unten)
+        shift, base = timeshift(mem[0][5], hint) if not grp.epg_id else (0, "")
+        base_keys = name_keys(base) if shift else []
 
         def search(keys: list[str], key: str, epg_l: str, ov: str | None, weak: set[str] = frozenset()) -> None:
             for s in sources:
@@ -824,6 +837,9 @@ def find_candidates(
                     cc = s.countries.get(cid, "") or s.default_country
                     country = cand_country(cid, cc)
                     if method in ("name", "variant", "fuzzy"):
+                        if s.provider and base_keys and key not in base_keys and (
+                                cid.lower() == base_id.get(gi) or _id_key(cid.lower()) in base_keys):
+                            return  # Anbieter-EPG: "E4 +1" steht dort unter der ID des Hauptsenders (unverschoben)
                         if s.provider and (cid.lower() in junk or cid.lower() in JUNK_EPG_IDS
                                            or id_names_other_channel(key, cid.lower(), sources)):
                             return  # Anbieter-EPG: Sendername unter fremder oder leerer ID ("TS", "SkySport1.de")
@@ -880,18 +896,39 @@ def find_candidates(
             if sig not in done:  # gleichnamige Kanaele (HD/FHD/RAW-Varianten) nur einmal suchen
                 done.add(sig)
                 search(keys, key, epg_l, ov, weak)
-        # Zeitversetzter Sender ohne eigenes EPG ("ATV 4K +6H"): EPG des Hauptsenders, spaeter verschoben.
-        # Nur ohne Anbieter-ID - eine ID teilt sich der Kanal sonst mit dem Hauptsender (gleiche Gruppe).
-        if not grp.cands and not grp.epg_id and not grp.override:
-            shift, base = timeshift(mem[0][5], hint)
-            base_keys = name_keys(base) if shift else []
-            if base_keys:
-                search(base_keys, base_keys[0], "", None)
-                if grp.cands:
-                    grp.shift = shift
+        if base_keys and not grp.cands and not grp.override:
+            search(base_keys, base_keys[0], base_id.get(gi, ""), None)
+            if grp.cands:
+                grp.shift = shift
         if not hint and not grp.fast:
             _mark_ambiguous(grp)
     return order, assign
+
+
+def _id_key(epg_l: str) -> str:
+    keys = name_keys(epg_l.rsplit(".", 1)[0] if "." in epg_l else epg_l)
+    return keys[0] if keys else ""
+
+
+def _names_by_id(channels: list[ProviderChannel], kinds: list[str] | None) -> set[tuple[str, str]]:
+    """(Anbieter-ID, Namensschluessel) aller IDs, die auch ein Sender mit "+" im Namen traegt (Kandidaten fuer Zeitversatz)."""
+    ids = {clean_epg_id(ch.epg_id).lower() for ch in channels if ch.epg_id and "+" in ch.name}
+    ids.discard("")
+    return {(epg_l, normalize(ch.name)) for ci, ch in enumerate(channels)
+            if ids and (not kinds or kinds[ci] == "channel") and (epg_l := clean_epg_id(ch.epg_id).lower()) in ids}
+
+
+def _id_of_main_channel(name: str, epg_l: str, hint: str | None, id_keys: set[tuple[str, str]]) -> bool:
+    """Traegt ein zeitversetzter Sender ("UK: E4 +1") die ID seines Hauptsenders? Sicher nur, wenn die ID genau den
+    Namen ohne Verschiebung nennt ("E4.uk") oder der Hauptsender dieselbe ID hat. IDs, die die Verschiebung selbst
+    nennen ("E4plus1.uk"), bleiben."""
+    if "+" not in name:
+        return False
+    shift, base = timeshift(name, hint)
+    if not shift:
+        return False
+    key = normalize(base)
+    return bool(key) and not _ID_SHIFT_RE.search(epg_l) and (_id_key(epg_l) == key or (epg_l, key) in id_keys)
 
 
 def _id_conflict(key: str, epg_l: str, hint: str | None) -> bool:

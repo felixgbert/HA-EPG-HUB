@@ -9,7 +9,8 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.xtream_epg.const import DOMAIN, OPT_EVENT_EPG, OPT_SOURCES, OPT_SPORTS
 
@@ -646,3 +647,66 @@ async def test_still_picture_source_moves_to_the_end(hass: HomeAssistant, aiocli
     assert "Standbild" in coord.quality.all_results()["1"]["err"]
     await coord.lineup.async_rebuild()
     assert coord.lineup.live_by_id  # bleibt in der Playlist, auch wenn es die einzige Quelle ist
+
+
+# ---------- Ausfaelle beim Anbieter ----------
+def _provider_answers(aioclient_mock, login, lists: int) -> None:
+    aioclient_mock.clear_requests()
+    q = {"username": "user", "password": "secret"}
+    aioclient_mock.get(API, params={**q, "action": "get_live_streams"}, status=lists)
+    aioclient_mock.get(API, params={**q, "action": "get_live_categories"}, status=lists)
+    aioclient_mock.get(API, params=q, **login)
+    aioclient_mock.get(XMLTV, text=_xmltv())
+
+
+@pytest.mark.parametrize("login", [{"json": {"user_info": {"auth": 1}}}, {"status": 403}, {"status": 500}])
+async def test_temporary_403_keeps_running_with_saved_channels(hass: HomeAssistant, aioclient_mock, login) -> None:
+    """403 auf die Senderliste (VPN-Adresse gesperrt): kein Login-Fehler - sonst plant HA nie wieder einen Lauf."""
+    coord = _coord(hass, await _setup(hass, aioclient_mock))
+    _provider_answers(aioclient_mock, login, 403)
+    await coord.async_refresh()
+    assert coord.last_update_success and coord.data["with_epg"] == 1
+    assert not hass.config_entries.flow.async_progress()
+    assert coord._unsub_refresh is not None  # noqa: SLF001 - naechster Lauf geplant
+
+
+async def test_rejected_login_asks_and_recovers_by_itself(hass: HomeAssistant, aioclient_mock) -> None:
+    coord = _coord(hass, await _setup(hass, aioclient_mock))
+    _provider_answers(aioclient_mock, {"json": {"user_info": {"auth": 0}}}, 403)
+    await coord.async_refresh()
+    await hass.async_block_till_done()
+    assert not coord.last_update_success
+    assert [f["context"]["source"] for f in hass.config_entries.flow.async_progress()] == ["reauth"]
+    aioclient_mock.clear_requests()  # Abo verlaengert: der geplante Versuch laeuft ohne Zutun
+    _mock_provider(aioclient_mock)
+    async_fire_time_changed(hass, dt_util.utcnow() + coord.update_interval + timedelta(minutes=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coord.last_update_success and not hass.config_entries.flow.async_progress()
+
+
+async def test_failed_run_is_retried_early(hass: HomeAssistant, aioclient_mock) -> None:
+    coord = _coord(hass, await _setup(hass, aioclient_mock))
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(API, status=500)
+    coord.channels = []
+    await coord.async_refresh()
+    assert not coord.last_update_success
+    aioclient_mock.clear_requests()
+    _mock_provider(aioclient_mock)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))  # nicht erst nach 12 Stunden
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coord.last_update_success and coord._unsub_retry is None  # noqa: SLF001
+
+
+async def test_letter_logo_is_replaced_once_the_real_one_loads(hass: HomeAssistant, aioclient_mock) -> None:
+    lu = _coord(hass, await _setup(hass, aioclient_mock)).lineup
+    old = (dt_util.utcnow() - timedelta(days=4)).isoformat()
+    entry = {"c": ["https://logos.example/a.png"], "s": "tile", "n": "RTL", "f": "kuerzel.png", "m": True, "t": old}
+    lu.logo_map = {"a": entry, "b": {**entry, "t": dt_util.utcnow().isoformat()}, "c": {**entry, "c": []},
+                   "d": {**entry, "m": False}}
+    assert [k for k, _ in lu._logo_todo()] == ["a"]  # noqa: SLF001 - frisch versucht, ohne Adresse oder fertig: nicht
+    with patch.object(lu, "_get", return_value=b"x"), \
+            patch("custom_components.xtream_epg.lineup_manager.logos.render", return_value=b"png"), \
+            patch("custom_components.xtream_epg.lineup_manager._write_bytes"):
+        name = await lu._fetch_logo(entry)  # noqa: SLF001
+    assert name != "kuerzel.png" and "m" not in entry

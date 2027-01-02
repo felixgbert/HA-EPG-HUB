@@ -21,7 +21,12 @@ class XtreamError(Exception):
 
 
 class XtreamAuthError(XtreamError):
-    """Credentials rejected."""
+    """Anbieter verweigert den Zugriff. `definite`: die Zugangsdaten selbst sind abgelehnt (auth=0 oder HTTP 401) -
+    ein 403 kommt dagegen auch von einer voruebergehenden Sperre (VPN-Adresse, zu viele Abfragen)."""
+
+    def __init__(self, message: str, definite: bool = False) -> None:
+        super().__init__(message)
+        self.definite = definite
 
 
 def normalize_server(url: str) -> str:
@@ -52,7 +57,7 @@ class XtreamClient:
             )
             async with resp:
                 if resp.status in (401, 403):
-                    raise XtreamAuthError(f"HTTP {resp.status}")
+                    raise XtreamAuthError(f"HTTP {resp.status}", definite=resp.status == 401)
                 resp.raise_for_status()
                 body = await read_limited(resp, MAX_JSON_BYTES)
             return await asyncio.get_running_loop().run_in_executor(None, json.loads, body)
@@ -66,8 +71,10 @@ class XtreamClient:
     async def authenticate(self) -> dict[str, Any]:
         data = await self._get()
         info = data.get("user_info") if isinstance(data, dict) else None
-        if not isinstance(info, dict) or str(info.get("auth")) != "1":
-            raise XtreamAuthError("Login abgelehnt")
+        if not isinstance(info, dict):
+            raise XtreamAuthError("Unerwartete Antwort bei der Anmeldung")
+        if str(info.get("auth")) != "1":
+            raise XtreamAuthError("Login abgelehnt", definite=True)
         return data
 
     async def call(self, action: str, **params: str) -> Any:

@@ -22,7 +22,7 @@ from .scan import (BlockChecker, ChannelFilter, Utf8Reader, clean_block, scan_ch
 _LOGGER = logging.getLogger(__name__)
 MAX_XML_BYTES = 3 * 1024**3  # Schutz vor Dekompressionsbomben
 READ_ERRORS = (ET.ParseError, DefusedXmlException, EOFError, OSError, gzip.BadGzipFile)
-_TS = re.compile(r"^\s*(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?\s*([+-]\d{4})?")
+_TS = re.compile(r"^\s*(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?\s*(Z\b|[+-]\d{2}:?\d{2})?", re.I)
 
 
 @lru_cache(maxsize=1 << 16)  # Zeitstempel wiederholen sich im Programmraster sehr oft
@@ -40,8 +40,8 @@ def parse_time(value: str | None) -> datetime | None:
         dt = datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(s or 0), tzinfo=timezone.utc)
     except ValueError:
         return None
-    if tz:
-        off = timedelta(hours=int(tz[1:3]), minutes=int(tz[3:5]))
+    if tz and tz not in "Zz":
+        off = timedelta(hours=int(tz[1:3]), minutes=int(tz[-2:]))
         dt = dt - off if tz[0] == "+" else dt + off
     return dt
 
@@ -288,7 +288,10 @@ def _title_key(title: str | None) -> str:
 def _is_duplicate(seen: dict[int, str], minute: int, title_key: str) -> bool:
     if minute in seen:
         return True  # gleiche Startzeit: nur ein Programm je Kanal
-    return any(seen.get(minute + d) == title_key for d in range(-DUP_MINUTES, DUP_MINUTES + 1) if d)
+    for m in range(minute - DUP_MINUTES, minute + DUP_MINUTES + 1):  # Schleife statt any(): laeuft je Sendung einmal
+        if seen.get(m) == title_key:
+            return True
+    return False
 
 
 MIN_GAP = 1800  # Sekunden: kleinere Luecken einer Quelle bleiben (Sendepause, gerundete Zeiten)
@@ -334,6 +337,52 @@ def _ts(value: bytes | None) -> datetime | None:
     return parse_time(value.decode("ascii", "replace")) if value else None
 
 
+OPEN_END = timedelta(minutes=30)  # Dauer einer Sendung ohne Ende, auf die nichts mehr folgt
+MAX_INFERRED = timedelta(hours=12)  # naechste Sendung erst viel spaeter: Luecke der Quelle, keine lange Sendung
+
+
+def timed(items):
+    """(Kanal, Tag, Block) -> (Kanal, Tag, Block, Start, Ende) mit gueltigem Ende.
+
+    Manche Quellen lassen `stop` weg (laut XMLTV erlaubt) oder setzen es auf den Start. Solche Sendungen warten auf die
+    naechste desselben Kanals und enden, wenn diese beginnt - sonst haetten sie keine Dauer: das EPG zeigte nie etwas
+    Laufendes, und andere Quellen fuellten die vermeintlichen Luecken mit einem zweiten Programm.
+    Zeitzonen mit Doppelpunkt ("+01:00") werden in die uebliche Schreibweise gebracht, Player lesen nur diese."""
+    held: dict[str, list[tuple]] = {}
+
+    def release(cid: str, following: datetime | None):
+        rows = sorted(held.pop(cid), key=lambda r: r[3])
+        for i, (key, tag, block, start) in enumerate(rows):
+            nxt = next((r[3] for r in rows[i + 1:] if r[3] > start), following)
+            stop = nxt if nxt is not None and nxt - start <= MAX_INFERRED else start + OPEN_END
+            yield _retime(key, tag, block, start, stop)
+
+    for cid, tag, block in items:
+        start_b, stop_b = tag_times(tag)
+        start = _ts(start_b)
+        if start is None:
+            continue
+        waiting = held.get(cid)
+        if waiting and start > max(r[3] for r in waiting):
+            yield from release(cid, start)
+        stop = _ts(stop_b)
+        if stop is None or stop <= start:
+            held.setdefault(cid, []).append((cid, tag, block, start))
+        elif b":" in start_b or b":" in stop_b:
+            yield _retime(cid, tag, block, start, stop)
+        else:
+            yield cid, tag, block, start, stop
+    for cid in list(held):
+        yield from release(cid, None)
+
+
+def _retime(cid: str, tag: bytes, block: bytes, start: datetime, stop: datetime) -> tuple:
+    new = set_attrs(tag, {b"start": _xmltv_time(start).encode(), b"stop": _xmltv_time(stop).encode()})
+    if tag_times(new)[1] is None:
+        new = b'<programme stop="' + _xmltv_time(stop).encode() + b'"' + new[len(b"<programme"):]
+    return cid, new, new + block[len(tag):], start, stop
+
+
 def _checked(block: bytes, checker: BlockChecker, compact: bool) -> bytes | None:
     """Bereinigter, wohlgeformter Block oder None (wird uebersprungen)."""
     block = clean_block(block, compact)
@@ -361,7 +410,12 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
     checker = BlockChecker()
     gaps: dict[str, list[tuple[float, float]]] = {}  # Kanal -> Luecken mitten im Programm der bisherigen Quellen
     for step, si in enumerate(todo):
-        wmap = wanted[si]
+        # Kanaele, die bessere Quellen schon lueckenlos bis zum Ende des Zeitfensters versorgen, gar nicht erst lesen
+        wmap = {cid: left for cid, oids in wanted[si].items()
+                if (left := [o for o in oids if o not in covered or covered[o] < hi or gaps.get(o)])}
+        if not wmap:
+            per_source[si] = 0
+            continue
         snapshot = dict(covered)  # Abdeckung durch hoeher priorisierte Quellen
         starts: dict[str, dict[int, str]] = {}  # Kanal -> {Startminute: Titel} (Doppel-Eintraege der Quelle)
         # Kanal -> geschriebene Zeitraeume dieser Quelle: manche Quellen (auch Anbieter-EPGs) fuehren zwei versetzte
@@ -381,16 +435,11 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
                     seen[0] = n
                     prog("build", (step + min(fh.position() / size, 1.0)) / len(todo), label,
                          {"scanned": scanned + n, "written": total + written})
-                for cid, tag, block in scan_programmes(fh, ChannelFilter(wmap), read_progress):
+                for cid, tag, block, start, stop in timed(scan_programmes(fh, ChannelFilter(wmap), read_progress)):
                     targets = wmap[cid]
-                    start_b, stop_b = tag_times(tag)
-                    start = _ts(start_b)
-                    stop = _ts(stop_b)
-                    if not start or start >= hi or (stop or start) + max_shift <= lo:
+                    if start >= hi or stop + max_shift <= lo:
                         continue
-                    title = title_of(block)
-                    minute = int(start.timestamp()) // 60
-                    title_key = _title_key(title)
+                    title: str | None = None  # erst lesen, wenn die Sendung eine Luecke fuellt (meist nicht)
                     prepared = False
                     body: bytes | None = None  # bereinigter Block (Byte-Weg)
                     pieces: list[ET.Element] = []  # angereicherte Elemente (XML-Weg)
@@ -405,6 +454,10 @@ def _write_programmes(out, out_channels, source_files, wanted, todo, lo, hi, pro
                         if prev is not None and o_start < prev and not (o_stop and _in_gap(
                                 gaps.get(oid), o_start.timestamp(), o_stop.timestamp())):
                             continue
+                        if title is None:
+                            title = title_of(block)
+                            minute = int(start.timestamp()) // 60
+                            title_key = _title_key(title)
                         seen_starts = starts.setdefault(oid, {})
                         if _is_duplicate(seen_starts, minute, title_key):
                             continue  # "14:29 The Iris Affair" zweimal + "14:30 The Iris Affair"

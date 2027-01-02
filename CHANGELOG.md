@@ -2,6 +2,26 @@
 
 Alle nennenswerten Änderungen an **Xtream IPTV Hub** (bis 2.7: Xtream EPG Hub). Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.13.0] – 2027-01-02
+
+Schwerpunkt: richtige Sendezeiten im EPG und Ausfälle, die sich von selbst erledigen. Nach dem Update berechnet der erste Start alle Zuordnungen neu.
+
+### Behoben: EPG
+- **Zeitversetzte Sender** („E4 +1“) zeigten das Programm des Hauptsenders ohne Versatz, wenn der Anbieter beiden dieselbe EPG-ID gibt. Jetzt läuft es um die richtige Zeit später. Hat der Sender ein eigenes EPG, gilt dieses.
+- **Quellen mit falscher Zeitzone:** Liefert eine Quelle dasselbe Programm um Stunden verschoben, entscheidet die Mehrheit der Quellen über die Uhrzeit. Die verschobene Quelle füllt auch keine Lücken mehr.
+- **Zeitangaben mit Doppelpunkt** („+01:00“) wurden als UTC gelesen, das Programm lag dann um den Zeitunterschied daneben.
+- **Sendungen ohne Endzeit** enden jetzt, wenn die nächste beginnt. Bisher mischten andere Quellen ein zweites Programm dazwischen.
+- **Neu vergebene Sender-IDs:** Gibt der Anbieter eine ID an einen anderen Sender weiter, zeigt dieser nicht mehr bis zum nächsten Lauf das EPG des alten. Ein Sender, der nur die ID wechselt, behält seins, wenn sein Name das Land nennt.
+
+### Behoben: Zuverlässigkeit
+- **EPG blieb nach einer kurzen Sperre stehen:** Ein einzelnes HTTP 403 auf die Senderliste galt als falsches Passwort, und Home Assistant plante keinen Lauf mehr. Jetzt läuft das EPG mit der gespeicherten Senderliste weiter. Nur wirklich abgelehnte Zugangsdaten führen zur Nachfrage, und die verschwindet, sobald der Zugang wieder geht.
+- **Gescheiterte Läufe** werden nach 15 Minuten, 1 Stunde und 3 Stunden wiederholt statt erst nach dem ganzen Intervall.
+- **Buchstaben statt Logo:** War ein Logo einmal nicht ladbar, blieb das Kürzel für immer. Jetzt folgt alle drei Tage ein neuer Versuch.
+- Logo-Adressen stimmen auch, wenn der Player Home Assistant über IPv6 erreicht.
+
+### Geändert
+- Etwas weniger Rechenzeit je Lauf: Sender, die bessere Quellen schon vollständig versorgen, werden in den übrigen nicht mehr gelesen. Neuinstallationen laden nicht mehr bei jedem Lauf den alten Bericht.
+
 ## [2.12.0] – 2027-01-02
 
 Schwerpunkt: stabile Wiedergabe von Filmen und Serien.

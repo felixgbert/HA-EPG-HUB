@@ -247,8 +247,15 @@ _START_ATTR = re.compile(rb"(?<![\w.:-])start\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
 _STOP_ATTR = re.compile(rb"(?<![\w.:-])stop\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
 
 
+# uebliche Schreibweise - eine Suche statt zwei (wird fuer jede Sendung jeder Quelle gebraucht)
+_BOTH = re.compile(rb"^<programme\s+(?:channel=\"[^\"]*\"\s+)?start=\"([^\"]*)\"\s+stop=\"([^\"]*)\"")
+
+
 def tag_times(tag: bytes) -> tuple[bytes | None, bytes | None]:
     """-> (start, stop) als Rohwerte aus dem oeffnenden Tag."""
+    m = _BOTH.match(tag)
+    if m:
+        return m.groups()
     m = _START_ATTR.search(tag)
     start = (m.group(1) if m.group(1) is not None else m.group(2)) if m else None
     m = _STOP_ATTR.search(tag)
