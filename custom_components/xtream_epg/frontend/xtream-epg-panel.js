@@ -1078,6 +1078,7 @@ class XtreamEpgPanel extends HTMLElement {
     const label = t.closest("[data-group]")?.dataset.group;
     if (act === "movies" || act === "series" || act === "quality_tag" || act === "no_247" || act === "no_replay" || act === "event_filter" || act === "hourly" || act === "proxy") this._luCall({ type: "xtream_epg/lineup/config", [act]: t.checked });
     else if (act === "top_count") this._luCall({ type: "xtream_epg/lineup/config", top_count: parseInt(t.value, 10) });
+    else if (act === "versions") this._luCall({ type: "xtream_epg/lineup/config", versions: parseInt(t.value, 10) });
     else if (act === "logo_style") this._luCall({ type: "xtream_epg/lineup/config", logo_style: t.value });
     else if (act === "fav-add") {
       if (t.value) this._luCall({ type: "xtream_epg/lineup/config", favorites: [...(this._lu?.config?.favorites || []), t.value] });
@@ -1118,7 +1119,7 @@ class XtreamEpgPanel extends HTMLElement {
     const st = this._status?.lineup || lu.state || {};
     if (!cfg.enabled) {
       el.innerHTML = `<h2>Kuratierte Playlist</h2>
-        <p>Aus deiner kompletten Anbieter-Liste entsteht eine aufgeräumte Playlist: nur deine Länder, gleiche Sender aus verschiedenen Paketen nur einmal (in der besten Qualität), saubere Namen und Logos, Gruppen nach Inhalt, Sportsender nach deinen Lieblings-Wettbewerben – dazu Filme und Serien nach Streaming-Dienst. <b>Jeder Sender bekommt automatisch sein passendes EPG.</b> Dein Player meldet sich bei Home Assistant an wie bei einem Anbieter; alles bleibt bei jedem Lauf aktuell.</p>
+        <p>Aus deiner kompletten Anbieter-Liste entsteht eine aufgeräumte Playlist: nur deine Länder, gleiche Sender aus verschiedenen Paketen zusammengefasst (mit den besten Versionen je Bildqualität), saubere Namen und Logos, Gruppen nach Inhalt, Sportsender nach deinen Lieblings-Wettbewerben – dazu Filme und Serien nach Streaming-Dienst. <b>Jeder Sender bekommt automatisch sein passendes EPG.</b> Dein Player meldet sich bei Home Assistant an wie bei einem Anbieter; alles bleibt bei jedem Lauf aktuell.</p>
         <button data-lu="enable">Playlist einschalten</button>
         <div class="hint">Ohne Playlist baut IPTV Hub nur ein EPG für die komplette Liste deines Anbieters (Adresse unter Status → System).</div>`;
       return;
@@ -1174,12 +1175,12 @@ class XtreamEpgPanel extends HTMLElement {
       + (chosen.length ? ` · ${cfg.top_count || 100} Top-Sender` : "");
     const favNames = Object.fromEntries((lu.catalog || []).map((x) => [x.key, x.name]));
     const favSum = (cfg.favorites || []).map((k) => favNames[k] || k).join(" › ") || "keine – Sportsender nach Anbieter";
-    const lookSum = [cfg.logo_style === "transparent" ? "Logos freigestellt" : "Logos als Kachel", cfg.quality_tag ? "Qualität im Namen" : "", cfg.no_247 ? "ohne 24/7" : "mit 24/7", cfg.no_replay !== false ? "ohne Replays" : "", cfg.event_filter !== false ? "nur aktuelle Events" : ""].filter(Boolean).join(" · ");
+    const lookSum = [cfg.logo_style === "transparent" ? "Logos freigestellt" : "Logos als Kachel", cfg.quality_tag ? "Qualität im Namen" : "", cfg.versions ? `bis ${cfg.versions} je Qualität` : "nur beste Version", cfg.no_247 ? "ohne 24/7" : "mit 24/7", cfg.no_replay !== false ? "ohne Replays" : "", cfg.event_filter !== false ? "nur aktuelle Events" : ""].filter(Boolean).join(" · ");
     const accessSum = pl.access?.count ? `zuletzt abgerufen ${rel(pl.access.last)}` : "noch von keinem Player abgerufen";
     el.innerHTML = `<h2>Kuratierte Playlist ${st.running ? `<span class="pill run">${esc(st.detail || "Läuft")}</span>` : st.error ? `<span class="pill bad">Fehler</span>` : `<span class="pill ok">Aktiv</span>`}</h2>
       ${st.error ? `<div class="err">${esc(st.error)} – Details im Tab Debug.</div>` : ""}
       <div class="tiles" style="margin-bottom:8px">
-        <div class="tile"><div class="v">${fmt(c.live)}</div><div class="l">Sender</div></div>
+        <div class="tile"><div class="v">${fmt(c.live)}</div><div class="l">Sender${c.versions ? ` (+ ${fmt(c.versions)} Versionen)` : ""}</div></div>
         <div class="tile ${fixedN && pl.with_epg / fixedN < 0.8 ? "warn" : ""}" title="${fmt(pl.with_epg)} von ${fmt(fixedN)} festen Sendern (ohne Events)"><div class="v">${fixedN ? `${Math.round((100 * pl.with_epg) / fixedN)} %` : "–"}</div><div class="l">mit EPG</div></div>
         <div class="tile"><div class="v">${fmt(c.vod)}</div><div class="l">Filme</div></div>
         <div class="tile"><div class="v">${fmt(c.series)}</div><div class="l">Serien</div></div>
@@ -1221,6 +1222,9 @@ class XtreamEpgPanel extends HTMLElement {
         <label class="l-check"><input type="radio" name="lu-logo" data-lu="logo_style" value="tile" ${cfg.logo_style !== "transparent" ? "checked" : ""}/> Kachel (hell/dunkel je nach Logo)</label>
         <label class="l-check"><input type="radio" name="lu-logo" data-lu="logo_style" value="transparent" ${cfg.logo_style === "transparent" ? "checked" : ""}/> Freigestellt (ohne Hintergrund)</label>
       </div>
+      <h3 class="l-h">Versionen je Sender</h3>
+      <div class="hint" style="margin:0 0 8px">Hat dein Anbieter einen Sender mehrfach, stehen so viele Versionen je Bildqualität (4K, FHD, HD, SD) direkt untereinander, z. B. „DAZN 1 4K“, „DAZN 1 4K (2)“, „DAZN 1 FHD“. Alle übrigen springen als Ersatz ein. Ungemessene Versionen tragen die Angabe des Anbieters.</div>
+      <div class="controls"><label class="l-check">Je Qualität <select data-lu="versions" aria-label="Versionen je Bildqualität">${[[0, "nur die beste insgesamt"], [1, "1"], [2, "2"], [3, "3"]].map(([n, l]) => `<option value="${n}" ${n === (cfg.versions ?? 2) ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
       <h3 class="l-h">Namen & Auswahl</h3>
       <div class="controls">
         <label class="l-check"><input type="checkbox" data-lu="quality_tag" ${cfg.quality_tag ? "checked" : ""}/> Gemessene Qualität im Namen (SD, HD, FHD, 4K)</label>
@@ -1231,7 +1235,7 @@ class XtreamEpgPanel extends HTMLElement {
         <label class="l-check"><input type="checkbox" data-lu="proxy" ${cfg.proxy !== false ? "checked" : ""}/> Streams über Home Assistant leiten (nötig, wenn nur Home Assistant den Anbieter erreicht, z. B. per VPN; aus: Player spielt direkt beim Anbieter)</label>
       </div>`)}
       ${sec("measure", "Bildqualität", `${fmt(m.done || 0)} von ${fmt(m.total || 0)} gemessen${qs.running ? " · misst gerade" : ""}`, `
-      <div class="hint" style="margin:0 0 8px">Nur gemessene Qualität kommt in den Namen – die Angabe des Anbieters stimmt oft nicht. Gemessen wird die beste Quelle jedes festen Senders; eine Ersatzquelle nur, wenn sie mehr verspricht oder die beste nicht läuft. Events und ausgeblendete Gruppen bleiben außen vor – mit 📏 an einer Gruppe misst du nur diese. Die Messung belegt deine Verbindung zum Anbieter; bereits Gemessenes wird nicht wiederholt.</div>
+      <div class="hint" style="margin:0 0 8px">Die Angabe des Anbieters stimmt oft nicht – nach dem Messen stehen Name und Reihenfolge richtig. Gemessen wird jede gezeigte Version der festen Sender; eine weitere Ersatzquelle nur, wenn sie mehr verspricht oder die beste nicht läuft. Events und ausgeblendete Gruppen bleiben außen vor – mit 📏 an einer Gruppe misst du nur diese. Die Messung belegt deine Verbindung zum Anbieter; bereits Gemessenes wird nicht wiederholt.</div>
       <div class="controls">
         <span class="small">Gemessen: <b>${fmt(m.done || 0)}</b> von ${fmt(m.total || 0)} Sendern${m.failed ? `, ${fmt(m.failed)} nicht erreichbar` : ""}</span>
         ${measure}
@@ -1291,8 +1295,9 @@ class XtreamEpgPanel extends HTMLElement {
       if (!rows.length) return "";
       const visible = g.channels.filter((c) => !c.hidden).length;
       const fixed = g.hidden ? [] : g.channels.filter((c) => !c.hidden && !c.ev);
-      const measurable = fixed.length;
-      const measured = fixed.filter((c) => c.measured).length;
+      const vers = fixed.flatMap((c) => (c.vers?.length ? c.vers : [{ m: c.measured }]));
+      const measurable = vers.length;
+      const measured = vers.filter((v) => v.m).length;
       const open = this._luOpen.has(g.label) || (search && shown < L_ROWS);
       let body = "";
       if (open) {
@@ -1302,7 +1307,7 @@ class XtreamEpgPanel extends HTMLElement {
           body += `<div class="l-row ${c.hidden ? "off" : ""}" data-key="${esc(c.key)}">
             <div class="l-name">${c.logo ? `<img class="l-logo" src="/xtream_epg_logo/${esc(c.logo)}" alt="" loading="lazy" />` : `<span class="l-logo"></span>`}<div><b>${esc(c.name)}</b>${c.name !== c.auto_name ? `<div class="sub">automatisch: ${esc(c.auto_name)}</div>` : ""}
               <div class="sub" title="${esc((c.src_names || []).join("\n"))}">${c.n === 1 ? "1 Quelle" : `${c.n} Quellen`}: ${esc((c.src_names || [])[0] || "")}</div></div></div>
-            <span class="opt">${c.q ? `<span class="tag" title="${c.measured ? "gemessen" : "laut Name"}">${esc(c.q)}${c.measured ? " ✓" : ""}</span>` : ""}</span>
+            <span class="opt">${(c.vers?.length ? c.vers : [{ q: c.q, m: c.measured }]).filter((v) => v.q).map((v) => `<span class="tag" title="${v.m ? "gemessen" : "laut Name"}">${esc(v.q)}${v.m ? " ✓" : ""}</span>`).join(" ")}</span>
             <span class="opt small ${c.has_epg ? "c-ok" : "c-mut"}">${c.has_epg ? "EPG ✓" : "kein EPG"}</span>
             <select data-lu="move" aria-label="Gruppe für ${esc(c.name)}">${c.moved ? `<option value="__auto">↺ automatisch</option>` : ""}${opts}<option value="__new">Neue Gruppe …</option></select>
             <span class="l-actions">${c.ev ? "" : `<button class="flat l-star ${c.top ? "on" : ""}" data-lu="top" title="${c.top ? "Aus den Top-Sendern nehmen" : "Zu den Top-Sendern"}" aria-pressed="${!!c.top}">${c.top ? "★" : "☆"}</button>`}<button class="flat" data-lu="rename">Umbenennen</button><button class="flat" data-lu="logo">Logo</button>

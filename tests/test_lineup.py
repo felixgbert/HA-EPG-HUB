@@ -204,3 +204,51 @@ def test_genres_aliases_and_event_packages():
     labels = list(groups)
     assert labels.index("DE | Unterhaltung") < labels.index("DE | Kinder") \
         < labels.index("DE | Regional") < labels.index("DE | Events: DAZN")
+
+
+DAZN = [ch(i, f"DE: DAZN 1 {tag}".strip(), "3", epg="dazn1.de") for i, tag in enumerate(
+    ["4K", "UHD", "4K", "FHD", "FHD", "FHD", "HD", "HD", "", "SD", "SD", "LQ"], start=101)]
+
+
+def _dazn(versions, quality=None, chans=None, ids=None, **cfg):
+    return L.build_live(chans or DAZN, CATS, rows={"101": "dazn1.de"}, epg_has={"dazn1.de"}, quality=quality or {},
+                        cfg={"countries": ["de"], "quality_tag": True, "versions": versions, **cfg},
+                        ids={} if ids is None else ids, cat_ids={})["streams"]
+
+
+def test_versions_per_quality():
+    live = _dazn(2)
+    assert [s["name"] for s in live] == ["DAZN 1 4K", "DAZN 1 4K (2)", "DAZN 1 FHD", "DAZN 1 FHD (2)", "DAZN 1 HD",
+                                         "DAZN 1 HD (2)", "DAZN 1 SD", "DAZN 1 SD (2)"]
+    assert [s["src"][0] for s in live] == [101, 102, 104, 105, 107, 108, 110, 111]
+    assert all(s["epg"] == "dazn1.de" and sorted(s["src"]) == list(range(101, 113)) for s in live)
+    assert live[2]["src"][:3] == [104, 106, 105]  # Ersatz: gleiche Qualitaet, nicht gezeigte zuerst
+    assert len({s["id"] for s in live}) == 8 and [s["num"] for s in live] == list(range(1, 9))
+    assert len(_dazn(1)) == 4 and len(_dazn(3)) == 12
+    assert len(_dazn(0)) == 1  # wie bis 2.13
+
+
+def test_versions_use_measurements_and_skip_failures():
+    q = {"101": {"q": "FHD"}, "102": {"err": "HTTP 404"}, "104": {"q": "FHD"}}
+    live = _dazn(2, q)
+    assert [s["src"][0] for s in live][:4] == [103, 101, 104, 107]  # 102 nur noch Ersatz
+    assert [s["name"] for s in live][:3] == ["DAZN 1 4K", "DAZN 1 FHD", "DAZN 1 FHD (2)"]
+    assert [s["src"][0] for s in live if not s.get("ver")] == [101]  # gemessen und laeuft: behaelt die ID des Senders
+    assert all(102 in s["src"] and s["src"][0] != 102 for s in live)
+    assert len(_dazn(2, {str(i): {"err": "x"} for i in range(101, 113)})) == 1  # nichts laeuft: ein Eintrag
+
+
+def test_versions_keep_ids_and_names_distinct():
+    ids: dict = {}
+    old = _dazn(0, ids=ids)[0]["id"]
+    live = _dazn(2, ids=ids)
+    assert live[0]["id"] == old  # Favoriten bleiben auf der besten Version
+    assert [s["id"] for s in _dazn(2, ids=ids, chans=DAZN[::-1])] == [s["id"] for s in live]
+    key = live[0]["key"]
+    for name, tag in (("Mein DAZN", True), ("Mein DAZN FHD", True), ("Mein DAZN FHD", False)):
+        names = [s["name"] for s in _dazn(2, renames={key: name}, quality_tag=tag)]
+        assert len(set(names)) == 8, names
+    assert [s["name"] for s in _dazn(2, renames={key: "Mein DAZN FHD"})][:3] == [
+        "Mein DAZN 4K", "Mein DAZN 4K (2)", "Mein DAZN FHD"]
+    assert _dazn(2, hidden=[key]) == []
+    assert [s["name"] for s in _dazn(2, chans=DAZN[:1])] == ["DAZN 1"]  # eine Version: nur Gemessenes im Namen

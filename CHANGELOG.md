@@ -2,6 +2,16 @@
 
 Alle nennenswerten Änderungen an **Xtream IPTV Hub** (bis 2.7: Xtream EPG Hub). Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.14.0] – 2027-01-02
+
+### Neu
+- **Mehrere Versionen je Sender:** Bisher stand jeder Sender nur einmal in der Playlist, alle anderen Quellen dienten nur als Ersatz. Jetzt gibt es bis zu zwei Versionen je Bildqualität (4K, FHD, HD, SD) direkt untereinander, z. B. „DAZN 1 4K“, „DAZN 1 4K (2)“, „DAZN 1 FHD“. Einstellbar unter Playlist → Darstellung: 1, 2, 3 oder nur die beste insgesamt.
+- Alle Versionen haben dasselbe EPG und Logo. Quellen ohne Angabe im Namen zählen als HD. Quellen, deren Messung fehlschlug, bleiben nur Ersatz.
+
+### Geändert
+- Bei mehreren Versionen steht die Qualität laut Anbieter im Namen, bis sie gemessen ist. „Bildqualität messen“ misst jede gezeigte Version.
+- Favoriten im Player bleiben auf der besten Version.
+
 ## [2.13.0] – 2027-01-02
 
 Schwerpunkt: richtige Sendezeiten im EPG und Ausfälle, die sich von selbst erledigen. Nach dem Update berechnet der erste Start alle Zuordnungen neu.

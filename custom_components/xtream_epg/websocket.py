@@ -320,6 +320,7 @@ def ws_lineup(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
     vol.Optional("tmdb_key"): vol.All(str, vol.Length(max=400)),
     vol.Optional("sport_only"): vol.All([vol.All(str, vol.Length(min=2, max=6))], vol.Length(max=30)),
     vol.Optional("top_count"): vol.All(int, vol.Range(min=5, max=300)),
+    vol.Optional("versions"): vol.All(int, vol.Range(min=0, max=3)),
     vol.Optional("regions"): vol.All([vol.All(str, vol.Length(max=10))], vol.Length(max=30)),
 })
 @websocket_api.require_admin
@@ -331,7 +332,7 @@ def ws_lineup_config(hass: HomeAssistant, connection: websocket_api.ActiveConnec
         return
     coord.lineup.set_config({k: msg[k] for k in ("enabled", "movies", "series", "countries", "full", "quality_tag",
                                                        "no_247", "vod", "vod_langs", "drop_genres", "favorites",
-                                                       "logo_style", "no_replay", "top_count", "regions",
+                                                       "logo_style", "no_replay", "top_count", "versions", "regions",
                                                        "event_filter", "hourly", "proxy", "sport_only", "tmdb_key")
                                 if k in msg})
     connection.send_result(msg["id"], _lineup_payload(hass, coord, preview=False))

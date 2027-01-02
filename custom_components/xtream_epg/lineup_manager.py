@@ -36,7 +36,7 @@ from .xtream import XtreamError
 
 # Hochzaehlen, wenn sich die Regeln fuer Namen/Gruppen aendern: nach einem Update baut HA die Playlist
 # dann beim Start aus den gespeicherten Listen neu, statt bis zum naechsten EPG-Lauf den alten Stand zu zeigen.
-RULES_VERSION = 16
+RULES_VERSION = 17
 
 if TYPE_CHECKING:
     from .coordinator import XtreamEpgCoordinator
@@ -55,6 +55,7 @@ DEFAULTS: dict[str, Any] = {
     "logo_style": "tile",  # "tile": Logo auf quadratischer Kachel, "transparent": nur quadratisch freigestellt
     "logos": {},  # eigene Logo-Adressen je Sender
     "quality_tag": True,  # gemessene Qualitaet (SD/HD/FHD/4K) ans Ende des Namens
+    "versions": 2,  # so viele Versionen je Bildqualitaet (4K, FHD, HD, SD) und Sender; 0 = nur die beste insgesamt
     "no_247": True,  # 24/7-Kanaele (Serien/Filme in Schleife) weglassen
     "no_replay": True,  # Wiederholungs-Kanaele ("Bundesliga Replay", "LaLiga Replay") weglassen
     "top_count": TOP_COUNT,  # so viele Sender der Rangliste kommen in "Top-Sender"
@@ -416,7 +417,8 @@ class Lineup:
             "countries": live["countries"],
             "groups": [{"label": g["label"], "hidden": g["hidden"], "auto": g["auto"], "channels": [
                 {k: c[k] for k in ("key", "name", "auto_name", "q", "measured", "has_epg", "hidden", "moved",
-                                   "ev", "logo", "top")} | {"n": len(c["src"]), "src_names": c["src_names"][:3]}
+                                   "ev", "logo", "top")} | {"n": len(c["src"]), "src_names": c["src_names"][:3],
+                                          "vers": [{"q": v["q"], "m": v["measured"]} for v in c["versions"]]}
                 for c in g["channels"]]} for g in live["groups"]],
             "vod": vod["preview"], "series": series["preview"],
             "vod_langs": _merge_counts(vod.get("available") or {}, series.get("available") or {}),
@@ -750,7 +752,8 @@ class Lineup:
         return {"config": cfg, "tmdb": tmdb_info, "state": self.state, "username": self.username, "password": self.password,
                 **({"preview": self.data.get("preview") or {}} if preview else {}),
                 "generated": self.data.get("generated"),
-                "counts": {"live": len(self.live_by_id), "vod": len(self.vod_ids), "series": len(self.series_ids)},
+                "counts": {"live": sum(not s.get("ver") for s in self.live_by_id.values()),
+                           "versions": sum(bool(s.get("ver")) for s in self.live_by_id.values()), "vod": len(self.vod_ids), "series": len(self.series_ids)},
                 "measure": self.measure_status(), "top_countries": sorted(TOP), "genres": list(GENRES),
                 "catalog": [{"key": k, "name": n, "sport": sp} for k, n, _, sp in COMPETITIONS],
                 "logo_styles": list(logos.STYLES),
@@ -796,6 +799,8 @@ class Lineup:
             if self._due(src[0], now):
                 best.append(src[0])
                 continue
+            if s.get("ver"):  # faellt sie aus, rueckt beim naechsten Bau die naechste Quelle nach
+                continue
             r = results.get(src[0]) or {}
             have = RANK.get(r.get("q") or "", -1)
             for alt in src[1:]:
@@ -822,7 +827,7 @@ class Lineup:
             return (c["enabled"], list(c["countries"]), c["movies"], c["series"], list(c["full"]), c["quality_tag"],
                     list(c["vod"]), c["no_247"], list(c["vod_langs"]), list(c["drop_genres"]), list(c["favorites"]),
                     c["logo_style"], c["no_replay"], c["top_count"], list(c["regions"]), c["event_filter"],
-                    list(c["sport_only"]))
+                    list(c["sport_only"]), c["versions"])
         old = snap()
         for key in ("enabled", "movies", "series", "quality_tag", "no_247", "no_replay", "event_filter", "hourly", "proxy"):
             if key in changes:
@@ -838,6 +843,8 @@ class Lineup:
             self.cfg["favorites"] = [f for f in dict.fromkeys(changes["favorites"]) if f in NAMES][:MAX_FAVORITES]
         if "top_count" in changes:
             self.cfg["top_count"] = max(5, min(300, int(changes["top_count"])))
+        if "versions" in changes:
+            self.cfg["versions"] = max(0, min(3, int(changes["versions"])))
         if "regions" in changes:
             known = {"none"} | {k for rules in REGIONS.values() for k, _, _ in rules}  # "none": keine Region
             self.cfg["regions"] = [r for r in dict.fromkeys(changes["regions"]) if r in known]
@@ -958,14 +965,15 @@ class Lineup:
 
     def _make_summary(self) -> dict[str, Any]:
         live = self.data.get("live") or {}
-        streams = live.get("streams", [])
+        every = live.get("streams", [])
+        streams = [s for s in every if not s.get("ver")]  # Sender zaehlen, nicht ihre weiteren Versionen
         cats = {str(c["category_id"]): c["category_name"] for c in live.get("categories", [])}
         countries: dict[str, int] = {}
         for s in streams:
             cc = cats.get(str(s["cat"]), "").split(" | ", 1)[0]
             countries[cc] = countries.get(cc, 0) + 1
         return {"enabled": True, "generated": self.data.get("generated"), "build_s": self.build_s,
-                "live": len(streams), "events": sum(bool(s.get("ev")) for s in streams),
+                "live": len(streams), "versions": len(every) - len(streams), "events": sum(bool(s.get("ev")) for s in streams),
                 "groups": len(live.get("categories", [])), "vod": len(self.vod_ids), "series": len(self.series_ids),
                 # feste Sender mit EPG (Events haben fast nie eins und wuerden den Anteil verzerren)
                 "with_epg": sum(c["has_epg"] for g in (self.data.get("preview") or {}).get("groups", [])
@@ -1012,7 +1020,8 @@ class Lineup:
             f"- Filme: {'an' if cfg['movies'] else 'aus'} · Serien: {'an' if cfg['series'] else 'aus'}"
             f" · Sprachen: {', '.join(cfg['vod_langs']) or '–'}",
             f"- Weggelassene Gruppen: {', '.join(cfg['drop_genres']) or '–'} · 24/7 weglassen: {cfg['no_247']}"
-            f" · Qualität im Namen: {cfg['quality_tag']} · Logo-Stil: {cfg['logo_style']}",
+            f" · Qualität im Namen: {cfg['quality_tag']} · Logo-Stil: {cfg['logo_style']}"
+            f" · Versionen je Qualität: {cfg['versions'] or 'nur die beste'}",
             f"- Top-Sender: {cfg['top_count']} aus der Rangliste, {len(cfg['top_add'])} dazu, {len(cfg['top_del'])} "
             f"herausgenommen · Replays weglassen: {cfg['no_replay']} · Regionen: {', '.join(cfg['regions']) or 'alle'}"
             f" (gefunden: {', '.join(f'{k or 'ohne'} {n}' for k, n in sorted(preview.get('regions', {}).items())) or '–'})",
@@ -1027,7 +1036,8 @@ class Lineup:
             f"{len(cfg['vod_hidden'])} Film-/Serienkategorien aus",
             "",
             "### Inhalt",
-            f"- Sender: {len(streams)} (davon Events {sum(bool(s.get('ev')) for s in streams)}) in "
+            f"- Sender: {sum(not s.get('ver') for s in streams)} (davon Events {sum(bool(s.get('ev')) for s in streams)}), "
+            f"dazu {sum(bool(s.get('ver')) for s in streams)} weitere Versionen, in "
             f"{len(live.get('categories', []))} Gruppen · Filme: {len(self.vod_ids)} · Serien: {len(self.series_ids)}",
             "- Sender beim Anbieter je Land: " + ", ".join(
                 f"{cc} {n}" for cc, n in sorted((preview.get("countries") or {}).items(), key=lambda kv: -kv[1])[:15]),

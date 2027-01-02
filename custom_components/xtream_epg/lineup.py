@@ -338,6 +338,56 @@ def with_quality(name: str, q: str | None, measured: bool) -> str:
     return f"{name} {q}"
 
 
+def pick_versions(srcs: list[dict[str, Any]], quality: dict[str, dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Bis zu `limit` Quellen je Bildqualitaet (4K, FHD, HD, SD) als eigene Eintraege: [{"ch", "q", "measured", "slot",
+    "src", "main"}], hoechste Qualitaet zuerst. main: die Quelle, die source_order fuer die beste haelt (eine gemessene
+    kann vor einer ungemessenen "4K" liegen). srcs: in der Reihenfolge von source_order. Ohne Angabe im Namen zaehlt wie HD (q = None).
+    Quellen mit Messfehler bekommen keinen eigenen Eintrag, bleiben aber Ersatzquellen (src: eigene Quelle, dann
+    gleiche Qualitaet - nicht gezeigte zuerst -, dann der Rest)."""
+    infos, seen = [], set()
+    for ch in srcs:
+        sid = str(ch.get("id"))
+        if sid in seen:
+            continue
+        seen.add(sid)
+        r = quality.get(sid) or {}
+        q = r.get("q") or claimed(ch.get("name") or "")
+        infos.append({"ch": ch, "q": q, "measured": bool(r.get("q")), "tier": q or "HD", "err": bool(r.get("err"))})
+    counts: dict[str, int] = {}
+    shown = []
+    for n, x in enumerate(infos):
+        if n and (x["err"] or infos[0]["err"] or counts.get(x["tier"], 0) >= limit):
+            continue
+        counts[x["tier"]] = counts.get(x["tier"], 0) + 1
+        shown.append({**x, "main": not n, "slot": f"{x['tier']}|{counts[x['tier']]}"})
+    shown_ids = {str(x["ch"].get("id")) for x in shown}
+    for n, x in enumerate(shown):
+        rest = [y for y in infos if y["ch"] is not x["ch"]]
+        if n:  # der erste Eintrag behaelt die Reihenfolge von source_order
+            rest.sort(key=lambda y: (y["err"], y["tier"] != x["tier"], str(y["ch"].get("id")) in shown_ids))
+        x["src"] = [x["ch"].get("id"), *(y["ch"].get("id") for y in rest)]
+    return sorted(shown, key=lambda x: -RANK[x["tier"]])
+
+
+def version_names(name: str, versions: list[dict[str, Any]], tag: bool, renamed: bool) -> list[str]:
+    """Unterscheidbare Namen: "DAZN 1 4K", "DAZN 1 4K (2)", "DAZN 1 FHD" ... Bei mehreren Versionen zaehlt auch die
+    Angabe des Anbieters - sonst hiessen ungemessene alle gleich. Eine einzelne: nur gemessen (with_quality)."""
+    if len(versions) == 1:
+        return [with_quality(name, versions[0]["q"], versions[0]["measured"]) if tag else name]
+    own = claimed(name)
+    base = name
+    if own and renamed and tag:  # eigener Name "DAZN 1 FHD": die Angabe passt nicht zu jeder Version
+        base, own = tidy(name) or name, None
+    out: list[str] = []
+    counts: dict[str, int] = {}
+    for x in versions:
+        # "UHD 1", "SPORT1 HD" (eigenes Programm): die Angabe gehoert zum Sendernamen, nur durchzaehlen
+        label = f"{base} {x['q']}" if tag and x["q"] and not own else base
+        counts[label] = counts.get(label, 0) + 1
+        out.append(label if counts[label] == 1 else f"{label} ({counts[label]})")
+    return out
+
+
 class _Ids:
     """Stabile Nummern: bekannte Schluessel behalten ihre ID, neue bekommen die naechste freie."""
 
@@ -405,6 +455,7 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
     wanted = set(countries)
     full = set(cfg["full"]) if cfg.get("full") is not None else wanted  # ohne Angabe: alles
     tag = cfg.get("quality_tag", False)
+    per_q = int(cfg.get("versions") or 0)  # so viele Versionen je Bildqualitaet; 0 = ein Eintrag je Sender
     no_loop = cfg.get("no_247", False)
     cat_names = {str(cid): name for cid, name in categories}
     renames: dict[str, str] = cfg.get("renames") or {}
@@ -570,6 +621,11 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
             # letzte Lauf (bis zu 12 h alt) aus dem damaligen Namen erzeugt hat; dessen Bloecke laufen ab.
             epg, has_epg = f"ev.{best.get('id')}", True
         q = quality.get(str(best.get("id"))) or {}
+        versions = []
+        if per_q and entry["kind"] != "event":
+            versions = pick_versions(srcs, quality, per_q)
+            for v, v_name in zip(versions, version_names(name, versions, tag, key in renames)):
+                v["name"] = v_name
         g = groups.setdefault(label, {"label": label, "cc": cc, "channels": [], "auto": auto_label == label,
                                       "events": 0, "limited": cc not in full})
         g["events"] += entry["kind"] == "event"
@@ -581,6 +637,7 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
             "measured": bool(q.get("q")),
             "arch": int(best.get("arch") or 0), "archd": int(best.get("archd") or 0),
             "hidden": key in hidden, "moved": key in moves, "ev": entry["kind"] == "event", "top": in_top,
+            "versions": versions,
             **({"raw": raw_name} if entry["kind"] == "event" else {}),
         })
 
@@ -626,6 +683,15 @@ def build_live(channels: list[dict[str, Any]], categories: list[list[str]], *, r
         live_cats.append({"category_id": str(cid), "category_name": g["label"], "parent_id": 0})
         cat_cc[str(cid)] = g["cc"]
         for c in visible:
+            # alle Versionen direkt untereinander; die beste behaelt die ID des Senders (Favoriten im Player bleiben)
+            for v in c["versions"]:
+                num += 1
+                live.append({"num": num, "id": stable_id(f"{c['key']}|v|{v['slot']}") if not v["main"] else c["id"],
+                             "key": c["key"], "name": v["name"], "cat": cid, "icon": c["icon"], "ev": False,
+                             "epg": c["epg"], "src": v["src"], "arch": int(v["ch"].get("arch") or 0),
+                             "archd": int(v["ch"].get("archd") or 0), **({} if v["main"] else {"ver": v["slot"]})})
+            if c["versions"]:
+                continue
             num += 1
             name = with_quality(c["name"], c["q"], c["measured"]) if tag else c["name"]
             live.append({"num": num, "id": c["id"], "key": c["key"], "name": name, "cat": cid, "icon": c["icon"],

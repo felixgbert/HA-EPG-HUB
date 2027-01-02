@@ -355,7 +355,7 @@ async def _setup_lineup(hass, aioclient_mock, hass_ws_client):
 async def test_lineup_serves_xtream_api(hass: HomeAssistant, aioclient_mock, hass_ws_client, hass_client_no_auth) -> None:
     entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
     user, pw = info["username"], info["password"]
-    assert info["counts"] == {"live": 1, "vod": 1, "series": 1}
+    assert info["counts"] == {"live": 1, "versions": 0, "vod": 1, "series": 1}
     assert info["preview"]["groups"][0]["label"] == "DE | Top-Sender"
     client = await hass_client_no_auth()
     q = f"username={user}&password={pw}"
@@ -710,3 +710,34 @@ async def test_letter_logo_is_replaced_once_the_real_one_loads(hass: HomeAssista
             patch("custom_components.xtream_epg.lineup_manager._write_bytes"):
         name = await lu._fetch_logo(entry)  # noqa: SLF001
     assert name != "kuerzel.png" and "m" not in entry
+
+
+async def test_lineup_versions_per_quality(hass: HomeAssistant, aioclient_mock, hass_ws_client,
+                                           hass_client_no_auth) -> None:
+    """Mehrere Versionen je Sender in der Player-Liste, gezaehlt wird der Sender einmal; Einstellung im Panel."""
+    entry, info = await _setup_lineup(hass, aioclient_mock, hass_ws_client)
+    coord = _coord(hass, entry)
+    first = next(c for c in coord.channels if str(c["id"]) == "1")
+    coord.channels = [*coord.channels, *({**first, "id": i, "name": n} for i, n in (
+        (91, "DE: DAS ERSTE 4K"), (92, "DE: DAS ERSTE FHD"), (93, "DE: DAS ERSTE FHD"), (94, "DE: DAS ERSTE FHD")))]
+    await coord.lineup.async_rebuild()
+    client, ws = await hass_client_no_auth(), await hass_ws_client(hass)
+    q = f"username={info['username']}&password={info['password']}"
+
+    async def names() -> list[str]:
+        res = await (await client.get(f"/player_api.php?{q}&action=get_live_streams")).json()
+        assert {s["epg_channel_id"] for s in res} == {"das.erste.de"} and len({s["stream_id"] for s in res}) == len(res)
+        return [s["name"] for s in res]
+
+    before = await names()
+    assert before[:3] == ["Das Erste 4K", "Das Erste FHD", "Das Erste FHD (2)"] and len(before) == 4
+    summary, panel = coord.lineup.summary(), coord.lineup.panel()
+    assert (summary["live"], summary["versions"], summary["with_epg"]) == (1, 3, 1)
+    assert panel["counts"]["live"] == 1 and len(panel["preview"]["groups"][0]["channels"][0]["vers"]) == 4
+    assert coord.lineup.measure_status()["total"] == 4 == len(coord.lineup.measure_todo())
+    assert "weitere Versionen" in coord.lineup.debug_text()
+    for value, count in ((0, 1), (1, 3)):
+        await ws.send_json_auto_id({"type": "xtream_epg/lineup/config", "entry_id": entry.entry_id, "versions": value})
+        assert (await ws.receive_json())["success"]
+        await coord.lineup.async_rebuild()
+        assert len(await names()) == count
