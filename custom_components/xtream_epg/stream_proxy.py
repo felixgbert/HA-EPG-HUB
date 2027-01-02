@@ -49,6 +49,12 @@ SNIFF = 3.0  # so lange hoechstens pruefen, ob der Anbieter nur ein Platzhalterb
 PLACEHOLDER = "Anbieter sendet nur ein Standbild (Sender dort gerade nicht verfügbar)"
 MIN_HEALTHY = 10.0  # lief die Verbindung so lange, beginnt die Zaehlung der Versuche von vorn
 TS_PACKET = 188
+# Filme, Folgen, Aufnahmen mit bekannter Laenge: reisst die Verbindung ab, holt Home Assistant den Rest ab genau dieser
+# Stelle (Range). Der groessere Lesepuffer ueberbrueckt die Zeit dafuer (je Wiedergabe hoechstens rund 8 MB).
+FILE_BUFSIZE = 2 * 1024 * 1024
+FILE_STALL = 15.0  # so lange ohne Daten, dann neu verbinden
+FILE_RETRY = (0.3, 1.0, 2.0, 4.0, 8.0)  # Pausen; danach aufgeben
+FILE_PROGRESS = 1024 * 1024  # kamen seit dem Verbinden so viele Bytes, beginnt die Zaehlung der Versuche von vorn
 # kein Gesamt-Timeout: ein Live-Stream laeuft stundenlang; nur Verbindungsaufbau und Stillstand begrenzen
 TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=45)
 _REQ_HEADERS = ("Range", "User-Agent", "Accept", "If-Range")
@@ -57,6 +63,7 @@ CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "Co
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
 HLS_PATH = "/xtream_epg_hls"
 _URI_ATTR = re.compile(r'URI="([^"]+)"')
+_CONTENT_RANGE = re.compile(r"^bytes (\d+)-(\d+)/(\d+)$")
 _TARGET = re.compile(r"^#EXT-X-TARGETDURATION:\s*(\d+(?:\.\d+)?)", re.M)
 
 
@@ -140,11 +147,11 @@ def _gone(request: web.Request) -> bool:
 
 
 async def _open(request: web.Request, session: aiohttp.ClientSession, url: str,
-                headers: dict[str, str]) -> aiohttp.ClientResponse:
+                headers: dict[str, str], bufsize: int = READ_BUFSIZE) -> aiohttp.ClientResponse:
     """GET beim Anbieter; ist die Verbindung "belegt", kurz warten und erneut - nur solange der Player wartet."""
     for delay in (*BUSY_RETRY, None):
         resp = await session.get(url, headers=headers, timeout=TIMEOUT, allow_redirects=True,
-                                 read_bufsize=READ_BUFSIZE)
+                                 read_bufsize=bufsize)
         if resp.status not in BUSY_STATUS or delay is None or _gone(request):
             return resp
         resp.close()
@@ -283,6 +290,82 @@ async def _relay_live(request: web.Request, session: aiohttp.ClientSession, url:
             current.close()
 
 
+def _span(resp: aiohttp.ClientResponse) -> tuple[int, int, int] | None:
+    """Ausschnitt der Datei in dieser Antwort: (erstes Byte, letztes Byte, Dateigroesse); None = nicht fortsetzbar."""
+    if "Content-Encoding" in resp.headers:
+        return None
+    if resp.status == 206:
+        m = _CONTENT_RANGE.match(resp.headers.get("Content-Range", "").strip())
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+    if resp.status == 200 and resp.content_length:
+        return 0, resp.content_length - 1, resp.content_length
+    return None
+
+
+async def _resume(session: aiohttp.ClientSession, url: str, headers: dict[str, str],
+                  want: tuple[int, int, int]) -> tuple[aiohttp.ClientResponse | None, bool]:
+    """Rest einer Datei ab want[0] -> (Antwort oder None, weiterer Versuch sinnvoll?). Nur wenn der Anbieter genau
+    diesen Ausschnitt einer gleich grossen Datei liefert - sonst kaemen falsche Daten mitten in den Film."""
+    pos, end, total = want
+    headers = {k: v for k, v in headers.items() if k != "If-Range"}
+    headers["Range"] = f"bytes={pos}-" if end == total - 1 else f"bytes={pos}-{end}"
+    try:
+        async with asyncio.timeout(FILE_STALL):
+            resp = await session.get(url, headers=headers, allow_redirects=True, read_bufsize=FILE_BUFSIZE,
+                                     timeout=TIMEOUT)
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return None, True
+    if resp.status == 206 and _span(resp) == want and allowed_target(str(resp.url), url):
+        return resp, True
+    resp.close()
+    # Spulen nicht moeglich, andere Datei oder geloescht: kein weiterer Versuch. Alles andere kann voruebergehen.
+    return None, resp.status >= 400 and resp.status not in (404, 410, 416)
+
+
+async def _relay_file(request: web.Request, session: aiohttp.ClientSession, url: str, headers: dict[str, str],
+                      out: web.StreamResponse, resp: aiohttp.ClientResponse, entry: Entry | None) -> bool:
+    """Film, Folge oder Aufnahme weitergeben; nach Abriss oder Stillstand an derselben Stelle weiter -> vollstaendig?"""
+    span = _span(resp)
+    sent = entry if entry is not None else Entry("", "Datei")  # zaehlt die Bytes auch ohne Protokoll
+    current: aiohttp.ClientResponse | None = resp
+    attempt, since, lost = 0, 0, 0.0
+    try:
+        while True:
+            if current is not None:
+                try:
+                    await _pump(request, out, current, (lambda: FILE_STALL) if span else None, sent)
+                    if span is None:
+                        return True
+                except (_Stalled, aiohttp.ClientError, asyncio.TimeoutError) as err:
+                    _LOGGER.debug("Datei unterbrochen: %s", type(err).__name__)
+                finally:
+                    current.close()  # vor dem neuen Versuch: viele Konten erlauben nur eine Verbindung
+                current = None
+                lost = time.monotonic()
+                if span is not None and sent.size > span[1] - span[0]:
+                    return True
+                if sent.size - since >= FILE_PROGRESS:
+                    attempt = 0
+            if span is None or attempt >= len(FILE_RETRY):
+                break
+            await asyncio.sleep(FILE_RETRY[attempt])
+            attempt += 1
+            if _gone(request):
+                raise ConnectionResetError
+            current, again = await _resume(session, url, headers, (span[0] + sent.size, span[1], span[2]))
+            if current is not None:
+                since = sent.size
+                sent.reconnects += 1
+                sent.note_gap(time.monotonic() - lost)
+            elif not again:
+                break
+        sent.error = "Abgebrochen: Anbieter liefert nicht mehr"
+        return False
+    finally:
+        if current is not None:
+            current.close()
+
+
 async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, base: str, key: bytes,
                 log: StreamLog | None = None, label: str = "", live: bool = False,
                 segment: bool = False, alternatives: Sequence[str] = (),
@@ -311,14 +394,22 @@ async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, 
     try:
         begin = b""
         rest = list(alternatives) if live else []
+        waits = [] if live or segment else list(FILE_RETRY[:3])  # Film/Folge: kurze Stoerung beim Start abwarten
         while True:
             try:
-                resp = await _open(request, session, url, headers)
+                resp = await _open(request, session, url, headers, READ_BUFSIZE if live or segment else FILE_BUFSIZE)
             except (aiohttp.ClientError, asyncio.TimeoutError) as err:
                 _LOGGER.debug("Stream nicht erreichbar: %s", type(err).__name__)
+                if waits and not _gone(request):
+                    await asyncio.sleep(waits.pop(0))
+                    continue
                 if not rest or _gone(request):
                     return fail(502, "Anbieter nicht erreichbar")
             else:
+                if waits and resp.status >= 500 and resp.status not in BUSY_STATUS and not _gone(request):
+                    resp.close()
+                    await asyncio.sleep(waits.pop(0))
+                    continue
                 if resp.status in (404, 410) or resp.status >= 500 and resp.status not in BUSY_STATUS:
                     skip = True  # diese Quelle gibt es nicht (mehr); 401/403/belegt betreffen das ganze Konto
                 elif live and resp.status == 200 and not _is_playlist(resp) and allowed_target(str(resp.url), url):
@@ -372,13 +463,17 @@ async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, 
                 passed.pop(h, None)
         out = web.StreamResponse(status=resp.status, headers={**CORS, **passed})
         await out.prepare(request)
+        complete = False
         try:
             if live:
                 await _relay_live(request, session, url, headers, out, resp, entry, begin)
+            elif not segment:
+                if not await _relay_file(request, session, url, headers, out, resp, entry):
+                    return out
             else:
-                part = Entry("", "HLS") if segment else entry
+                part = Entry("", "HLS")
                 await _pump(request, out, resp, None, part)
-                if segment and entry is not None and part is not None:
+                if entry is not None:
                     took = max(time.monotonic() - t0 - part.blocked, 0.001)
                     entry.segments += 1
                     entry.size += part.size
@@ -386,8 +481,14 @@ async def relay(request: web.Request, session: aiohttp.ClientSession, url: str, 
                     entry.slow_segments += bool(entry.target and took > entry.target)
                     entry.error = ""
             await out.write_eof()
+            complete = True
         except (OSError, aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
             pass  # Player hat abgebrochen bzw. Anbieter hat aufgehoert - beides normal beim Senderwechsel
+        finally:
+            # Es fehlen Daten: Verbindung zum Player schliessen. Bliebe sie offen, wartete er endlos auf den
+            # angekuendigten Rest (Content-Length), statt es selbst neu zu versuchen.
+            if not complete and request.transport is not None:
+                request.transport.close()
         return out
     finally:
         if resp is not None:

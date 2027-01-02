@@ -19,6 +19,7 @@ from homeassistant.util import dt as dt_util
 
 from . import stream_proxy
 from .const import DOMAIN
+from .lineup import slim_item
 from .util import describe_error, token_matches
 from .xtream import XtreamError
 
@@ -159,7 +160,7 @@ class PlayerApiView(_Base):
             part = "vod" if action == "get_vod_streams" else "series"
             cat = q.get("category_id")
             return await _packed(request, lu, f"{action}:{cat or ''}", lambda: [
-                i for i in (data.get(part) or {}).get("items", []) if not cat or str(i.get("category_id")) == cat])
+                slim_item(i) for i in (data.get(part) or {}).get("items", []) if not cat or str(i.get("category_id")) == cat])
         if action in ("get_vod_info", "get_series_info"):
             field, allowed = ("vod_id", lu.vod_ids) if action == "get_vod_info" else ("series_id", lu.series_ids)
             item = q.get(field, "")

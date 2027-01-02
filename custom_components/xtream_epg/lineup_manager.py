@@ -337,6 +337,9 @@ class Lineup:
                 continue
             if isinstance(data, list) and not data and raw.get(key):
                 failed.append(f"{action}: leere Antwort")  # Stoerung: gespeicherte Liste behalten
+            elif isinstance(data, list) and key in ("vod", "series") \
+                    and self._coord.list_shrunk(key, len(raw.get(key) or []), len(data)):
+                failed.append(f"{action}: nur {len(data)} statt {len(raw[key])} Titel, gespeicherte Liste bleibt")
             elif isinstance(data, list):
                 raw[key] = data
         await self._hass.async_add_executor_job(_write, self.vod_path, raw)

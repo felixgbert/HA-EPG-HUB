@@ -201,6 +201,27 @@ async def test_diagnostics_contain_no_secrets(hass: HomeAssistant, aioclient_moc
         assert secret not in text
 
 
+async def test_partial_lists_keep_playlist(hass: HomeAssistant, aioclient_mock) -> None:
+    """Der Anbieter schickt nur einen Bruchteil der Sender bzw. Filme: gespeicherten Stand behalten, auch in der Ablage."""
+    from custom_components.xtream_epg.lineup_manager import _read, _write
+    from custom_components.xtream_epg.xtream import XtreamError
+
+    entry = await _setup(hass, aioclient_mock)
+    coord = _coord(hass, entry)
+    coord.channels = [dict(coord.channels[0], id=i) for i in range(300)]
+    with pytest.raises(XtreamError, match="nur 1 statt 300"):
+        await coord._fetch_channels(progress=False)
+    assert len(coord.channels) == 300 and coord._snapshot()["shrink"]["live"]["since"]
+    lu = coord.lineup
+    lu.cfg.update(movies=True, series=False)
+    await hass.async_add_executor_job(_write, lu.vod_path, {"vod": [{"stream_id": i} for i in range(300)]})
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(API, json=[{"stream_id": 1}])
+    await lu._fetch_provider()
+    assert len((await hass.async_add_executor_job(_read, lu.vod_path))["vod"]) == 300
+    assert any("nur 1 statt 300" in x for x in lu.vod_failed)
+
+
 async def test_empty_channel_list_keeps_playlist(hass: HomeAssistant, aioclient_mock) -> None:
     """Der Anbieter antwortet bei Stoerungen mit [] - das darf die gespeicherten Sender nicht loeschen."""
     from custom_components.xtream_epg.xtream import XtreamError

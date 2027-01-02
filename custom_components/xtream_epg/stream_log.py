@@ -59,6 +59,8 @@ class Entry:
                     f"mindestens {self.gap + 5:.0f} s stellen")
         if self.kind == "TS" and self.blocked >= SLOW_GAP and self.blocked > self.gap:
             return "Player hat keine Daten mehr abgenommen (Pause, hängt oder WLAN)"
+        if self.kind == "Datei" and self.reconnects and self.gap < SLOW_GAP:
+            return "ok, nach Abriss beim Anbieter fortgesetzt"
         if self.gap >= SLOW_GAP or self.reconnects:
             return "Aussetzer bei Anbieter/VPN"
         return "ok"

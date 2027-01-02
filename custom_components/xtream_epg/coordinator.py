@@ -35,7 +35,7 @@ from .const import (
     DEFAULT_EVENT_EPG, DEFAULT_SPORTS, DEFAULT_USE_PROVIDER_EPG, DOMAIN, HTTP_HEADERS, OPT_DAYS_AHEAD, OPT_DAYS_PAST, OPT_FUZZY,
     OPT_FUZZY_THRESHOLD, OPT_INTERVAL_HOURS, OPT_EVENT_EPG, OPT_PROVIDER_PROXY, OPT_SOURCES, OPT_SPORTS, OPT_USE_PROVIDER_EPG, SIGNAL_STATUS,
 )
-from . import autosources
+from . import autosources, shrink_guard
 from .engine import MATCH_RULES, run_build
 from .matcher import normalize, override_key
 from .net import InvalidDownload, ResponseTooLarge, check_xmltv, get_safe, is_transient
@@ -141,6 +141,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._dl: dict[int, float] = {}  # laufende Downloads: Quelle -> Anteil
         self._unsub_hourly: CALLBACK_TYPE | None = None
         self.auto: dict[str, Any] = autosources.empty_state()  # automatische EPG-Quellen (Tests, Sperren, Log)
+        self.shrink: dict[str, Any] = {}  # Schutz vor Teil-Listen (shrink_guard)
         self.light: dict[str, Any] = {}  # letzter stuendlicher Abgleich der Senderliste (Debug-Report)
 
     @property
@@ -169,6 +170,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.excluded_categories = set(stored.get("excluded_categories", []))
         self.auto = {**autosources.empty_state(), **(stored.get("auto") or {})}
         self.data = stored.get("stats") or {}
+        self.shrink = stored.get("shrink") or {}
         self.account = stored.get("account") or {}
         await self.quality.async_load()
         await self.lineup.async_load()
@@ -195,7 +197,7 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return {"channels": self.channels, "categories": self.categories, "overrides": self.overrides,
                 "account": self.account,
                 "sources": self.sources, "excluded_categories": sorted(self.excluded_categories),
-                "stats": self.data, "auto": self.auto}
+                "stats": self.data, "auto": self.auto, "shrink": self.shrink}
 
     def _save(self) -> None:
         self._store.async_delay_save(self._snapshot, 5)
@@ -833,11 +835,22 @@ class XtreamEpgCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             out.append("- Verlauf: noch nichts getan")
         return "\n".join(out) + "\n"
 
+    def list_shrunk(self, key: str, before: int, count: int) -> bool:
+        """Nur ein Bruchteil der bisherigen Liste? Dann bis zu 24 h den gespeicherten Stand behalten."""
+        was = dict(self.shrink.get(key) or {})
+        keep = shrink_guard.keep_old(self.shrink, key, shrink_guard.account_key(self.client.server, self.client.username),
+                                     before, count, dt_util.utcnow().timestamp())
+        if self.shrink[key] != was:
+            self._save()
+        return keep
+
     async def _fetch_channels(self, progress: bool = True) -> bool:
         """Senderliste und Kategorien vom Anbieter (XtreamError, wenn die Senderliste fehlt) -> geaendert?"""
         raw = await self.client.live_streams()
         if not raw and self.channels:  # Stoerung beim Anbieter: sonst waeren Playlist und EPG bis zum naechsten Lauf leer
             raise XtreamError("Anbieter liefert eine leere Senderliste")
+        if self.list_shrunk("live", len(self.channels), len(raw)):
+            raise XtreamError(f"Anbieter liefert nur {len(raw)} statt {len(self.channels)} Sender")
         channels = [
             {"id": s.get("stream_id"), "name": s.get("name") or "",
              "epg": s.get("epg_channel_id") or "", "icon": s.get("stream_icon") or "",

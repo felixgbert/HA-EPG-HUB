@@ -2,6 +2,22 @@
 
 Alle nennenswerten Änderungen an **Xtream IPTV Hub** (bis 2.7: Xtream EPG Hub). Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionierung nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [2.12.0] – 2027-01-02
+
+Schwerpunkt: stabile Wiedergabe von Filmen und Serien.
+
+### Behoben
+- **Filme und Serien blieben endlos hängen:** Riss die Verbindung zum Anbieter mitten in der Datei ab, ließ Home Assistant die Verbindung zum Player offen, und der wartete auf Daten, die nie kamen. Dasselbe galt für einzelne HLS-Segmente. Jetzt wird die Verbindung geschlossen, wenn es nicht weitergeht.
+
+### Neu
+- **Fortsetzen nach einem Abriss:** Bei Filmen, Folgen und Aufnahmen holt Home Assistant den Rest ab genau derselben Stelle, auch nach langem Pausieren. Voraussetzung: Der Anbieter unterstützt Spulen, und die Datei ist gleich groß geblieben.
+- **Kurze Störungen beim Start** eines Films (Anbieter nicht erreichbar, HTTP 5xx) werden mit bis zu drei weiteren Versuchen überbrückt.
+- **Schutz vor Teil-Listen:** Liefert der Anbieter weniger als die Hälfte der bisherigen Sender, Filme oder Serien, bleibt der gespeicherte Stand bis zu 24 Stunden erhalten.
+
+### Geändert
+- **Kleinere Film- und Serienlisten für den Player:** ohne Besetzung, Regie, Trailer und Hintergrundbilder, Beschreibungen auf 200 Zeichen gekürzt. Die vollständigen Angaben kommen beim Öffnen eines Titels.
+- Der Debug-Report zeigt bei Filmen und Serien, wie oft fortgesetzt wurde.
+
 ## [2.11.1] – 2026-12-30
 
 ### Behoben

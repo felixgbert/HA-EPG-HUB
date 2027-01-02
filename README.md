@@ -6,7 +6,7 @@
   <b>Dein IPTV-Anbieter, aufgeräumt: Playlist, Filme &amp; Serien und ein EPG, das stimmt – direkt aus Home Assistant.</b><br>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?logo=homeassistantcommunitystore&logoColor=white" alt="HACS"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2024.11%2B-18BCF2?logo=homeassistant&logoColor=white" alt="HA">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.9.4-blue" alt="Version"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.12.0-blue" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
 </p>
 
@@ -184,6 +184,9 @@ Aus der kompletten Xtream-Liste (oft zehntausende Sender) entsteht eine aufgerä
 **So funktioniert es:**
 * Listen (`player_api.php`) liefert Home Assistant. Film-, Serien- und Sendungs-Infos holt es beim Anbieter ab.
 * **Streams laufen über Home Assistant** (Panel: *Streams über Home Assistant leiten*), der Player sieht die Zugangsdaten deines Anbieters nicht. Ausgeschaltet wird per Weiterleitung direkt beim Anbieter abgespielt.
+* 🎬 **Filme, Serien und Aufnahmen laufen nach einem Abriss weiter:** Trennt der Anbieter die Verbindung oder liefert 15 Sekunden nichts, holt Home Assistant den Rest ab derselben Stelle. Das geht nur, wenn der Anbieter Spulen unterstützt und die Datei dieselbe ist. Sonst wird die Verbindung zum Player geschlossen, damit er nicht endlos wartet.
+* 🛡️ **Schutz vor Teil-Listen:** Schickt der Anbieter plötzlich weniger als die Hälfte der Sender, Filme oder Serien, bleibt die gespeicherte Liste bis zu 24 Stunden erhalten. Danach gilt die kleinere.
+* 🪶 **Schlanke Film- und Serienlisten:** Besetzung, Regie, Trailer und Hintergrundbilder fehlen in der Gesamtliste, lange Beschreibungen sind gekürzt. Vollständig stehen sie in den Infos, die der Player beim Öffnen eines Titels abruft.
 * 🔒 **Mit VPN:** In den Integrationsoptionen unter *Proxy für Verbindungen zum Anbieter* einen HTTP-Proxy eintragen, z. B. einen VPN-Container mit HTTP-Proxy (`http://<proxy-ip>:<port>`). Dann gehen Anmeldung, Listen, Anbieter-EPG und Streams über das VPN. Ist der Proxy aus, schlagen sie fehl, statt über den Heimanschluss zu laufen.
 * 🧩 **Browser-Player:** Die Schnittstelle sendet CORS-Header. Der Player bzw. sein Connector muss Home Assistant **und** den Server deines Anbieters erreichen dürfen.
 

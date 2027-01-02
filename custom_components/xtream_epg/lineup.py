@@ -662,6 +662,25 @@ def generic_group(label: str, year: int | None = None) -> bool:
     return bool(words or years) and all(w in _GENERIC_WORDS for w in words)  # nur Jahre ("2020 & Old") zaehlt auch
 
 
+PLOT_MAX = 200  # Zeichen der Beschreibung in der Gesamtliste
+
+
+def slim_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Titel fuer die Gesamtliste des Players: lange Texte und Bilderlisten machen sie bei tausenden Serien so gross,
+    dass Geraete mit wenig Speicher (Fire TV) ins Stocken kommen. Vollstaendig stehen sie in den Infos zum Titel, die
+    der Player beim Oeffnen abruft. Die Felder selbst bleiben - manche Player erwarten sie."""
+    out = dict(item)
+    for key in ("cast", "director", "youtube_trailer", "trailer"):
+        if isinstance(out.get(key), str):
+            out[key] = ""
+    if isinstance(out.get("backdrop_path"), list):
+        out["backdrop_path"] = []
+    plot = out.get("plot")
+    if isinstance(plot, str) and len(plot) > PLOT_MAX:
+        out["plot"] = plot[:PLOT_MAX - 1].rstrip() + "…"
+    return out
+
+
 def build_vod(items: list[dict[str, Any]], categories: list[dict[str, Any]], *, id_field: str,
               langs: list[str], hidden_groups: set[str], cat_ids: dict[str, int], prefix: str,
               services: dict[str, str] | None = None, year: int | None = None,

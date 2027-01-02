@@ -378,3 +378,144 @@ def test_relay_blocks_provider_redirect_into_home_network(monkeypatch):
         await runner.cleanup()
 
     asyncio.run(main())
+
+
+# --- Filme und Serien: nach einem Abriss an derselben Stelle weiter ---
+
+FILM = bytes(range(256)) * 4096  # 1 MB, jede Stelle pruefbar
+
+
+def _film(script, seen, body=FILM, total=None, ranges=True):
+    """Anbieter mit Spul-Unterstuetzung. script: je Abruf (Bytes bis zum Abriss | None = alles, danach "cut"/"hang")."""
+    async def handler(request):
+        rng = request.headers.get("Range")
+        seen.append(rng)
+        step = script[min(len(seen), len(script)) - 1]
+        if isinstance(step, int) and step >= 400:
+            return web.Response(status=step)
+        limit, how = step
+        start, end = 0, len(body) - 1
+        if rng and ranges:
+            a, b = rng.removeprefix("bytes=").split("-")
+            start, end = int(a), int(b) if b else end
+        size = total[min(len(seen), len(total)) - 1] if total else len(body)
+        headers = {"Content-Type": "video/mp4", "Content-Length": str(end - start + 1)}
+        if rng and ranges:
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        out = web.StreamResponse(status=206 if rng and ranges else 200, headers=headers)
+        await out.prepare(request)
+        part = body[start:end + 1]
+        await out.write(part if limit is None else part[:limit])
+        if how == "hang":
+            await asyncio.sleep(3)
+        elif how == "cut":
+            await asyncio.sleep(0.05)
+            request.transport.close()
+        return out
+    return handler
+
+
+def _fast(monkeypatch):
+    monkeypatch.setattr(P, "FILE_RETRY", (0.01, 0.01, 0.01), raising=False)
+    monkeypatch.setattr(P, "FILE_STALL", 0.3, raising=False)
+
+
+def test_film_continues_after_disconnects_and_stall(monkeypatch):
+    _fast(monkeypatch)
+    seen = []
+
+    async def check(client, base, log):
+        async with client.get(f"{base}/1.mp4") as r:
+            body = await asyncio.wait_for(r.read(), 5)
+        assert r.status == 200 and body == FILM
+        assert seen == [None, "bytes=300001-", "bytes=500002-"]
+        assert log.entries[0].reconnects == 2 and "fortgesetzt" in log.entries[0].verdict()
+    _through_proxy({"/1.mp4": _film([(300001, "cut"), (200001, "hang"), (None, "")], seen)}, check)
+
+
+def test_film_continues_within_requested_range(monkeypatch):
+    """Nach dem Spulen verlangt der Player einen Ausschnitt - fortgesetzt wird relativ dazu und nie darueber hinaus."""
+    _fast(monkeypatch)
+    for rng, start, end, again in (("bytes=1000-", 1000, len(FILM), "bytes=6000-"),
+                                   ("bytes=1000-20000", 1000, 20001, "bytes=6000-20000")):
+        seen = []
+
+        async def check(client, base, log):
+            async with client.get(f"{base}/1.mp4", headers={"Range": rng}) as r:
+                body = await asyncio.wait_for(r.read(), 5)
+            assert r.status == 206 and body == FILM[start:end] and seen == [rng, again]
+        _through_proxy({"/1.mp4": _film([(5000, "cut"), (None, "")], seen)}, check)
+
+
+def _broken_off(script, calls, **kw):
+    """Fortsetzen unmoeglich: der Player muss den Abbruch sofort merken, statt auf fehlende Daten zu warten."""
+    seen = []
+
+    async def check(client, base, log):
+        r = await client.get(f"{base}/1.mp4")
+        try:
+            await asyncio.wait_for(r.read(), 4)
+        except aiohttp.ClientPayloadError:
+            pass
+        else:
+            raise AssertionError("Abbruch nicht gemeldet")
+        assert len(seen) == calls and "Abgebrochen" in log.entries[0].text()
+    _through_proxy({"/1.mp4": _film(script, seen, **kw)}, check)
+
+
+def test_film_without_range_support_ends_cleanly(monkeypatch):
+    _fast(monkeypatch)
+    _broken_off([(5000, "cut"), (None, "")], 2, ranges=False)
+
+
+def test_film_is_not_spliced_with_another_file(monkeypatch):
+    _fast(monkeypatch)
+    _broken_off([(5000, "cut"), (None, "")], 2, total=[len(FILM), len(FILM) + 1])
+
+
+def test_film_gives_up_when_provider_stays_down(monkeypatch):
+    _fast(monkeypatch)
+    _broken_off([(5000, "cut"), 502], 4)
+
+
+def test_hls_segment_cut_off_is_reported_to_player():
+    async def check(client, base, log):
+        r = await client.get(f"{base}/1.ts")
+        try:
+            await asyncio.wait_for(r.read(), 4)
+        except aiohttp.ClientPayloadError:
+            return
+        raise AssertionError("Abbruch nicht gemeldet")
+    _through_proxy({"/1.ts": _film([(5000, "cut")], [])}, check, segment=True)
+
+
+def test_film_start_is_retried(monkeypatch):
+    _fast(monkeypatch)
+    seen = []
+
+    async def check(client, base, log):
+        async with client.get(f"{base}/1.mp4") as r:
+            assert r.status == 200 and await r.read() == FILM
+        assert len(seen) == 3
+    _through_proxy({"/1.mp4": _film([503, 502, (None, "")], seen)}, check)
+    gone = []
+
+    async def check404(client, base, log):
+        async with client.get(f"{base}/1.mp4") as r:
+            assert r.status == 404
+        assert len(gone) == 1  # gibt es nicht: nicht wiederholen
+    _through_proxy({"/1.mp4": _film([404], gone)}, check404)
+
+
+def test_film_continues_after_long_pause(monkeypatch):
+    """Waehrend der Player pausiert, trennt der Anbieter: danach geht es ohne Luecke weiter."""
+    _fast(monkeypatch)
+    seen, big = [], FILM * 40
+
+    async def check(client, base, log):
+        async with client.get(f"{base}/1.mp4") as r:
+            body = await r.content.readexactly(1000)
+            await asyncio.sleep(0.5)
+            body += await asyncio.wait_for(r.read(), 15)
+        assert body == big and len(seen) == 2 and seen[1].startswith("bytes=")
+    _through_proxy({"/1.mp4": _film([(30_000_000, "cut"), (None, "")], seen, body=big)}, check)
